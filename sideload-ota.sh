@@ -30,6 +30,44 @@ unzip -p "$ZIP" META-INF/com/android/metadata 2>/dev/null | grep -qx 'ota-type=A
     || die "$ZIP is not an A/B OTA package"
 
 say "Preflight: $ZIP ($(date -r "$ZIP" '+%F %T'))"
+# The payload must carry exactly the stock firmware listed in proprietary-firmware.txt
+# (xbl/abl/tz/modem/...): a partial set would leave the target slot with mismatched firmware.
+python3 -I - "$ZIP" "$ROOT/device/nothing/FroggerPro/proprietary-firmware.txt" <<'PY' || die "OTA firmware check failed"
+import re, struct, sys, zipfile
+zf, fl = sys.argv[1:3]
+want = {l.split(".img")[0] for l in open(fl).read().split("\n") if l.strip() and not l.startswith("#")}
+p = zipfile.ZipFile(zf).open("payload.bin")
+h = p.read(24)
+if h[:4] != b"CrAU": sys.exit("payload.bin has no CrAU header")
+m = p.read(struct.unpack(">Q", h[12:20])[0])
+def varint(b, i):
+    r = s = 0
+    while True:
+        c = b[i]; i += 1; r |= (c & 0x7f) << s; s += 7
+        if c < 0x80: return r, i
+names, i = set(), 0
+while i < len(m):
+    k, i = varint(m, i); f, t = k >> 3, k & 7
+    if t == 0: _, i = varint(m, i)
+    elif t == 1: i += 8
+    elif t == 5: i += 4
+    elif t == 2:
+        n, i = varint(m, i); sub = m[i:i + n]; i += n
+        if f == 13:
+            j = 0
+            while j < len(sub):
+                kk, j = varint(sub, j); ff, tt = kk >> 3, kk & 7
+                if tt == 2:
+                    ll, j = varint(sub, j)
+                    if ff == 1: names.add(sub[j:j + ll].decode())
+                    j += ll
+                elif tt == 0: _, j = varint(sub, j)
+                elif tt == 1: j += 8
+                elif tt == 5: j += 4
+missing = sorted(want - names)
+if missing: sys.exit("payload lacks firmware: " + " ".join(missing))
+print(f"  ok  payload: {len(names)} partitions, incl. all {len(want)} stock firmware images")
+PY
 "$FB/flash-lineage.sh" --check | tail -n 3
 # The zip must come from the build that produced the checked images.
 [ "$ZIP" -nt "$OUT/system_ext.img" ] || [ "$(stat -c %Y "$ZIP")" -ge "$(stat -c %Y "$OUT/system_ext.img")" ] \
