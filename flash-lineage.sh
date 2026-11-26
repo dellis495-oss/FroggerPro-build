@@ -45,6 +45,20 @@ done
 [ "$DEBUG" -eq 0 ] || [ -s "$OUT/vendor_boot-debug.img" ] || fail "missing vendor_boot-debug.img"
 ok "all images present ($(date -r "$OUT/vendor_dlkm.img" '+%F %T') vendor_dlkm)"
 
+# Rollback protection: the phone stores the highest rollback index it has booted and refuses
+# anything lower, so every boot-chain image must carry this build's index (never 0, never an
+# older stock index). A mismatch here would brick the phone until a matching image is flashed.
+AVB="$ROOT/out/host/linux-x86/bin/avbtool"
+[ -x "$AVB" ] || fail "avbtool missing ($AVB)"
+rb_of() { "$AVB" info_image --image "$1" 2>/dev/null | sed -n 's/^ *Rollback Index: *//p' | head -n 1; }
+RB_BOOT=$(rb_of "$OUT/boot.img")
+[ -n "$RB_BOOT" ] && [ "$RB_BOOT" -gt 0 ] || fail "boot.img rollback index is '${RB_BOOT:-none}'"
+for v in vbmeta vbmeta_system vbmeta_vendor; do
+    RB=$(rb_of "$OUT/$v.img")
+    [ "$RB" = "$RB_BOOT" ] || fail "$v.img rollback index ${RB:-none} != boot.img $RB_BOOT (stale or hand-made image)"
+done
+ok "rollback indexes match across boot and vbmeta ($RB_BOOT)"
+
 ML="$OUT/vendor_dlkm/lib/modules/modules.load"
 [ -s "$ML" ] || fail "no $ML"
 fr=$(grep -nE '^qti-fixed-regulator(\.ko)?$' "$ML" | cut -d: -f1 || true)
