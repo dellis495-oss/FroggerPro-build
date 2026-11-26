@@ -83,7 +83,9 @@ flowchart TB
 
 ### Amnesic & Panic Guarantees (`kaeru-mode burn` & `boot-init`)
 * **Manual Panic (`burn`):** Stops Tor + Termux:X11 servers, terminates processes inside dark overlays, unmounts and wipes `dark-tmp` and `dark-overlay` `tmpfs` mounts, clears Android clipboard + `FroggerChroots` recent history + sensitive target variables, enforces SELinux, transitions into `hardened --unmount-chroots`, and locks the screen.
-* **Crash / Battery-Pull Recovery (`boot-init`):** `init.kaeru-security.rc` runs on every boot, guarantees any leftover dark state is wiped, reapplies baseline kernel sysctls (`kptr_restrict=2`, `dmesg_restrict=1`, `unprivileged_bpf_disabled=1`, `rp_filter=1`, `accept_redirects=0`, `yama.ptrace_scope=1`), and transitions a prior `dark` posture cleanly into `hardened`.
+* **Crash / Battery-Pull Recovery (`boot-init`):** `init.kaeru-security.rc` runs on every boot, guarantees any leftover dark state is wiped, reapplies baseline kernel sysctls (`kptr_restrict=2`, `dmesg_restrict=1`, `unprivileged_bpf_disabled=1`, `kexec_load_disabled=1`, `dev.tty.legacy_tiocsti=0`, `vm.unprivileged_userfaultfd=0`, `rp_filter=1`, `accept_redirects=0`; any that fail are listed as `sysctl_failed=` in `kaeru-mode status`; `yama.ptrace_scope` is not available because YAMA is not built on GKI 6.6), and transitions a prior `dark` posture cleanly into `hardened`.
+* **SELinux guard (`kaeru_selinux_guard`):** keeps the "enforcing, permissive only behind the password" decision true at runtime. `selinux-switch permissive` records the boot_id in `/data/adb/selinux-switch/permissive-boot`; any other switch to Permissive (e.g. NetHunter's CompatCheckService `setenforce 0`) is reverted within 5 s, logged to `/data/local/kaeru/selinux-guard.log`, and reported once per boot (notification + Glyph `warn` cue).
+* **SetupWizard posture (`setup-apply`):** applied once per `/data` (root-only marker `/data/local/kaeru/setup-applied`); later `sys.kaeru.setup_apply` triggers are ignored, so a system-UID app cannot re-apply a weaker posture.
 
 ---
 
