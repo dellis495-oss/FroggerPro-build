@@ -80,7 +80,7 @@ $out"
 # install_verified <new_apk> <final_apk>: verify, then atomically replace the staged copy + meta.
 # nethunter: copy OffSec's NetHunter app and Terminal from the installer zip's data/apps, but
 # only if their SHA-256 matches the value recorded here (taken from the zip) and then the pinned
-# signer. KeX (135 MB) is not staged: it is over GitHub's 100 MB file limit.
+# signer. KeX (135 MB) is stored with Git LFS in prebuilts (GitHub's 100 MB file limit).
 NETHUNTER_SRC="${NETHUNTER_INSTALLER_APPS:-$ROOT/kali-nethunter-installer/data/apps}"
 stage_nethunter() {
     local name sha ver pkg
@@ -96,6 +96,7 @@ stage_nethunter() {
     done <<'LIST'
 NetHunter.apk 8bd29db16a06f22c3ef341849bd13b73338d0be1f4f8a75bab5d50b0fbf52f10 2026.3
 NetHunterTerminal.apk f190aa87e05c5a8473644cd1bed471d4427d2ba9d30b2e50c83a5eacaa3d54d5 2025.4
+NetHunterKeX.apk 768dc86613f9a8b46b09ee37ba303806283497487dc029d79226bd0a09886b4f v5.2.5-1
 LIST
 }
 
@@ -265,6 +266,7 @@ catalog = [
     ("MollyFOSS.apk",       "KaeruMollyFOSS",       "mollyim/mollyim-android (AGPL-3.0)"),
     ("NetHunter.apk",       "KaeruNetHunter",       "OffSec Kali NetHunter app (GPL-3.0), from the NetHunter installer"),
     ("NetHunterTerminal.apk", "KaeruNetHunterTerminal", "OffSec NetHunter Terminal (GPL-3.0), from the NetHunter installer"),
+    ("NetHunterKeX.apk",    "KaeruNetHunterKeX",    "OffSec NetHunter KeX (GPL-3.0), from the NetHunter installer"),
     ("Orbot.apk",           "KaeruOrbot",           "Guardian Project / Tor Project (GPL-3.0)"),
     ("Cromite.apk",         "KaeruCromite",         "uazo/cromite (GPL-3.0)"),
     ("TorBrowser.apk",      "KaeruTorBrowser",      "The Tor Project (MPL-2.0 / GPL)"),
