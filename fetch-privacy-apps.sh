@@ -200,7 +200,8 @@ PY
 if [ "$REGENERATE_ONLY" -eq 0 ]; then
 for item in "${WANTED[@]}"; do
     case "$item" in
-        orbot)      fetch_gh_apk "guardianproject/orbot-android" '(universal|arm64).*\.apk$' "$DEST/Orbot.apk" "Orbot (Tor VPN)" ;;
+        # Plain fullperm build only: the "-fullperm-play-" assets pull in Google Play billing/GMS.
+        orbot)      fetch_gh_apk "guardianproject/orbot-android" '-fullperm-(arm64-v8a|universal)-release\.apk$' "$DEST/Orbot.apk" "Orbot (Tor VPN)" ;;
         cromite)    fetch_gh_apk "uazo/cromite" 'arm64_ChromePublic\.apk$' "$DEST/Cromite.apk" "Cromite (Hardened Browser)" ;;
         torbrowser) fetch_torbrowser "$DEST/TorBrowser.apk" ;;
         protonvpn)  fetch_gh_apk "ProtonVPN/android-app" '.*\.apk$' "$DEST/ProtonVPN.apk" "ProtonVPN" ;;
