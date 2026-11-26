@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// KernelSU-Next manager shipped with the ROM.
+//
+// KernelSU-Next only accepts a manager installed under /data/app
+// (KernelSU-Next/kernel/manager/throne_tracker.c: search_manager("/data/app", 2, ...)),
+// so it cannot be a regular system app. The APK goes to /system_ext/etc/froggerpro/ and
+// frogger-ksunext-manager.sh installs it with `pm install` once /data is up.
+//
+// KernelSU_Next.apk: com.rifsxd.ksunext 33553 (v3.4.2-198-g7ccf6147), built from the same
+// KernelSU-Next commit as the kernel, signed v2-only with this ROM's releasekey
+// (certificate SHA-256 72e5ea5b...3458dce = KSU_NEXT_MANAGER_HASH). prebuilt_etc copies it
+// byte for byte; re-signing (v1/v3 blocks) would break the kernel's signature check.
+// Source: https://github.com/KernelSU-Next/KernelSU-Next (GPL-3.0), commit 7ccf6147.
+
+prebuilt_etc {
+    name: "frogger_ksunext_manager_apk",
+    src: "KernelSU_Next.apk",
+    filename: "KernelSU_Next.apk",
+    sub_dir: "froggerpro",
+    system_ext_specific: true,
+}
+
+sh_binary {
+    name: "frogger_ksunext_manager",
+    src: "frogger-ksunext-manager.sh",
+    filename: "frogger-ksunext-manager.sh",
+    system_ext_specific: true,
+    init_rc: ["init.frogger-ksunext.rc"],
+    required: ["frogger_ksunext_manager_apk"],
+}

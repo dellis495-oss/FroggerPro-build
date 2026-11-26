@@ -1,0 +1,29 @@
+# Pinned identities for the prebuilt APKs staged by fetch-privacy-apps.sh.
+# A fetched or staged APK is rejected unless apksigner verifies it AND its signer
+# certificate SHA-256 and package name match the row below exactly.
+#
+# Format (whitespace-separated): <apk_filename> <package_name> <signer_cert_sha256>
+#
+# Pins taken 2026-11-26 from the APKs then staged in prebuilts/privacy/ (trust on first use).
+# If upstream rotates its signing key the fetch fails: check the new fingerprint against the
+# project's own published value (README / website / F-Droid "reproducible" page) before
+# changing a row here.
+Aegis.apk           com.beemdevelopment.aegis               c6db80a8e14e5230c1de8415ef820d13dc901d8fe33cf3acb57b6862d858a823
+AirGuard.apk        de.seemoo.at_tracking_detection.release 98b9e18918dbbbbb8381dcf359f447372de706fd9487396d1ef38f2039304148
+AppManager.apk      io.github.muntashirakon.AppManager      320c0c0fe8cef873f2b554cb88c837f1512589dcced50c5b25c43c04596760ab
+Cromite.apk         org.cromite.cromite                     633fa41d8211d6d0916a819b89668c6de92e64232da67f9d16fd81c3b7e923ff
+Dolphy.apk          com.droid.dolphy                        365ea3aaa32668bac0bdcb1cc3c8dd3b7045210656d7fca00790e3286a630cd6
+FossifyGallery.apk  org.fossify.gallery                     affdb124d3f4720c2f98dbca9eacba0514fba4306e20a2786c861c3c0d6ff292
+FossifyMessages.apk org.fossify.messages                    affdb124d3f4720c2f98dbca9eacba0514fba4306e20a2786c861c3c0d6ff292
+GPSTest.apk         com.android.gpstest.osmdroid            67e04383a96a83476426adcbdd95c4c75d78028a5c4ada75c00334b1c7a5d706
+GrapheneCamera.apk  app.grapheneos.camera                   6436b155b917c2f9a9ed1d15c4993a5968ffabc94947c13f2aeee14b7b27ed59
+KeePassDX.apk       com.kunzisoft.keepass.libre             7d55b8af210381aabf960f07e17cf7857b6d2a642ca2da6bf0bdf1b200362f04
+MollyFOSS.apk       im.molly.app                            6aa80fdf4a8cc13737cfb434fc0cde486f09cf8fcda21a67bea5ee1ca2700886
+Obtainium.apk       dev.imranr.obtainium                    b353601f6a1d5fd6603ae2f50be80cf301367b86b6ab8b1f66243da96cd57362
+Orbot.apk           org.torproject.android                  a454b87a1847a89ed7f5e70fba6bba96f3ef29c26e0981204fe347bf231dfd5b
+PCAPdroid.apk       com.emanuelef.remote_capture            ca59622be5fed99a072a4b03e9a1aa05ac26354d3ffb1a2c7208cdd755463456
+ProtonVPN.apk       ch.protonvpn.android                    dcc9439ec1a6c6a8d0203f3423ee42bcc8b970628e53cb73a0393f398dd5b853
+SimpleXChat.apk     chat.simplex.app                        3c52c4fd3cad1c07c9b00a7080e358fab9fefcb8af5aec147765f16d0f21ad85
+TorBrowser.apk      org.torproject.torbrowser               20061f045e737c67375c17794cfedb436a03cec6bacb7cb9f96642205ca2cec8
+URLCheck.apk        com.trianguloy.urlchecker               bf1b69c14da2420ca72011f72cf4837458ec5d3cc4b538243437bc17c19201c6
+WiFiAnalyzer.apk    com.vrem.wifianalyzer                   17ea63a0601ce9e246f425580d812e7f5d415b7685d497103bb382af52d35d59

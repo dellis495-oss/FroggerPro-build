@@ -1,0 +1,14 @@
+# Install the ROM's KernelSU-Next manager into /data/app after boot
+# (frogger-ksunext-manager.sh). Runs in KernelSU's root domain like the chroot services
+# (KernelSU-Next's policy allows init -> ksu); without KernelSU init only logs that it
+# cannot start this service. Log: /data/local/froggerpro/ksunext-manager.log
+
+service frogger_ksunext_manager /system/bin/sh /system_ext/bin/frogger-ksunext-manager.sh
+    user root
+    group root
+    seclabel u:r:ksu:s0
+    disabled
+    oneshot
+
+on property:sys.boot_completed=1
+    start frogger_ksunext_manager

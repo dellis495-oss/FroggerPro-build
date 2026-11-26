@@ -1,0 +1,465 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
+# Fetch, verify, and stage official signed privacy, hardened media, and encrypted-comms APKs
+# for Ryū KaeruOS into device/nothing/FroggerPro/prebuilts/privacy/.
+#
+# Network & Anonymity:
+#   - orbot       (org.torproject.android)    : Android-wide Tor VPN for Dark mode
+#   - cromite     (org.cromite.cromite)       : Hardened Chromium (adblock + anti-fingerprinting)
+#   - torbrowser  (org.torproject.torbrowser) : Official Tor Browser (arm64-v8a)
+#   - protonvpn   (ch.protonvpn.android)      : Official ProtonVPN Android client
+#
+# Encrypted Line (E2EE Voice/Video/Chat) & Hardened SMS/MMS:
+#   - molly       (im.molly.app)              : Hardened Signal fork (E2EE calls/chat, encrypted DB, RAM wipe, Tor SOCKS5)
+#   - simplex     (chat.simplex.app)          : Zero-identifier E2EE voice/video/messaging (no phone number, Tor-ready)
+#   - mms         (org.fossify.messages)      : Zero-INTERNET offline hardened SMS/MMS client
+#
+# Hardened Gallery & Camera:
+#   - gallery     (org.fossify.gallery)       : Zero-INTERNET offline gallery (hidden/PIN folders, EXIF tools)
+#   - camera      (app.grapheneos.camera)     : Zero-INTERNET hardened camera (strips EXIF by default)
+#
+# Optional Upstream FOSS Recon, OSINT & Privacy Power-Tools (fetch explicitly or with `extras`):
+#   - dolphy       (unvoiddd/Dolphy-App)          : Wireless toolkit (BLE/IR/NFC/LAN/Cam Catch + plugins)
+#   - pcapdroid    (com.emanuelef.remote_capture) : Packet capture, PCAP export, TLS/tracker inspection
+#   - wifianalyzer (com.vrem.wifianalyzer)        : Open-source Wi-Fi spectrum & channel analyzer
+#   - airguard     (de.seemoo.at_tracking_detection) : AirTag / FindMy / Tile / SmartTag BLE tracker detector
+#   - keepassdx    (com.kunzisoft.keepass.libre)  : Offline KeePass password/passkey/SSH vault
+#   - aegis        (com.beemdevelopment.aegis)    : Encrypted offline 2FA / TOTP / HOTP vault
+#   - appmanager   (io.github.muntashirakon.AppManager) : Root-capable APK/tracker/manifest/firewall inspector
+#   - urlcheck     (com.trianguloy.urlchecker)    : URL unshortener, tracker stripper & reputation checker
+#   - gpstest      (com.android.gpstest.osmdroid) : GNSS constellation & raw satellite signal monitor
+#   - obtainium    (dev.imranr.obtainium)         : Direct GitHub/GitLab/F-Droid release updater
+#
+# Usage:
+#   frogger-build/fetch-privacy-apps.sh --regenerate   # re-verify staged APKs offline & rebuild Android.bp/privacy.mk
+#   frogger-build/fetch-privacy-apps.sh [all|extras|orbot|cromite|...|pcapdroid|wifianalyzer|airguard|keepassdx|aegis|appmanager|urlcheck|gpstest|obtainium]
+#
+# Every APK (fetched or already staged) must match frogger-build/privacy-app-pins.tsv
+# (package name + signer cert SHA-256) or the run fails; a rejected download never replaces
+# the staged copy. Tor Browser must also carry a valid GPG signature from the Tor Browser
+# Developers key. apksigner, aapt2 and (for Tor Browser) gpg are required.
+set -euo pipefail
+
+ROOT="/mnt/frogger/FroggerPro"
+DEST="$ROOT/device/nothing/FroggerPro/prebuilts/privacy"
+APKSIGNER="$(command -v apksigner || find /opt/android-sdk "$HOME/Android/Sdk" "$ROOT/out/host/linux-x86" -name apksigner 2>/dev/null | head -n 1 || true)"
+AAPT2="$(command -v aapt2 || find "$ROOT/out/host/linux-x86" /opt/android-sdk "$HOME/Android/Sdk" -name aapt2 2>/dev/null | head -n 1 || true)"
+ZIPALIGN="$(command -v zipalign || find "$ROOT/out/host/linux-x86" /opt/android-sdk "$HOME/Android/Sdk" -name zipalign 2>/dev/null | head -n 1 || true)"
+CHECK_PREBUILT="$ROOT/build/soong/scripts/check_prebuilt_presigned_apk.py"
+
+PINS="$ROOT/frogger-build/privacy-app-pins.tsv"
+# Tor Browser Developers signing key (https://support.torproject.org/tbb/how-to-verify-signature/)
+TOR_SIGNING_FPR="EF6E286DDA85EA2A4BA7DE684E2C6E8793298290"
+
+say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+[ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ] || die "apksigner not found: install build-tools or build the ROM host tools (signature checks are mandatory)"
+[ -n "$AAPT2" ] && [ -x "$AAPT2" ] || die "aapt2 not found (needed to check package names)"
+[ -s "$PINS" ] || die "missing $PINS (pinned package/signer table)"
+
+# verify_apk <apk_path> <pinned_apk_name>
+# Fails unless apksigner verifies the APK and its signer cert(s) + package name match the pin.
+verify_apk() {
+    local apk="$1" name="$2" row pin_pkg pin_cert out certs pkg
+    row=$(awk -v n="$name" '!/^#/ && $1 == n {print $2, $3}' "$PINS")
+    [ -n "$row" ] || die "$name has no pin in $PINS (add one only after checking the upstream fingerprint)"
+    read -r pin_pkg pin_cert <<<"$row"
+    out=$("$APKSIGNER" verify --print-certs "$apk" 2>&1) || die "apksigner verification FAILED for $name:
+$out"
+    certs=$(printf '%s\n' "$out" | sed -n 's/.*certificate SHA-256 digest: *\([0-9a-fA-F]\{64\}\).*/\1/p' | tr 'A-F' 'a-f' | sort -u | paste -sd, -)
+    [ "$certs" = "$pin_cert" ] || die "$name signer cert mismatch
+  expected: $pin_cert
+  got:      ${certs:-<none>}
+  Possible key rotation or a tampered release. Do not update the pin without checking upstream."
+    pkg=$("$AAPT2" dump badging "$apk" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+    [ "$pkg" = "$pin_pkg" ] || die "$name package mismatch: expected $pin_pkg, got ${pkg:-<none>}"
+    echo "  pinned OK: $name ($pkg, cert ${pin_cert:0:16}...)"
+}
+
+# install_verified <new_apk> <final_apk>: verify, then atomically replace the staged copy + meta.
+install_verified() {
+    local new="$1" final="$2"
+    if ! ( verify_apk "$new" "$(basename "$final")" ); then
+        rm -f "$new" "$new.meta"
+        die "rejected $(basename "$final"); the previously staged copy was left untouched"
+    fi
+    mv -f "$new.meta" "$final.meta"
+    mv -f "$new" "$final"
+}
+
+WANTED=("$@")
+REGENERATE_ONLY=0
+if [ "${#WANTED[@]}" -eq 1 ] && [ "${WANTED[0]}" = "--regenerate" ]; then
+    REGENERATE_ONLY=1
+    WANTED=()
+elif [ "${#WANTED[@]}" -eq 0 ] || [ "${WANTED[0]}" = "all" ]; then
+    WANTED=(orbot cromite torbrowser protonvpn molly simplex mms gallery camera)
+elif [ "${WANTED[0]}" = "extras" ]; then
+    WANTED=(dolphy pcapdroid wifianalyzer airguard keepassdx aegis appmanager urlcheck gpstest obtainium)
+fi
+
+mkdir -p "$DEST"
+
+fetch_gh_apk() {
+    local repo="$1" pattern="$2" out_apk="$3" label="$4"
+    say "Fetching $label from github.com/$repo"
+    python3 -I - "$repo" "$pattern" "$out_apk.new" <<'PY'
+import json, re, sys, urllib.request
+
+repo, pat, out_apk = sys.argv[1:4]
+req = urllib.request.Request(
+    f"https://api.github.com/repos/{repo}/releases/latest",
+    headers={"Accept": "application/vnd.github+json", "User-Agent": "RyuKaeruOS-Fetcher"},
+)
+rel = json.loads(urllib.request.urlopen(req, timeout=30).read())
+rx = re.compile(pat, re.IGNORECASE)
+asset = None
+for a in rel.get("assets", []):
+    if rx.search(a["name"]) and a["name"].endswith(".apk"):
+        asset = a
+        break
+if not asset:
+    # No "first .apk" fallback: it could silently pick another variant signed with the same key
+    # (e.g. non-FOSS Molly, a different ABI). Fix the pattern instead.
+    names = ", ".join(a["name"] for a in rel.get("assets", []))
+    raise SystemExit(f"No APK asset matching {pat} in {repo} release {rel.get('tag_name')} (assets: {names})")
+
+print(f"  release: {rel.get('tag_name')} -> {asset['name']} ({asset['size'] // 1024} KiB)")
+dl = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "RyuKaeruOS-Fetcher"})
+data = urllib.request.urlopen(dl, timeout=300).read()
+with open(out_apk, "wb") as f:
+    f.write(data)
+with open(out_apk + ".meta", "w") as f:
+    json.dump({
+        "repo": repo,
+        "tag": rel.get("tag_name", ""),
+        "asset": asset["name"],
+        "url": asset["browser_download_url"],
+    }, f, indent=2)
+PY
+    install_verified "$out_apk.new" "$out_apk"
+}
+
+# gpg_verify_tor <file> <file.asc>: detached signature must be a good signature whose primary
+# key is the pinned Tor Browser Developers key. Uses a throwaway keyring.
+gpg_verify_tor() {
+    local file="$1" sig="$2" gh gpgout
+    command -v gpg >/dev/null || die "gpg not found (needed to verify Tor Browser)"
+    gh=$(mktemp -d); chmod 700 "$gh"
+    GNUPGHOME="$gh" gpg --batch --quiet --auto-key-locate nodefault,wkd \
+        --locate-keys torbrowser@torproject.org >/dev/null 2>&1 \
+        || { rm -rf "$gh"; die "could not fetch the Tor Browser signing key over WKD"; }
+    gpgout=$(GNUPGHOME="$gh" gpg --batch --status-fd 1 --verify "$sig" "$file" 2>/dev/null || true)
+    rm -rf "$gh"
+    # VALIDSIG <subkey-fpr> ... <primary-key-fpr>: the last field is the primary key.
+    printf '%s\n' "$gpgout" | awk '$2 == "VALIDSIG" {print $NF}' | grep -qx "$TOR_SIGNING_FPR" \
+        || die "Tor Browser GPG signature is not a valid signature by $TOR_SIGNING_FPR"
+    echo "  GPG OK: signed by Tor Browser Developers ($TOR_SIGNING_FPR)"
+}
+
+fetch_torbrowser() {
+    local out_apk="$1"
+    say "Fetching Tor Browser (arm64-v8a) from dist.torproject.org"
+    python3 -I - "$out_apk.new" <<'PY'
+import json, re, sys, urllib.request
+
+out_apk = sys.argv[1]
+idx = urllib.request.urlopen("https://dist.torproject.org/torbrowser/", timeout=30).read().decode("utf-8", "replace")
+vers = sorted(
+    set(re.findall(r'href="([0-9]+\.[0-9]+(?:\.[0-9]+)?)/"', idx)),
+    key=lambda v: tuple(int(x) for x in v.split(".")),
+    reverse=True,
+)
+for v in vers[:5]:
+    page_url = f"https://dist.torproject.org/torbrowser/{v}/"
+    page = urllib.request.urlopen(page_url, timeout=30).read().decode("utf-8", "replace")
+    m = re.search(r'href="(tor-browser-android-aarch64-[^"]+\.apk)"', page)
+    if m:
+        url = page_url + m.group(1)
+        print(f"  version: {v} -> {m.group(1)}")
+        data = urllib.request.urlopen(url, timeout=300).read()
+        sig = urllib.request.urlopen(url + ".asc", timeout=30).read()
+        with open(out_apk, "wb") as f:
+            f.write(data)
+        with open(out_apk + ".asc", "wb") as f:
+            f.write(sig)
+        with open(out_apk + ".meta", "w") as f:
+            json.dump({"repo": "torproject/tor-browser", "tag": v, "asset": m.group(1), "url": url}, f, indent=2)
+        sys.exit(0)
+raise SystemExit("Could not locate arm64 Tor Browser APK on dist.torproject.org")
+PY
+    if ! ( gpg_verify_tor "$out_apk.new" "$out_apk.new.asc" ); then
+        rm -f "$out_apk.new" "$out_apk.new.asc" "$out_apk.new.meta"
+        die "rejected TorBrowser.apk; the previously staged copy was left untouched"
+    fi
+    rm -f "$out_apk.new.asc"
+    install_verified "$out_apk.new" "$out_apk"
+}
+
+if [ "$REGENERATE_ONLY" -eq 0 ]; then
+for item in "${WANTED[@]}"; do
+    case "$item" in
+        orbot)      fetch_gh_apk "guardianproject/orbot-android" '(universal|arm64).*\.apk$' "$DEST/Orbot.apk" "Orbot (Tor VPN)" ;;
+        cromite)    fetch_gh_apk "uazo/cromite" 'arm64_ChromePublic\.apk$' "$DEST/Cromite.apk" "Cromite (Hardened Browser)" ;;
+        torbrowser) fetch_torbrowser "$DEST/TorBrowser.apk" ;;
+        protonvpn)  fetch_gh_apk "ProtonVPN/android-app" '.*\.apk$' "$DEST/ProtonVPN.apk" "ProtonVPN" ;;
+        molly)      fetch_gh_apk "mollyim/mollyim-android" 'Molly-FOSS.*(arm64|universal).*\.apk$' "$DEST/MollyFOSS.apk" "Molly FOSS (Encrypted Line)" ;;
+        simplex)    fetch_gh_apk "simplex-chat/simplex-chat" 'simplex.*(aarch64|arm64|universal).*\.apk$' "$DEST/SimpleXChat.apk" "SimpleX Chat (Zero-ID Encrypted Line)" ;;
+        mms)          fetch_gh_apk "FossifyOrg/Messages" 'messages-.*foss.*release\.apk$' "$DEST/FossifyMessages.apk" "Fossify Messages (Offline Hardened SMS/MMS)" ;;
+        gallery)      fetch_gh_apk "FossifyOrg/Gallery" 'gallery-.*foss.*release\.apk$' "$DEST/FossifyGallery.apk" "Fossify Gallery (Offline Hardened Gallery)" ;;
+        camera)       fetch_gh_apk "GrapheneOS/Camera" 'Camera-.*\.apk$' "$DEST/GrapheneCamera.apk" "GrapheneOS Camera (EXIF-Stripping Camera)" ;;
+        dolphy)       fetch_gh_apk "unvoiddd/Dolphy-App" '.*(arm64|universal|release)?.*\.apk$' "$DEST/Dolphy.apk" "Dolphy (Wireless / BLE / IR / NFC / LAN Toolkit)" ;;
+        pcapdroid)    fetch_gh_apk "emanuele-f/PCAPdroid" 'PCAPdroid.*\.apk$' "$DEST/PCAPdroid.apk" "PCAPdroid (Packet Capture & Recon)" ;;
+        wifianalyzer) fetch_gh_apk "VREMSoftwareDevelopment/WiFiAnalyzer" 'WiFiAnalyzer.*\.apk$' "$DEST/WiFiAnalyzer.apk" "WiFiAnalyzer (RF/Wi-Fi Recon)" ;;
+        airguard)     fetch_gh_apk "seemoo-lab/AirGuard" '.*release.*\.apk$' "$DEST/AirGuard.apk" "AirGuard (BLE Tracker Detection)" ;;
+        keepassdx)    fetch_gh_apk "Kunzisoft/KeePassDX" 'KeePassDX-.*libre.*\.apk$' "$DEST/KeePassDX.apk" "KeePassDX (Offline Password Vault)" ;;
+        aegis)        fetch_gh_apk "beemdevelopment/Aegis" 'aegis-.*\.apk$' "$DEST/Aegis.apk" "Aegis Authenticator (Offline 2FA)" ;;
+        appmanager)   fetch_gh_apk "MuntashirAkon/AppManager" 'AppManager.*\.apk$' "$DEST/AppManager.apk" "App Manager (APK/Tracker/RE Audit)" ;;
+        urlcheck)     fetch_gh_apk "TrianguloY/URLCheck" 'URLCheck.*\.apk$' "$DEST/URLCheck.apk" "URLCheck (URL OSINT & Sanitizer)" ;;
+        gpstest)      fetch_gh_apk "barbeau/gpstest" 'osmdroid.*\.apk$' "$DEST/GPSTest.apk" "GPSTest (GNSS Recon)" ;;
+        obtainium)    fetch_gh_apk "ImranR98/Obtainium" 'app-arm64-v8a-release\.apk$' "$DEST/Obtainium.apk" "Obtainium (Direct Release Updater)" ;;
+        *)            die "unknown app '$item' (expected: --regenerate|all|extras|orbot|cromite|torbrowser|protonvpn|molly|simplex|mms|gallery|camera|dolphy|pcapdroid|wifianalyzer|airguard|keepassdx|aegis|appmanager|urlcheck|gpstest|obtainium)" ;;
+    esac
+done
+fi
+
+say "Checking every staged APK against $PINS"
+shopt -s nullglob
+staged=("$DEST"/*.apk)
+shopt -u nullglob
+[ "${#staged[@]}" -gt 0 ] || die "no APKs staged in $DEST"
+for apk in "${staged[@]}"; do verify_apk "$apk" "$(basename "$apk")"; done
+
+say "Verifying APK signatures and generating Android.bp, privacy.mk, apps.list, and SOURCE.md"
+python3 -I - "$DEST" "$APKSIGNER" "$AAPT2" "$ZIPALIGN" "$CHECK_PREBUILT" <<'PY'
+import hashlib, json, os, re, subprocess, sys, tempfile, zipfile
+
+dest, apksigner, aapt2, zipalign, check_prebuilt = sys.argv[1:6]
+catalog = [
+    ("MollyFOSS.apk",       "KaeruMollyFOSS",       "mollyim/mollyim-android (AGPL-3.0)"),
+    ("Orbot.apk",           "KaeruOrbot",           "Guardian Project / Tor Project (GPL-3.0)"),
+    ("Cromite.apk",         "KaeruCromite",         "uazo/cromite (GPL-3.0)"),
+    ("TorBrowser.apk",      "KaeruTorBrowser",      "The Tor Project (MPL-2.0 / GPL)"),
+    ("ProtonVPN.apk",       "KaeruProtonVPN",       "Proton AG (GPL-3.0)"),
+    ("SimpleXChat.apk",     "KaeruSimpleXChat",     "simplex-chat/simplex-chat (AGPL-3.0)"),
+    ("FossifyMessages.apk", "KaeruFossifyMessages", "FossifyOrg/Messages (GPL-3.0, zero INTERNET)"),
+    ("FossifyGallery.apk",  "KaeruFossifyGallery",  "FossifyOrg/Gallery (GPL-3.0, zero INTERNET)"),
+    ("GrapheneCamera.apk",  "KaeruGrapheneCamera",  "GrapheneOS/Camera (Apache-2.0, zero INTERNET)"),
+    ("Dolphy.apk",          "KaeruDolphy",          "unvoiddd/Dolphy-App (Wireless / BLE / IR / NFC Toolkit)"),
+    ("PCAPdroid.apk",       "KaeruPCAPdroid",       "emanuele-f/PCAPdroid (GPL-3.0)"),
+    ("WiFiAnalyzer.apk",    "KaeruWiFiAnalyzer",    "VREMSoftwareDevelopment/WiFiAnalyzer (GPL-3.0)"),
+    ("AirGuard.apk",        "KaeruAirGuard",        "seemoo-lab/AirGuard (GPL-3.0)"),
+    ("KeePassDX.apk",       "KaeruKeePassDX",       "Kunzisoft/KeePassDX (GPL-3.0)"),
+    ("Aegis.apk",           "KaeruAegis",           "beemdevelopment/Aegis (GPL-3.0)"),
+    ("AppManager.apk",      "KaeruAppManager",      "MuntashirAkon/AppManager (GPL-3.0)"),
+    ("URLCheck.apk",        "KaeruURLCheck",        "TrianguloY/URLCheck (GPL-3.0)"),
+    ("GPSTest.apk",         "KaeruGPSTest",         "barbeau/gpstest (Apache-2.0)"),
+    ("Obtainium.apk",       "KaeruObtainium",       "ImranR98/Obtainium (GPL-3.0)"),
+]
+
+# Replace duplicate stock LineageOS/AOSP apps when the hardened equivalent is staged in /product/app.
+MODULE_OVERRIDES = {
+    "KaeruCromite": ["Jelly", "Browser2"],
+    "KaeruFossifyGallery": ["Glimpse", "Gallery2"],
+    "KaeruFossifyMessages": ["messaging"],
+}
+
+bp_lines = [
+    "// SPDX-License-Identifier: GPL-3.0-only",
+    "// Auto-generated by frogger-build/fetch-privacy-apps.sh — official upstream signed APKs.",
+    "//",
+    "// Clean APKs (uncompressed/no JNI .so, passes check_prebuilt_presigned_apk.py, no sharedUserId)",
+    "// are installed as read-only /product/app modules via android_app_import.",
+    "// APKs with compressed JNI .so libraries or sharedUserId are staged in /product/etc/kaeru-apps/",
+    "// and installed into /data/app post-boot by kaeru-preinstall-apps.sh so Android extracts their",
+    "// native libraries properly and never touches them during early Direct Boot.",
+    "",
+]
+mk_pkgs = []
+preinstall_mods = []
+apps_list_lines = [
+    "# Auto-generated by frogger-build/fetch-privacy-apps.sh",
+    "# Format: <apk_filename>|<package_name>",
+]
+obtainium_apps = []
+md_rows = [
+    "# Ryū KaeruOS Prebuilt Privacy, Comms & Media Apps",
+    "",
+    "| File | Module | Install Mode | Release | Source | SHA-256 | Signer Cert SHA-256 |",
+    "|---|---|---|---|---|---|---|",
+]
+
+for apk_name, mod_name, lic in catalog:
+    apk_path = os.path.join(dest, apk_name)
+    if not os.path.isfile(apk_path):
+        continue
+    sha = hashlib.sha256(open(apk_path, "rb").read()).hexdigest()
+    if not (apksigner and os.path.isfile(apksigner)):
+        raise SystemExit("apksigner not found; refusing to stage unverified APKs")
+    r = subprocess.run([apksigner, "verify", "--print-certs", apk_path], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit(f"apksigner verification FAILED for {apk_name}:\n{r.stderr}")
+    m = re.search(r"certificate SHA-256 digest:\s*([0-9a-fA-F]+)", r.stdout)
+    if not m:
+        raise SystemExit(f"no signer certificate found for {apk_name}")
+    cert = m.group(1).lower()
+    meta = {}
+    meta_path = apk_path + ".meta"
+    if os.path.isfile(meta_path):
+        meta = json.load(open(meta_path))
+    pkg_name = ""
+    req_libs, opt_libs = [], []
+    has_shared_uid = False
+    if aapt2 and os.path.isfile(aapt2):
+        r = subprocess.run([aapt2, "dump", "badging", apk_path], capture_output=True, text=True)
+        if r.returncode == 0:
+            mp = re.search(r"package: name='([^']+)'", r.stdout)
+            if mp:
+                pkg_name = mp.group(1)
+            for m in re.finditer(r"^uses-library(-not-required)?:'(.*)'$", r.stdout, re.MULTILINE):
+                target = opt_libs if m.group(1) else req_libs
+                if m.group(2) not in target:
+                    target.append(m.group(2))
+        rx = subprocess.run([aapt2, "dump", "xmltree", apk_path, "--file", "AndroidManifest.xml"], capture_output=True, text=True)
+        if rx.returncode == 0:
+            has_shared_uid = bool(re.search(r"sharedUserId\(", rx.stdout))
+
+    with zipfile.ZipFile(apk_path) as zf:
+        comp_so = sum(
+            1 for zi in zf.infolist()
+            if zi.filename.startswith("lib/") and zi.filename.endswith(".so") and zi.compress_type != 0
+        )
+
+    fails_check_prebuilt = False
+    if (
+        check_prebuilt and os.path.isfile(check_prebuilt)
+        and aapt2 and os.path.isfile(aapt2)
+        and zipalign and os.path.isfile(zipalign)
+    ):
+        with tempfile.NamedTemporaryFile() as stamp:
+            r = subprocess.run(
+                [sys.executable, check_prebuilt, "--aapt2", aapt2, "--zipalign", zipalign, "--preprocessed", apk_path, stamp.name],
+                capture_output=True, text=True,
+            )
+            fails_check_prebuilt = (r.returncode != 0)
+
+    needs_data_install = (comp_so > 0) or fails_check_prebuilt or has_shared_uid
+
+    if needs_data_install:
+        etc_mod = f"{mod_name}_apk"
+        bp_lines += [
+            "prebuilt_etc {",
+            f'    name: "{etc_mod}",',
+            f'    src: "{apk_name}",',
+            "    filename_from_src: true,",
+            '    sub_dir: "kaeru-apps",',
+            "    product_specific: true,",
+            "}",
+            "",
+        ]
+        preinstall_mods.append(etc_mod)
+        apps_list_lines.append(f"{apk_name}|{pkg_name}")
+        mode_label = "/data/app (post-boot)"
+        reason = []
+        if comp_so > 0:
+            reason.append(f"{comp_so} compressed .so")
+        if has_shared_uid:
+            reason.append("sharedUserId")
+        if fails_check_prebuilt and comp_so == 0:
+            reason.append("preprocessed check")
+        print(f"  verified {apk_name} -> {etc_mod} [post-boot /data/app: {', '.join(reason)}] (cert {cert[:16]}...)")
+    else:
+        bp_lines += [
+            "android_app_import {",
+            f'    name: "{mod_name}",',
+            f'    apk: "{apk_name}",',
+            "    presigned: true,",
+            "    preprocessed: true,",
+            "    product_specific: true,",
+        ]
+        ov = MODULE_OVERRIDES.get(mod_name, [])
+        if ov:
+            bp_lines.append("    overrides: [")
+            bp_lines += [f'        "{o}",' for o in ov]
+            bp_lines.append("    ],")
+        if req_libs:
+            bp_lines.append("    uses_libs: [")
+            bp_lines += [f'        "{lib}",' for lib in req_libs]
+            bp_lines.append("    ],")
+        if opt_libs:
+            bp_lines.append("    optional_uses_libs: [")
+            bp_lines += [f'        "{lib}",' for lib in opt_libs]
+            bp_lines.append("    ],")
+        bp_lines += [
+            "}",
+            "",
+        ]
+        mk_pkgs.append(mod_name)
+        mode_label = "/product/app"
+        print(f"  verified {apk_name} -> {mod_name} [/product/app] (cert {cert[:16]}...)")
+
+    md_rows.append(
+        f"| {apk_name} | `{mod_name}` | {mode_label} | {meta.get('tag', '?')} | {meta.get('url', lic)} | `{sha}` | `{cert}` |"
+    )
+    repo = meta.get("repo", "")
+    if pkg_name and repo and repo != "torproject/tor-browser":
+        obtainium_apps.append({
+            "id": pkg_name,
+            "url": f"https://github.com/{repo}",
+            "author": repo.split("/")[0],
+            "name": mod_name.removeprefix("Kaeru"),
+            "installedVersion": meta.get("tag", ""),
+            "latestVersion": meta.get("tag", ""),
+            "categories": ["Ryū KaeruOS"],
+        })
+
+if preinstall_mods:
+    bp_lines += [
+        "prebuilt_etc {",
+        '    name: "kaeru_preinstall_apps_list",',
+        '    src: "apps.list",',
+        "    filename_from_src: true,",
+        '    sub_dir: "kaeru-apps",',
+        "    product_specific: true,",
+        "}",
+        "",
+        "prebuilt_etc {",
+        '    name: "kaeru_obtainium_sources",',
+        '    src: "obtainium-kaeru-apps.json",',
+        "    filename_from_src: true,",
+        '    sub_dir: "kaeru-apps",',
+        "    product_specific: true,",
+        "}",
+        "",
+        "sh_binary {",
+        '    name: "kaeru_preinstall_apps",',
+        '    src: "kaeru-preinstall-apps.sh",',
+        '    filename: "kaeru-preinstall-apps.sh",',
+        "    system_ext_specific: true,",
+        '    init_rc: ["init.kaeru-apps.rc"],',
+        "    required: [",
+        '        "kaeru_preinstall_apps_list",',
+        '        "kaeru_obtainium_sources",',
+    ] + [f'        "{m}",' for m in preinstall_mods] + [
+        "    ],",
+        "}",
+        "",
+    ]
+    mk_pkgs.append("kaeru_preinstall_apps")
+
+if not mk_pkgs:
+    raise SystemExit("No APKs found in " + dest)
+
+open(os.path.join(dest, "obtainium-kaeru-apps.json"), "w").write(
+    json.dumps({"apps": obtainium_apps}, indent=2) + "\n"
+)
+open(os.path.join(dest, "apps.list"), "w").write("\n".join(apps_list_lines) + "\n")
+open(os.path.join(dest, "Android.bp"), "w").write("\n".join(bp_lines))
+open(os.path.join(dest, "privacy.mk"), "w").write(
+    "# Auto-generated by frogger-build/fetch-privacy-apps.sh\n"
+    "PRODUCT_PACKAGES += \\\n" + "".join(f"    {p} \\\n" for p in mk_pkgs) + "\n"
+)
+open(os.path.join(dest, "SOURCE.md"), "w").write("\n".join(md_rows) + "\n")
+print(f"Staged {len(mk_pkgs) - (1 if preinstall_mods else 0)} /product/app and {len(preinstall_mods)} post-boot /data/app package(s) in {dest}.")
+PY

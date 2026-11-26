@@ -1,0 +1,111 @@
+diff -ruN a/prebuilts/crdroid/vendor.nukisystems.nanoglyph.matrix-service.rc b/prebuilts/crdroid/vendor.nukisystems.nanoglyph.matrix-service.rc
+--- a/prebuilts/crdroid/vendor.nukisystems.nanoglyph.matrix-service.rc	2008-12-31 19:00:00.000000000 -0500
++++ b/prebuilts/crdroid/vendor.nukisystems.nanoglyph.matrix-service.rc	2026-11-22 13:57:09.895772205 -0500
+@@ -10,8 +10,10 @@
+ on boot
+     symlink /dev/led_strips /dev/matrix-leds
+     restorecon_recursive /sys/class/leds/matrix-leds
+-    chown system system /dev/matrix-leds
+-    chmod 660 /dev/matrix-leds
++    # /dev/matrix-leds is a symlink: set owner/mode on the node itself (vendor_init may
++    # chown device nodes, not "device"-labeled symlinks).
++    chown system system /dev/led_strips
++    chmod 660 /dev/led_strips
+     chown system system /sys/class/leds/matrix-leds/single_brightness
+     chmod 660 /sys/class/leds/matrix-leds/single_brightness
+     chown system system /sys/class/leds/matrix-leds/all_white_brightness
+diff -ruN a/sepolicy/system_ext/private/frogger_runtime_fixes_platform.te b/sepolicy/system_ext/private/frogger_runtime_fixes_platform.te
+--- a/sepolicy/system_ext/private/frogger_runtime_fixes_platform.te	1969-12-31 19:00:00.000000000 -0500
++++ b/sepolicy/system_ext/private/frogger_runtime_fixes_platform.te	2026-11-22 15:13:13.312338902 -0500
+@@ -0,0 +1,12 @@
++# Platform-side runtime fixes from the 2026-11-22 release-key boot
++# (frogger-build/boot-diag-20261122-145926-release). Platform domains are only visible here.
++
++# HieroGlyph runs as the system UID (seapp_contexts: domain=hieroglyph_app,
++# type=system_app_data_file) now that it carries the platform key, so its own data
++# directory is system_app_data_file. Same access system_app has to its data.
++allow hieroglyph_app system_app_data_file:dir create_dir_perms;
++allow hieroglyph_app system_app_data_file:{ file lnk_file } create_file_perms;
++
++# Noise only: vold walks /mnt/product. (PermissionController's QSPM HAL lookup can't be
++# silenced here: system_ext policy is compiled without vendor types.)
++dontaudit vold mnt_product_file:dir search;
+diff -ruN a/sepolicy/vendor/file_contexts b/sepolicy/vendor/file_contexts
+--- a/sepolicy/vendor/file_contexts	2026-11-18 19:12:58.888289651 -0500
++++ b/sepolicy/vendor/file_contexts	2026-11-22 15:03:34.712563168 -0500
+@@ -12,6 +12,9 @@
+ /vendor/bin/ntf-service u:object_r:ntf_exec:s0
+ /vendor/bin/st_getcplc u:object_r:vendor_st_getcplc_exec:s0
+ /dev/ntfeature u:object_r:vendor_frogger_ntfeature:s0
++/dev/nt_cam_dev u:object_r:vendor_frogger_nt_cam_device:s0
++# Nothing stores haptic calibration in persist/haptic; Qualcomm policy expects vendor_persist_haptics_file.
++/mnt/vendor/persist/haptic(/.*)? u:object_r:vendor_persist_haptics_file:s0
+ 
+ /data/vendor/fpdump(/.*)? u:object_r:vendor_frogger_fingerprint_data:s0
+ # These are immutable root routing symlinks, not the mounted firmware contents.
+diff -ruN a/sepolicy/vendor/frogger_runtime_fixes.te b/sepolicy/vendor/frogger_runtime_fixes.te
+--- a/sepolicy/vendor/frogger_runtime_fixes.te	1969-12-31 19:00:00.000000000 -0500
++++ b/sepolicy/vendor/frogger_runtime_fixes.te	2026-11-22 15:03:34.712627797 -0500
+@@ -0,0 +1,37 @@
++# Runtime denials from the first release-key boot (2026-11-22, enforcing;
++# frogger-build/boot-diag-20261122-130813/logcat.txt). Each rule answers one observed
++# denial with the narrowest type available; no generic device/proc/sysfs grants.
++
++# Camera: Nothing's private camera node (init.qcom.rc: chown system camera, 0660).
++# It was falling back to the generic "device" label.
++type vendor_frogger_nt_cam_device, dev_type;
++allow hal_camera_default vendor_frogger_nt_cam_device:chr_file rw_file_perms;
++
++# Nothing camera HAL: Qualcomm camera properties and the ntfeature table.
++get_prop(vendor_hal_camera_default, vendor_camera_prop)
++get_prop(vendor_hal_camera_default, camera_config_prop)
++allow { vendor_hal_camera_default vendor_stability_default } vendor_frogger_ntfeature:file r_file_perms;
++
++# Face (facsvc) and the Lights HAL walk /mnt/vendor (persist calibration); facsvc also
++# walks /dev/block. Directory search only: nothing inside is readable from this.
++allow facsvc mnt_vendor_file:dir search;
++allow facsvc block_device:dir search;
++allow hal_light_default mnt_vendor_file:dir search;
++
++# Glyph matrix service resolves /sys/class/leds/red (labeled vendor_sysfs_graphics).
++allow hal_matrix_leds_default vendor_sysfs_graphics:dir search;
++
++# Nothing charger HAL reads /proc/charger/{usb_real_type,chg_data_id} (labeled in genfs_contexts).
++type vendor_frogger_charger_proc, fs_type, proc_type;
++r_dir_file(vendor_hal_charge_default, vendor_frogger_charger_proc)
++
++# Noise only, no functional effect:
++# - the Glyph service printk()s to /dev/kmsg;
++# - the audio HAL probes debugfs, which user builds do not mount;
++# - the kernel firmware loader opens files on the uid-1000/1002, mode-0440 vfat mounts
++#   (/vendor/firmware_mnt, /vendor/bt_firmware). Qualcomm's sm8650 policy does the same.
++dontaudit hal_matrix_leds_default kmsg_device:chr_file write;
++dontaudit hal_audio_default debugfs:dir read;
++dontaudit kernel self:capability { dac_read_search dac_override };
++# - the face HAL tries to set log.tag.NT_FaceUnlock (a platform log property).
++dontaudit hal_face_default log_tag_prop:property_service set;
+diff -ruN a/sepolicy/vendor/genfs_contexts b/sepolicy/vendor/genfs_contexts
+--- a/sepolicy/vendor/genfs_contexts	2026-11-16 02:04:50.093626528 -0500
++++ b/sepolicy/vendor/genfs_contexts	2026-11-22 15:03:34.703300800 -0500
+@@ -2,3 +2,13 @@
+ genfscon sysfs /devices/platform/soc/ac0000.qcom,qupv3_1_geni_se/a80000.i2c/i2c-0/0-0021/leds/matrix-leds u:object_r:sysfs_leds:s0
+ genfscon proc /touchpanel/fod_mode u:object_r:vendor_frogger_fod_proc:s0
+ genfscon sysfs /panel_feature/fp_status u:object_r:vendor_frogger_fod_sysfs:s0
++# Awinic haptics (vibrator_nt). Qualcomm's hal_vibrator_default already has sysfs_leds access;
++# the node was plain "sysfs", so the HAL could not write activate (2026-11-22 boot).
++genfscon sysfs /devices/platform/soc/ac0000.qcom,qupv3_1_geni_se/a88000.i2c/i2c-2/2-005f/leds/vibrator_nt u:object_r:sysfs_leds:s0
++# Nothing charger HAL inputs (/proc/charger/usb_real_type, chg_data_id).
++genfscon proc /charger u:object_r:vendor_frogger_charger_proc:s0
++# Wakeup sources that fell back to "sysfs": system_suspend reads them for suspend stats.
++genfscon sysfs /devices/platform/soc/8c0000.qcom,qupv3_2_geni_se/880000.spi/spi_master/spi8/spi8.0/wakeup u:object_r:sysfs_wakeup:s0
++genfscon sysfs /devices/platform/soc/ac0000.qcom,qupv3_1_geni_se/a80000.i2c/i2c-0/0-0021/wakeup u:object_r:sysfs_wakeup:s0
++genfscon sysfs /devices/platform/soc/soc:goodix_fp/wakeup u:object_r:sysfs_wakeup:s0
++genfscon sysfs /devices/platform/soc/soc:qcom,dsi-display-primary/wakeup u:object_r:sysfs_wakeup:s0
+diff -ruN a/sepolicy/vendor/property_contexts b/sepolicy/vendor/property_contexts
+--- a/sepolicy/vendor/property_contexts	2026-11-18 19:13:00.476361842 -0500
++++ b/sepolicy/vendor/property_contexts	2026-11-22 13:57:09.882916464 -0500
+@@ -5,3 +5,4 @@
+ persist.vendor.nfc_cfg.mode_name u:object_r:vendor_frogger_nfc_prop:s0 exact string
+ persist.vendor.st_nfc_felica_ese u:object_r:vendor_frogger_nfc_prop:s0 exact string
+ persist.vendor.st_nfc_felica_fsi u:object_r:vendor_frogger_nfc_prop:s0 exact string
++persist.vendor.overlay.fp_vendor u:object_r:vendor_frogger_fingerprint_prop:s0 exact string
