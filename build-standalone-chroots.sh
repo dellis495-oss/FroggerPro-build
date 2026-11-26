@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
-# Build a standalone, self-contained KaeruChroots APK for ANY rooted arm64 Android phone
+# Build a standalone, self-contained RyuHeart APK (package org.froggerpro.ryuheart, own signing key) for ANY rooted arm64 Android phone
 # (KernelSU / KernelSU-Next / Magisk / APatch — no Ryū KaeruOS ROM required).
 #
 # Usage:
@@ -61,11 +61,13 @@ if [ "$REPACK" -eq 0 ]; then
     # shellcheck disable=SC1091
     source build/envsetup.sh
     breakfast FroggerPro "$VARIANT"
-    ./frogger-build/mem-limit.sh m FroggerChroots
+    ./frogger-build/mem-limit.sh m RyuHeartStandalone
 fi
 
-BUILT_DIR="$ROOT/out/target/product/FroggerPro/system_ext/app/FroggerChroots"
-BUILT="$BUILT_DIR/FroggerChroots.apk"
+# Separate module (apps/FroggerChroots/Android.bp): package org.froggerpro.ryuheart, so it never
+# shadows the ROM's org.froggerpro.chroots system app.
+BUILT_DIR="$ROOT/out/target/product/FroggerPro/system_ext/app/RyuHeartStandalone"
+BUILT="$BUILT_DIR/RyuHeartStandalone.apk"
 [ -f "$BUILT" ] || { echo "ERROR: built APK not found at $BUILT" >&2; exit 1; }
 
 # AOSP Soong strips JNI .so files out of system_ext APKs into lib/arm64/ alongside
@@ -101,16 +103,26 @@ zip -q -d "$STAGE/unsigned.apk" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA
 
 ZIPALIGN="$(command -v zipalign || echo "$ROOT/out/host/linux-x86/bin/zipalign")"
 APKSIGNER="$(command -v apksigner || echo "$ROOT/out/host/linux-x86/bin/apksigner")"
-KEY_PK8="$ROOT/vendor/lineage-priv/keys/releasekey.pk8"
-KEY_PEM="$ROOT/vendor/lineage-priv/keys/releasekey.x509.pem"
-if [ ! -f "$KEY_PK8" ] || [ ! -f "$KEY_PEM" ]; then
-    KEY_PK8="$ROOT/build/make/target/product/security/testkey.pk8"
-    KEY_PEM="$ROOT/build/make/target/product/security/testkey.x509.pem"
-fi
+# Own key, never the ROM releasekey (which also signs the OTA) and never a public AOSP test key
+# (anyone could then ship an "update" to every standalone install).
+KEY_PK8="${RYUHEART_KEY_PK8:-$ROOT/.android-certs/ryuheart-standalone.pk8}"
+KEY_PEM="${RYUHEART_KEY_PEM:-$ROOT/.android-certs/ryuheart-standalone.x509.pem}"
+[ -f "$KEY_PK8" ] && [ -f "$KEY_PEM" ] || { echo "ERROR: standalone signing key missing ($KEY_PK8)" >&2; exit 1; }
 
 "$ZIPALIGN" -f -p 4 "$STAGE/unsigned.apk" "$STAGE/aligned.apk"
 "$APKSIGNER" sign --key "$KEY_PK8" --cert "$KEY_PEM" --out "$OUT_APK" "$STAGE/aligned.apk"
 rm -f "${OUT_APK}.idsig"
+
+# Identity checks: the standalone must never look like the ROM app.
+AAPT2="$(command -v aapt2 || echo "$ROOT/out/host/linux-x86/bin/aapt2")"
+pkg=$("$AAPT2" dump badging "$OUT_APK" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+[ "$pkg" = "org.froggerpro.ryuheart" ] || { echo "ERROR: standalone package is '$pkg', expected org.froggerpro.ryuheart" >&2; exit 1; }
+cert=$("$APKSIGNER" verify --print-certs "$OUT_APK" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+rom=$(openssl x509 -in "$ROOT/vendor/lineage-priv/keys/releasekey.x509.pem" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 | tr -d : | tr 'A-F' 'a-f')
+[ -n "$cert" ] && [ "$cert" != "$rom" ] || { echo "ERROR: standalone is signed with the ROM releasekey" >&2; exit 1; }
+"$AAPT2" dump xmltree "$OUT_APK" --file AndroidManifest.xml | grep -q 'org.froggerpro.chroots.shizuku\|org.froggerpro.chroots.DYNAMIC_RECEIVER' \
+    && { echo "ERROR: standalone manifest still carries org.froggerpro.chroots names" >&2; exit 1; }
+echo "== $pkg signed by $cert"
 cp -f "$OUT_APK" "$LEGACY_APK"
 
 (cd "$OUT_DIR" && sha256sum "$(basename "$OUT_APK")" > "$(basename "$OUT_APK").sha256" && sha256sum "$(basename "$LEGACY_APK")" > "$(basename "$LEGACY_APK").sha256")
