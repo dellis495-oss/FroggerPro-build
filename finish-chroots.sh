@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# Finish the FroggerPro setup from the PC (written 2026-11-22). Run steps one at a time:
+#
+#   frogger-build/finish-chroots.sh chroots    # blackarch + kali + verify (what flash-lineage.sh --with-chroots runs)
+#   frogger-build/finish-chroots.sh blackarch  # build blackarch.img from the verified Arch Linux ARM tarball
+#   frogger-build/finish-chroots.sh kali       # build kali.img from the NetHunter zip's rootfs (no kernel flash)
+#   frogger-build/finish-chroots.sh apps       # install NetHunter, NetHunter Terminal, KeX, Store
+#   frogger-build/finish-chroots.sh verify     # enter both chroots, check pacman/apt, fix image modes
+#   frogger-build/finish-chroots.sh online     # phone needs internet: pacman -Syu + BlackArch strap.sh, apt upgrade
+#   frogger-build/finish-chroots.sh recovery   # reboot to bootloader, flash AERA recovery to the active slot
+#   frogger-build/finish-chroots.sh check-ota  # after the next brunch: confirm the OTA carries AERA recovery
+#   frogger-build/finish-chroots.sh all        # kali + apps + verify
+#
+# Every image step skips an image that already exists (a flash without --wipe keeps /data).
+# Phone must be booted to Android with USB debugging allowed (except for `recovery`).
+set -euo pipefail
+
+ROOT=/mnt/frogger/FroggerPro
+FB=$ROOT/frogger-build
+OUT=$ROOT/out/target/product/FroggerPro
+HOSTBIN=$ROOT/out/host/linux-x86/bin
+ZIP=$ROOT/kali-nethunter-installer/nethunter-20261120_195142-froggerpro-los-seventeen-kalifs_full.zip
+ARCH_TGZ=$FB/blackarch-dl/ArchLinuxARM-aarch64-latest.tar.gz   # with .md5 and .sig (GPG-checked 2026-11-22)
+ALPINE_VER=3.21.3
+ALPINE_DIR=$FB/alpine-dl
+ALPINE_TGZ=$ALPINE_DIR/alpine-minirootfs-${ALPINE_VER}-aarch64.tar.gz
+ALPINE_URL=https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-${ALPINE_VER}-aarch64.tar.gz
+
+say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
+die() { echo "ERROR: $*" >&2; exit 1; }
+sh_root() { adb shell "$1" | tr -d '\r'; }
+
+need_adb_root() {
+    local i
+    for i in $(seq 1 120); do                      # up to 10 min: first boot after a flash is slow
+        [ "$(adb get-state 2>/dev/null)" = device ] && [ "$(sh_root 'getprop sys.boot_completed' 2>/dev/null)" = 1 ] && break
+        [ "$i" = 1 ] && echo "waiting for Android to finish booting (allow USB debugging on the phone if asked)..."
+        sleep 5
+    done
+    [ "$(adb get-state 2>/dev/null)" = device ] || die "phone not on adb (boot Android, allow USB debugging)"
+    adb root >/dev/null 2>&1 || true
+    sleep 3; adb wait-for-device
+    [ "$(sh_root 'id -u')" = 0 ] || die "adb root failed (userdebug build needed)"
+}
+
+# True if a boot/recovery image's ramdisk is AERA (TWRP-based), not Lineage recovery.
+is_aera() {
+    local img=$1 t; t=$(mktemp -d)
+    "$HOSTBIN/unpack_bootimg" --boot_img "$img" --out "$t/u" >/dev/null 2>&1 || { rm -rf "$t"; return 1; }
+    { lz4 -dc "$t/u/ramdisk" 2>/dev/null || cat "$t/u/ramdisk"; } > "$t/rd"
+    local n; n=$(grep -ac -i aera "$t/rd" || true)
+    rm -rf "$t"; [ "${n:-0}" -gt 0 ]
+}
+
+step_blackarch() {
+    need_adb_root
+    say "BlackArch image"
+    if [ "$(sh_root '[ -e /data/local/chroots/blackarch.img ] && echo yes')" = yes ]; then
+        echo "blackarch.img already exists; skipping (delete it on the phone to rebuild)"; return
+    fi
+    [ -f "$ARCH_TGZ" ] && [ -f "$ARCH_TGZ.md5" ] || die "need $ARCH_TGZ and its .md5"
+    (cd "$(dirname "$ARCH_TGZ")" && md5sum -c "$(basename "$ARCH_TGZ").md5") || die "tarball md5 mismatch"
+    sh_root 'mkdir -p /data/local/chroots && chmod 700 /data/local/chroots'
+    adb push "$ARCH_TGZ" "$ARCH_TGZ.md5" /data/local/chroots/ >/dev/null
+    # The ROM's own first-boot script: ba-create.sh (checks the md5) + offline pacman keyring.
+    adb shell 'chmod 600 /data/local/chroots/ArchLinuxARM-aarch64-latest.tar.gz*; sh /system_ext/bin/frogger-chroot-firstboot.sh'
+    sh_root 'tail -3 /data/local/chroots/firstboot.log; chmod 600 /data/local/chroots/blackarch.img 2>/dev/null; ls -lsZ /data/local/chroots/blackarch.img'
+    [ "$(sh_root '[ -e /data/local/chroots/blackarch.img ] && echo ok')" = ok ] || die "blackarch.img was not created (see firstboot.log)"
+}
+
+step_kali() {
+    need_adb_root
+    say "Kali image"
+    if [ "$(sh_root '[ -e /data/local/chroots/kali.img ] && echo yes')" = yes ]; then
+        echo "kali.img already exists; skipping (delete it on the phone to rebuild)"; return
+    fi
+    [ -f "$ZIP" ] || die "no NetHunter zip at $ZIP"
+    adb push "$FB/chroots-tools/kali-create.sh" /data/local/tmp/kali-create.sh >/dev/null
+    echo "streaming the Kali rootfs (1.8 GB xz, about 7 GB unpacked) into kali.img..."
+    unzip -p "$ZIP" kalifs-full-arm64.tar.xz | xz -dc | adb shell 'sh /data/local/tmp/kali-create.sh'
+    sh_root 'tail -3 /data/local/chroots/kali-create.log; ls -lsZ /data/local/chroots/kali.img'
+    [ "$(sh_root '[ -x /data/local/nhsystem/kali-arm64/usr/bin/apt ] && echo ok')" = ok ] || die "Kali rootfs missing after create (see kali-create.log)"
+}
+
+step_alpine() {
+    need_adb_root
+    say "Alpine Linux aarch64 image ($ALPINE_VER)"
+    if [ "$(sh_root '[ -e /data/local/chroots/alpine.img ] && echo yes')" = yes ]; then
+        echo "alpine.img already exists; skipping (delete it on the phone to rebuild)"; return
+    fi
+    mkdir -p "$ALPINE_DIR"
+    if [ ! -f "$ALPINE_TGZ" ] || [ ! -f "$ALPINE_TGZ.sha256" ]; then
+        echo "downloading official $ALPINE_URL ..."
+        curl -fsSL "$ALPINE_URL" -o "$ALPINE_TGZ"
+        curl -fsSL "${ALPINE_URL}.sha256" -o "${ALPINE_TGZ}.sha256"
+    fi
+    (cd "$ALPINE_DIR" && sha256sum -c "$(basename "$ALPINE_TGZ").sha256") || die "Alpine tarball sha256 mismatch"
+    sh_root 'mkdir -p /data/local/chroots && chmod 700 /data/local/chroots'
+    adb push "$ALPINE_TGZ" "${ALPINE_TGZ}.sha256" /data/local/chroots/ >/dev/null
+    # Push latest ba-common.sh + alpine-create.sh to /data/local/tmp so it works even before next OTA!
+    adb push "$ROOT/device/nothing/FroggerPro/chroots/ba-common.sh" \
+             "$ROOT/device/nothing/FroggerPro/chroots/ba-mount.sh" \
+             "$ROOT/device/nothing/FroggerPro/chroots/ba-enter.sh" \
+             "$ROOT/device/nothing/FroggerPro/chroots/ba-umount.sh" \
+             "$ROOT/device/nothing/FroggerPro/chroots/alpine-create.sh" \
+             /data/local/tmp/ >/dev/null
+    adb shell "chmod 600 /data/local/chroots/$(basename "$ALPINE_TGZ")*; sh /data/local/tmp/alpine-create.sh /data/local/chroots/$(basename "$ALPINE_TGZ") 8G"
+    adb shell "rm -f /data/local/chroots/$(basename "$ALPINE_TGZ")*"
+    [ "$(sh_root '[ -e /data/local/chroots/alpine.img ] && echo ok')" = ok ] || die "alpine.img was not created"
+    # Bootstrap lightweight core/net toolkit if online
+    if sh_root 'ping -c 1 -W 3 dl-cdn.alpinelinux.org >/dev/null 2>&1 && echo ok' | grep -q ok; then
+        echo "bootstrapping Alpine core + net tools via apk..."
+        adb shell 'CHROOT=alpine sh /data/local/tmp/ba-enter.sh /bin/sh -lc "apk update && apk add bash curl git openssh-client python3 nmap tcpdump tmux jq socat bind-tools iproute2 ca-certificates proxychains-ng"'
+    fi
+}
+
+step_apps() {
+    need_adb_root
+    say "NetHunter apps (StorePrivilegedExtension skipped: it only works as a ROM system app)"
+    local t; t=$(mktemp -d)
+    unzip -o -q "$ZIP" 'data/app/*.apk' -d "$t"
+    for a in NetHunter NetHunterTerminal NetHunterKeX NetHunterStore; do
+        printf '  %-20s ' "$a"; adb install -r -g "$t/data/app/$a.apk" 2>&1 | tail -1
+    done
+    rm -rf "$t"
+    echo "Open NetHunter once and grant it root in KernelSU-Next (Superuser tab)."
+}
+
+step_verify() {
+    need_adb_root
+    say "Image files"
+    sh_root 'chmod 600 /data/local/chroots/*.img 2>/dev/null; ls -lsZ /data/local/chroots/*.img'
+    say "BlackArch"
+    adb shell 'sh /system_ext/bin/ba-enter.sh /bin/sh -c "pacman -V | sed -n 2p; grep ^NAME= /etc/os-release; pacman -Q | wc -l"' || echo "BlackArch enter FAILED"
+    say "Kali"
+    adb shell 'CHROOT=kali sh /system_ext/bin/ba-enter.sh /bin/sh -c "apt --version | head -1; grep ^PRETTY_NAME= /etc/os-release; dpkg-query -W -f=. | wc -c"' || echo "Kali enter FAILED"
+    if [ "$(sh_root '[ -e /data/local/chroots/alpine.img ] && echo yes')" = yes ]; then
+        say "Alpine"
+        adb shell 'CHROOT=alpine sh /system_ext/bin/ba-enter.sh /bin/sh -c "apk --version; grep ^PRETTY_NAME= /etc/os-release; apk info | wc -l"' || echo "Alpine enter FAILED"
+    fi
+    say "Mounts"
+    sh_root 'grep -E "chroots|nhsystem" /proc/mounts | cut -d" " -f2 | sort'
+}
+
+step_online() {
+    need_adb_root
+    say "Network check from the phone"
+    sh_root 'ping -c 1 -W 3 archlinuxarm.org >/dev/null 2>&1 && echo online || echo OFFLINE' | grep -q online || die "phone has no internet"
+    say "BlackArch: pacman -Syu"
+    adb shell -t 'sh /system_ext/bin/ba-enter.sh /bin/bash -lc "pacman -Syu --noconfirm"'
+    say "BlackArch: strap.sh (adds the BlackArch repo)"
+    adb shell 'sh /system_ext/bin/ba-enter.sh /bin/bash -lc "cd /root && curl -fsSLO https://blackarch.org/strap.sh && sha1sum strap.sh"'
+    echo "Compare that SHA1 with the one on https://blackarch.org/downloads.html#install-repo"
+    read -r -p "Does it match? Type yes to run strap.sh: " ok
+    [ "$ok" = yes ] || die "strap.sh not run"
+    adb shell -t 'sh /system_ext/bin/ba-enter.sh /bin/bash -lc "cd /root && chmod +x strap.sh && ./strap.sh && pacman -Syu --noconfirm"'
+    say "Kali: apt update + full-upgrade"
+    adb shell -t 'CHROOT=kali sh /system_ext/bin/ba-enter.sh /bin/bash -lc "apt update && DEBIAN_FRONTEND=noninteractive apt -y full-upgrade"'
+    echo "Install tool groups from the Chroots app (Packages tab), e.g. a BlackArch category or kali-tools-*."
+}
+
+step_recovery() {
+    local img=$OUT/recovery.img
+    [ -f "$img" ] || die "no $img"
+    is_aera "$img" || die "$img is not AERA; rebuild first"
+    say "Rebooting to the bootloader"
+    if [ "$(adb get-state 2>/dev/null)" = device ]; then adb reboot bootloader; fi
+    echo "Waiting for fastboot (from Lineage recovery: Advanced -> Reboot to bootloader)..."
+    for _ in $(seq 1 120); do fastboot devices | grep -q fastboot && break; sleep 2; done
+    fastboot devices | grep -q fastboot || die "no fastboot device"
+    local s; s=$(fastboot getvar current-slot 2>&1 | awk '/current-slot:/{print $2}')
+    [ -n "$s" ] || die "could not read current slot"
+    say "Flashing AERA to recovery_$s"
+    fastboot flash "recovery_$s" "$img"
+    fastboot reboot
+    echo "Done. Test with: adb reboot recovery"
+}
+
+step_check_ota() {
+    local tf=$OUT/obj/PACKAGING/target_files_intermediates/lineage_FroggerPro-target_files/IMAGES/recovery.img
+    say "Recovery inside the OTA's target files"
+    [ -f "$tf" ] || die "no $tf (build first)"
+    ls -l --time-style=+%F_%T "$tf" "$OUT/recovery.img"
+    if is_aera "$tf" && cmp -s "$tf" "$OUT/recovery.img"; then
+        echo "OK: OTAs now carry AERA (patches/0013 + BOARD_COPY_RECOVERY_IMAGE_TO_TARGET_FILES)."
+    else
+        echo "NOT AERA: the OTA would still install Lineage recovery. Check that patches/0013 is applied"
+        echo "(./patches/apply-patches.sh) and BoardConfig.mk has BOARD_COPY_RECOVERY_IMAGE_TO_TARGET_FILES := true."
+        exit 1
+    fi
+}
+
+case "${1:-}" in
+    chroots) step_blackarch; step_kali; step_alpine; step_verify ;;
+    blackarch) step_blackarch ;;
+    kali) step_kali ;;
+    alpine) step_alpine ;;
+    apps) step_apps ;;
+    verify) step_verify ;;
+    online) step_online ;;
+    recovery) step_recovery ;;
+    check-ota) step_check_ota ;;
+    all) step_kali; step_apps; step_verify ;;
+    *) sed -n '2,16p' "$0"; exit 2 ;;
+esac

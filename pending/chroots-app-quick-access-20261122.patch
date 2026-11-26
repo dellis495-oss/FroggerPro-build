@@ -1,0 +1,1409 @@
+diff -ruN a/AndroidManifest.xml b/AndroidManifest.xml
+--- a/AndroidManifest.xml	2026-11-21 00:44:47.594175507 -0500
++++ b/AndroidManifest.xml	2026-11-22 14:32:39.854872514 -0500
+@@ -8,6 +8,11 @@
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+     <uses-permission android:name="android.permission.WAKE_LOCK" />
+ 
++    <!-- Package visibility: detect Termux:X11 to offer it as the GUI display. -->
++    <queries>
++        <package android:name="com.termux.x11" />
++    </queries>
++
+     <application
+         android:label="@string/app_name"
+         android:icon="@drawable/ic_launcher"
+@@ -26,8 +31,29 @@
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
++            <!-- Share a URL / hostname / IP into Chroots: it only pre-fills a target the user
++                 still has to confirm (AppModel.handleIntent). -->
++            <intent-filter>
++                <action android:name="android.intent.action.SEND" />
++                <category android:name="android.intent.category.DEFAULT" />
++                <data android:mimeType="text/plain" />
++            </intent-filter>
++            <!-- Long-press shortcuts: Kali / BlackArch shell. Favorites are added at runtime. -->
++            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+         </activity>
+ 
++        <!-- Quick Settings tile: root shell in the last-used chroot (unlocks first). -->
++        <service
++            android:name=".ShellTileService"
++            android:exported="true"
++            android:icon="@drawable/ic_tile"
++            android:label="@string/tile_label"
++            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
++            <intent-filter>
++                <action android:name="android.service.quicksettings.action.QS_TILE" />
++            </intent-filter>
++        </service>
++
+         <service
+             android:name=".SessionService"
+             android:exported="false"
+diff -ruN a/README.md b/README.md
+--- a/README.md	2026-11-21 01:05:22.898781178 -0500
++++ b/README.md	2026-11-22 14:34:11.765296017 -0500
+@@ -15,6 +15,37 @@
+ - **Terminal**: embedded terminal tabs (root, via `su`, inside the chroot) with an extra-keys
+   row; a foreground service keeps sessions alive in the background.
+ 
++- **Quick** (first tab): fast access to what you use most.
++  - *Favorites*: star a command in a tool's Run dialog or in Recent (or Add one). Tap to run,
++    pin to the home screen, reorder. The first three also show when you long-press the app icon.
++  - *Graphical tools*: Burp Suite, Wireshark, Zenmap, ZAP, Ghidra, Armitage, Firefox, xterm, or
++    any command via **Run on display** in a tool's dialog, with openbox as the window manager.
++    Each chroot has its own display (BlackArch `:1`, Kali `:2`). Two display backends:
++    - **Termux:X11** (default when `com.termux.x11` is installed): its X server is started as root
++      in the phone's own namespace with `TMPDIR` = the chroot's `/tmp` and `XKB_CONFIG_ROOT` = the
++      chroot's xkb data (`app_process … com.termux.x11.CmdEntryPoint :<n> -tag <chroot>`), so the
++      socket lives in the chroot's `/tmp/.X11-unix`, under `/data/local`, out of other apps'
++      reach; each chroot gets its own Termux:X11 window. SELinux stays enforcing; the upstream
++      guide's `setenforce 0` is deliberately not used. Unmounting a chroot stops its X server first.
++    - **VNC**: TigerVNC `Xvnc` inside the chroot on 127.0.0.1:5901/5902 with a VNC password,
++      opened through `vnc://` in a viewer such as AVNC.
++    **Setup…** installs openbox, xterm, a font and keyboard data (plus TigerVNC and the VNC
++    password for VNC).
++  - *Recent*: the last 40 commands, one tap to re-run, star to keep.
++  - *Variables*: `TARGET`, `URL`, `DOMAIN`, `IFACE`, `LHOST`, `LPORT`, `WORDLIST` and your own.
++    Non-empty ones are exported into every command run from Tools, Quick and Share, so saved
++    commands can use `"$TARGET"`; **Fill from variables** in the Run dialog swaps matching tldr
++    `<placeholders>` for them.
++- **Share to Chroots**: share a URL, hostname or IP from any app. It is validated (URL, DNS
++  name, IPv4/CIDR or IPv6 only), shown with one-tap actions (nmap, whois, dig, sslscan,
++  subfinder, curl, whatweb, nikto, nuclei, sqlmap, gobuster, ffuf, wpscan) in an editable,
++  single-quoted command, and nothing runs until you tap Run.
++- **Launcher shortcuts**: long-press the icon for *Kali shell* / *BlackArch shell* and the first
++  three favorites. Favorite shortcuts carry a random per-install token; a favorite intent without
++  it is ignored, so other apps cannot trigger root commands through Chroots.
++- **Quick Settings tile** *Chroot shell*: opens a root shell in the last-used chroot. On the lock
++  screen it asks you to unlock first.
++
+ Root comes from KernelSU-Next: allow root for "Chroots" in the manager's Superuser tab.
+ Every root command runs in init's mount namespace (`nsenter -t 1 -m`), like the chroot
+ scripts. It drives the scripts in `device/nothing/FroggerPro/chroots/` (`ba-*.sh` with
+diff -ruN a/res/drawable/ic_tile.xml b/res/drawable/ic_tile.xml
+--- a/res/drawable/ic_tile.xml	1969-12-31 19:00:00.000000000 -0500
++++ b/res/drawable/ic_tile.xml	2026-11-22 14:24:08.720860215 -0500
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- SPDX-License-Identifier: GPL-3.0-only -->
++<!-- Quick Settings tile: a terminal prompt. -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FFFFFFFF"
++        android:fillType="evenOdd"
++        android:pathData="M4,4h16a2,2 0,0 1,2 2v12a2,2 0,0 1,-2 2H4a2,2 0,0 1,-2 -2V6a2,2 0,0 1,2 -2zM4,6v12h16V6zM6.3,9.1l1.4,-1.4 3.9,3.9 -3.9,3.9 -1.4,-1.4 2.5,-2.5zM12,15h6v2h-6z" />
++</vector>
+diff -ruN a/res/values/strings.xml b/res/values/strings.xml
+--- a/res/values/strings.xml	2026-11-21 00:44:47.721182053 -0500
++++ b/res/values/strings.xml	2026-11-22 14:24:08.734095416 -0500
+@@ -2,4 +2,9 @@
+ <resources>
+     <string name="app_name">Chroots</string>
+     <string name="notif_channel">Terminal sessions</string>
++    <string name="tile_label">Chroot shell</string>
++    <string name="sc_kali">Kali shell</string>
++    <string name="sc_kali_long">Root shell in Kali</string>
++    <string name="sc_blackarch">BlackArch shell</string>
++    <string name="sc_blackarch_long">Root shell in BlackArch</string>
+ </resources>
+diff -ruN a/res/xml/shortcuts.xml b/res/xml/shortcuts.xml
+--- a/res/xml/shortcuts.xml	1969-12-31 19:00:00.000000000 -0500
++++ b/res/xml/shortcuts.xml	2026-11-22 14:24:08.719860164 -0500
+@@ -0,0 +1,30 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- SPDX-License-Identifier: GPL-3.0-only -->
++<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
++    <shortcut
++        android:shortcutId="shell-kali"
++        android:enabled="true"
++        android:icon="@drawable/ic_launcher"
++        android:shortcutShortLabel="@string/sc_kali"
++        android:shortcutLongLabel="@string/sc_kali_long">
++        <intent
++            android:action="org.froggerpro.chroots.action.SHELL"
++            android:targetPackage="org.froggerpro.chroots"
++            android:targetClass="org.froggerpro.chroots.MainActivity">
++            <extra android:name="chroot" android:value="kali" />
++        </intent>
++    </shortcut>
++    <shortcut
++        android:shortcutId="shell-blackarch"
++        android:enabled="true"
++        android:icon="@drawable/ic_launcher"
++        android:shortcutShortLabel="@string/sc_blackarch"
++        android:shortcutLongLabel="@string/sc_blackarch_long">
++        <intent
++            android:action="org.froggerpro.chroots.action.SHELL"
++            android:targetPackage="org.froggerpro.chroots"
++            android:targetClass="org.froggerpro.chroots.MainActivity">
++            <extra android:name="chroot" android:value="blackarch" />
++        </intent>
++    </shortcut>
++</shortcuts>
+diff -ruN a/src/org/froggerpro/chroots/AppModel.kt b/src/org/froggerpro/chroots/AppModel.kt
+--- a/src/org/froggerpro/chroots/AppModel.kt	2026-11-21 01:24:34.419335574 -0500
++++ b/src/org/froggerpro/chroots/AppModel.kt	2026-11-22 14:32:39.854836992 -0500
+@@ -2,6 +2,8 @@
+ package org.froggerpro.chroots
+ 
+ import android.app.Application
++import android.content.Intent
++import androidx.compose.runtime.mutableStateListOf
+ import androidx.compose.runtime.mutableStateMapOf
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.lifecycle.AndroidViewModel
+@@ -11,10 +13,10 @@
+ import kotlinx.coroutines.withContext
+ import java.io.File
+ 
+-enum class Tab { CHROOTS, TOOLS, PACKAGES, TERMINAL }
++enum class Tab { QUICK, CHROOTS, TOOLS, PACKAGES, TERMINAL }
+ 
+ class AppModel(app: Application) : AndroidViewModel(app) {
+-    val tab = mutableStateOf(Tab.CHROOTS)
++    val tab = mutableStateOf(Tab.QUICK)
+     val rootOk = mutableStateOf<Boolean?>(null)
+     val toolsDir = mutableStateOf<String?>(null)
+     val status = mutableStateMapOf<Chroot, ChrootStatus>()
+@@ -24,8 +26,26 @@
+     val categories = mutableStateMapOf<Chroot, List<String>>()
+     val message = mutableStateOf<String?>(null)
+ 
++    private val ctx get() = getApplication<Application>()
++    val favorites = mutableStateListOf<Fav>()
++    val recent = mutableStateListOf<Recent>()
++    val vars = mutableStateMapOf<String, String>()
++    /** A URL/host shared from another app, waiting for the user to pick a tool. */
++    val shared = mutableStateOf<SharedTarget?>(null)
++    /** Chroot whose display needs setup (no Xvnc or no VNC password yet). */
++    val guiSetup = mutableStateOf<Chroot?>(null)
++    /** GUI tool that is not installed: chroot and package to offer. */
++    val guiMissing = mutableStateOf<Pair<Chroot, String>?>(null)
++    /** Termux:X11 when installed, else VNC, unless the user picked one. */
++    val guiBackend = mutableStateOf(GuiBackend.VNC)
++
+     init {
+         for (c in Chroot.values()) loadToolCache(c)?.let { tools[c] = it }
++        favorites.addAll(Store.favorites(ctx))
++        recent.addAll(Store.recent(ctx))
++        vars.putAll(Vars.DEFAULTS.keys.associateWith { "" })
++        vars.putAll(Store.vars(ctx))
++        guiBackend.value = Store.guiBackend(ctx) ?: if (Gui.x11Installed(ctx)) GuiBackend.X11 else GuiBackend.VNC
+         refreshAll()
+     }
+ 
+@@ -54,9 +74,174 @@
+         tab.value = Tab.TERMINAL
+     }
+ 
++    /** The scripts directory, looked up now if the first refresh has not finished yet. */
++    private suspend fun ensureDir(): String? =
++        toolsDir.value ?: ChrootTools.dir()?.also { toolsDir.value = it }
++
++    private val NO_DIR = "Chroot tools not found. Is root granted to Chroots in KernelSU-Next?"
++
++    /** Root shell in [c] (shortcut, tile or the Shell button). */
++    fun shell(c: Chroot) = viewModelScope.launch {
++        val d = ensureDir() ?: run { message.value = NO_DIR; return@launch }
++        Store.setLastChroot(ctx, c)
++        Sessions.open("${c.label} shell", ChrootTools.interactive(d, c, null))
++        tab.value = Tab.TERMINAL
++    }
++
++    /** Run a user command in a terminal tab, with the saved variables exported; adds it to Recent. */
++    fun run(c: Chroot, title: String, cmd: String) = viewModelScope.launch {
++        val d = ensureDir() ?: run { message.value = NO_DIR; return@launch }
++        remember(c, cmd, gui = false)
++        Sessions.open(title, ChrootTools.interactive(d, c, Vars.wrap(cmd, vars)))
++        tab.value = Tab.TERMINAL
++    }
++
++    private fun remember(c: Chroot, cmd: String, gui: Boolean) {
++        val t = cmd.trim()
++        if (t.isEmpty()) return
++        Store.setLastChroot(ctx, c)
++        recent.removeAll { it.chroot == c && it.command == t && it.gui == gui }
++        recent.add(0, Recent(c, t, System.currentTimeMillis(), gui))
++        while (recent.size > Store.MAX_RECENT) recent.removeAt(recent.lastIndex)
++        Store.saveRecent(ctx, recent.toList())
++    }
++
++    fun clearRecent() { recent.clear(); Store.saveRecent(ctx, emptyList()) }
++
++    // ---------------------------------------------------------------- favorites
++
++    fun addFavorite(c: Chroot, title: String, cmd: String, gui: Boolean) {
++        val t = cmd.trim()
++        if (t.isEmpty()) return
++        if (favorites.any { it.chroot == c && it.command == t && it.gui == gui }) {
++            message.value = "Already in Quick favorites."; return
++        }
++        favorites.add(Fav(Store.newId(), c, title.trim().ifEmpty { t.substringBefore(' ') }, t, gui))
++        saveFavorites()
++        message.value = "Saved to Quick favorites."
++    }
++
++    fun deleteFavorite(f: Fav) {
++        favorites.remove(f)
++        saveFavorites(listOf(f.id))
++    }
++
++    fun moveFavorite(f: Fav, up: Boolean) {
++        val i = favorites.indexOf(f)
++        val j = if (up) i - 1 else i + 1
++        if (i < 0 || j !in favorites.indices) return
++        favorites[i] = favorites[j]; favorites[j] = f
++        saveFavorites()
++    }
++
++    private fun saveFavorites(removed: List<String> = emptyList()) {
++        Store.saveFavorites(ctx, favorites.toList())
++        Launch.sync(ctx, favorites.toList(), removed)
++    }
++
++    fun runFavorite(f: Fav) = if (f.gui) launchGui(f.chroot, f.title, f.command) else run(f.chroot, f.title, f.command)
++
++    fun pin(f: Fav) {
++        if (!Launch.pin(ctx, f)) message.value = "This launcher cannot pin shortcuts. Long-press the Chroots icon instead."
++    }
++
++    // ---------------------------------------------------------------- variables
++
++    fun setVar(name: String, value: String) {
++        if (!Vars.NAME.matches(name)) return
++        vars[name] = value
++        Store.saveVars(ctx, vars.toMap())
++    }
++
++    fun removeVar(name: String) {
++        if (name in Vars.DEFAULTS) vars[name] = "" else vars.remove(name)
++        Store.saveVars(ctx, vars.toMap())
++    }
++
++    // ---------------------------------------------------------------- GUI display
++
++    fun setGuiBackend(b: GuiBackend) { guiBackend.value = b; Store.setGuiBackend(ctx, b) }
++
++    private fun tail(r: Root.Result, fallback: String) = (r.out + "\n" + r.err).lines().map { it.trim() }
++        .filter { it.isNotEmpty() && it != "STARTED" && it != "RUNNING" }.takeLast(6).joinToString("\n").ifBlank { fallback }
++
++    /**
++     * Start [cmd] on [c]'s display (starting the display if needed), then show it: the
++     * Termux:X11 window for [GuiBackend.X11], a vnc:// viewer for [GuiBackend.VNC].
++     */
++    fun launchGui(c: Chroot, title: String, cmd: String) = viewModelScope.launch {
++        val d = ensureDir() ?: run { message.value = NO_DIR; return@launch }
++        if (cmd.isNotBlank()) remember(c, cmd, gui = true)
++        val backend = guiBackend.value
++        busy[c] = if (cmd.isBlank()) "Starting display" else "Starting $title"
++        try {
++            if (backend == GuiBackend.X11) {
++                val s = Root.run(Gui.x11ServerScript(d, c), 60)
++                val so = s.out.lines().map { it.trim() }
++                when {
++                    "NO_X11_APP" in so -> { message.value = Gui.NO_X11; return@launch }
++                    "NEED_SETUP" in so -> { guiSetup.value = c; return@launch }
++                    "STARTED" !in so && "RUNNING" !in so -> { message.value = tail(s, "Termux:X11 failed to start (${s.code})."); return@launch }
++                }
++            }
++            val server = if (backend == GuiBackend.VNC) Gui.vncServerScript(c, Gui.size(ctx).first, Gui.size(ctx).second) + "\n" else ""
++            val r = Root.run(ChrootTools.enter(d, c, Vars.exports(vars) + server + Gui.clientScript(c, cmd)), 90)
++            val out = r.out.lines().map { it.trim() }
++            when {
++                "STARTED" in out -> showDisplay(c)
++                "NEED_SETUP" in out || "NEED_PASSWORD" in out -> guiSetup.value = c
++                "NEED_TOOL" in out -> guiMissing.value = c to cmd.trim().substringBefore(' ')
++                else -> message.value = tail(r, "Display failed to start (${r.code}).")
++            }
++        } finally {
++            busy.remove(c)
++        }
++    }
++
++    fun stopGui(c: Chroot) = viewModelScope.launch {
++        val d = ensureDir() ?: run { message.value = NO_DIR; return@launch }
++        val r = if (guiBackend.value == GuiBackend.X11) Root.run(Gui.x11StopScript(d, c), 30)
++            else Root.run(ChrootTools.enter(d, c, Gui.vncStopScript(c)), 30)
++        message.value = if ("STOPPED" in r.out) "${c.label} display stopped." else "Stop failed: ${r.err.take(200)}"
++    }
++
++    /** Show [c]'s display in the current backend's viewer. */
++    fun showDisplay(c: Chroot) {
++        if (guiBackend.value == GuiBackend.X11) {
++            if (!Gui.openX11(ctx, c)) message.value = Gui.NO_X11
++        } else if (!Gui.openVnc(ctx, c)) {
++            message.value = Gui.NO_VIEWER.format(Gui.port(c))
++        }
++    }
++
++    // ---------------------------------------------------------------- intents
++
++    /**
++     * Shortcut, tile and share intents. Shared text only becomes a target the user still has to
++     * confirm; favorites run only from intents carrying this install's token.
++     */
++    fun handleIntent(i: Intent) {
++        when (i.action) {
++            Launch.ACTION_SHELL -> Store.chroot(i.getStringExtra(Launch.EXTRA_CHROOT))?.let { shell(it) }
++            Launch.ACTION_FAVORITE -> {
++                if (!Launch.trusted(ctx, i)) { message.value = "Ignored a favorite shortcut that did not come from this app."; return }
++                val f = favorites.firstOrNull { it.id == i.getStringExtra(Launch.EXTRA_ID) }
++                if (f == null) message.value = "That favorite was deleted." else runFavorite(f)
++            }
++            Intent.ACTION_SEND -> {
++                val t = ShareParse.parse(i.getStringExtra(Intent.EXTRA_TEXT))
++                if (t == null) message.value = "No URL, hostname or IP address found in the shared text."
++                else { shared.value = t; tab.value = Tab.QUICK }
++            }
++        }
++    }
++
+     fun mount(c: Chroot) = withDir { d -> runAction(c, "Mounting", ChrootTools.mount(d, c)) }
+ 
+-    fun unmount(c: Chroot, force: Boolean) = withDir { d -> runAction(c, "Unmounting", ChrootTools.unmount(d, c, force)) }
++    /** Termux:X11 runs outside the chroot, so stop it first or /tmp would only lazily unmount. */
++    fun unmount(c: Chroot, force: Boolean) = withDir { d ->
++        runAction(c, "Unmounting", Gui.x11StopScript(d, c) + " >/dev/null\n" + ChrootTools.unmount(d, c, force))
++    }
+ 
+     private fun runAction(c: Chroot, label: String, cmd: String) = viewModelScope.launch {
+         busy[c] = label
+diff -ruN a/src/org/froggerpro/chroots/Gui.kt b/src/org/froggerpro/chroots/Gui.kt
+--- a/src/org/froggerpro/chroots/Gui.kt	1969-12-31 19:00:00.000000000 -0500
++++ b/src/org/froggerpro/chroots/Gui.kt	2026-11-22 14:31:47.953000354 -0500
+@@ -0,0 +1,201 @@
++// SPDX-License-Identifier: GPL-3.0-only
++package org.froggerpro.chroots
++
++import android.content.ActivityNotFoundException
++import android.content.ComponentName
++import android.content.Context
++import android.content.Intent
++import android.content.pm.PackageManager
++import android.net.Uri
++import org.froggerpro.chroots.Root.q
++
++/** A graphical tool: command and package per chroot (null = not offered there). */
++data class GuiApp(val label: String, val kali: Pair<String, String>?, val blackarch: Pair<String, String>?) {
++    fun command(c: Chroot) = (if (c == Chroot.KALI) kali else blackarch)?.first
++    fun pkg(c: Chroot) = (if (c == Chroot.KALI) kali else blackarch)?.second
++}
++
++/**
++ * Where graphical tools are shown.
++ *
++ * - [X11]: Termux:X11 (com.termux.x11, GitHub nightly). Its X server runs as root in the phone's
++ *   own context with TMPDIR = the chroot's /tmp, so the socket is /tmp/.X11-unix/X<n> inside
++ *   the chroot, under /data/local where other apps cannot reach it. Native rendering and touch.
++ *   SELinux stays enforcing (Termux's guide says setenforce 0; this ROM does not).
++ * - [VNC]: TigerVNC Xvnc inside the chroot on 127.0.0.1, VNC password required, shown by any
++ *   vnc:// viewer (AVNC). Fallback when Termux:X11 is not installed.
++ */
++enum class GuiBackend(val label: String) { X11("Termux:X11"), VNC("VNC") }
++
++object Gui {
++    const val X11_PKG = "com.termux.x11"
++    private const val X11_ACTIVITY = "com.termux.x11.MainActivity"
++
++    val APPS = listOf(
++        GuiApp("Burp Suite", "burpsuite" to "burpsuite", "burpsuite" to "burpsuite"),
++        GuiApp("Wireshark", "wireshark" to "wireshark", "wireshark" to "wireshark-qt"),
++        GuiApp("Zenmap", "zenmap" to "zenmap-kbx", "zenmap" to "zenmap"),
++        GuiApp("ZAP", "zaproxy" to "zaproxy", "zaproxy" to "zaproxy"),
++        GuiApp("Ghidra", "ghidra" to "ghidra", "ghidra" to "ghidra"),
++        GuiApp("Armitage", "armitage" to "armitage", "armitage" to "armitage"),
++        GuiApp("Firefox", "firefox-esr" to "firefox-esr", "firefox" to "firefox"),
++        GuiApp("Terminal (xterm)", "xterm" to "xterm", "xterm" to "xterm"),
++    )
++
++    /** One display per chroot (both share the phone's network): BlackArch :1, Kali :2. */
++    fun display(c: Chroot) = if (c == Chroot.BLACKARCH) 1 else 2
++    fun port(c: Chroot) = 5900 + display(c)
++
++    /** Termux:X11 server process name (<= 15 chars, so pgrep -x matches it). */
++    private fun x11Name(c: Chroot) = "tx11-${c.id}"
++
++    fun x11Installed(ctx: Context): Boolean = try {
++        ctx.packageManager.getPackageInfo(X11_PKG, 0); true
++    } catch (e: PackageManager.NameNotFoundException) { false }
++
++    /** Window manager, xterm, a font and keyboard data (Termux:X11 reads XKB from the chroot). */
++    fun setupPackages(c: Chroot, b: GuiBackend): String {
++        val base = if (c.usesPacman) "openbox xterm ttf-dejavu xkeyboard-config" else "openbox xterm fonts-dejavu-core xkb-data"
++        val vnc = if (c.usesPacman) " tigervnc" else " tigervnc-standalone-server tigervnc-tools"
++        return base + if (b == GuiBackend.VNC) vnc else ""
++    }
++
++    fun setupCommand(c: Chroot, b: GuiBackend) =
++        Pkg.install(c, setupPackages(c, b)) + if (b == GuiBackend.VNC) " && " + passwordCommand() else ""
++
++    fun passwordCommand() =
++        "mkdir -p /root/.vnc && chmod 700 /root/.vnc && vncpasswd /root/.vnc/passwd && " +
++            "chmod 600 /root/.vnc/passwd && echo 'VNC password saved.'"
++
++    /** First word of a command, if it is a plain executable name we can check for. */
++    private fun executable(cmd: String): String? =
++        cmd.trim().split(Regex("\\s+")).firstOrNull()?.takeIf { Regex("^[A-Za-z0-9._+-]+$").matches(it) }
++
++    // ---------------------------------------------------------------- Termux:X11 (phone side)
++
++    /**
++     * Phone-side (init mount namespace, root): mount the chroot, then start Termux:X11's X server
++     * on this chroot's display with TMPDIR/XKB pointing into it. Prints RUNNING, STARTED,
++     * NO_X11_APP, NEED_SETUP, MOUNT_FAILED or X11_FAILED.
++     */
++    fun x11ServerScript(dir: String, c: Chroot): String {
++        val n = display(c)
++        val name = x11Name(c)
++        return """
++            CHROOT=${c.id}; . $dir/ba-common.sh
++            sh $dir/ba-mount.sh >/dev/null 2>&1 || { echo MOUNT_FAILED; exit 2; }
++            sock="${'$'}BA_MNT/tmp/.X11-unix/X$n"; log="${'$'}BA_DIR/$name.log"
++            if [ -S "${'$'}sock" ] && pgrep -x $name >/dev/null; then echo RUNNING; exit 0; fi
++            apk=${'$'}(/system/bin/pm path $X11_PKG 2>/dev/null | head -n 1 | cut -d: -f2)
++            [ -n "${'$'}apk" ] || { echo NO_X11_APP; exit 3; }
++            [ -d "${'$'}BA_MNT/usr/share/X11/xkb" ] || { echo NEED_SETUP; exit 4; }
++            pkill -x $name 2>/dev/null
++            rm -f "${'$'}sock" "${'$'}BA_MNT/tmp/.X$n-lock"
++            TMPDIR="${'$'}BA_MNT/tmp" XKB_CONFIG_ROOT="${'$'}BA_MNT/usr/share/X11/xkb" CLASSPATH="${'$'}apk" \
++                setsid /system/bin/app_process / --nice-name=$name com.termux.x11.CmdEntryPoint :$n -tag ${c.id} \
++                </dev/null >"${'$'}log" 2>&1 &
++            i=0; while [ ${'$'}i -lt 30 ] && [ ! -S "${'$'}sock" ]; do sleep 0.5; i=${'$'}((i + 1)); done
++            [ -S "${'$'}sock" ] || { echo X11_FAILED; tail -n 6 "${'$'}log"; exit 5; }
++            echo STARTED
++        """.trimIndent()
++    }
++
++    /** Phone side: stop this chroot's Termux:X11 server and close its window. */
++    fun x11StopScript(dir: String, c: Chroot): String {
++        val n = display(c)
++        return """
++            CHROOT=${c.id}; . $dir/ba-common.sh
++            pkill -x ${x11Name(c)} 2>/dev/null
++            rm -f "${'$'}BA_MNT/tmp/.X11-unix/X$n" "${'$'}BA_MNT/tmp/.X$n-lock" 2>/dev/null
++            am broadcast -a com.termux.x11.ACTION_STOP -p $X11_PKG --es document_tag ${c.id} >/dev/null 2>&1
++            echo STOPPED
++        """.trimIndent()
++    }
++
++    /** Bring up this chroot's Termux:X11 window (its -tag). False if the app is missing. */
++    fun openX11(ctx: Context, c: Chroot): Boolean = try {
++        ctx.startActivity(
++            Intent(Intent.ACTION_MAIN).setComponent(ComponentName(X11_PKG, X11_ACTIVITY))
++                .setData(Uri.parse(c.id)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++        )
++        true
++    } catch (e: ActivityNotFoundException) {
++        false
++    } catch (e: SecurityException) {
++        false
++    }
++
++    // ---------------------------------------------------------------- VNC (inside the chroot)
++
++    /** Inside the chroot: start Xvnc on this display if needed. Prints NEED_SETUP/NEED_PASSWORD/XVNC_FAILED on failure. */
++    fun vncServerScript(c: Chroot, width: Int, height: Int): String {
++        val n = display(c)
++        return """
++            command -v Xvnc >/dev/null || { echo NEED_SETUP; exit 3; }
++            [ -s /root/.vnc/passwd ] || { echo NEED_PASSWORD; exit 4; }
++            pid=${'$'}(cat /tmp/xvnc$n.pid 2>/dev/null)
++            if [ ! -S /tmp/.X11-unix/X$n ] || ! kill -0 "${'$'}pid" 2>/dev/null; then
++                rm -f /tmp/.X11-unix/X$n /tmp/.X$n-lock
++                setsid Xvnc :$n -localhost -rfbport ${port(c)} -rfbauth /root/.vnc/passwd -SecurityTypes VncAuth \
++                    -geometry ${width}x$height -depth 24 -AlwaysShared </dev/null >/tmp/xvnc$n.log 2>&1 &
++                echo ${'$'}! > /tmp/xvnc$n.pid
++                i=0; while [ ${'$'}i -lt 20 ] && [ ! -S /tmp/.X11-unix/X$n ]; do sleep 0.5; i=${'$'}((i + 1)); done
++                [ -S /tmp/.X11-unix/X$n ] || { echo XVNC_FAILED; tail -n 5 /tmp/xvnc$n.log; exit 5; }
++            fi
++        """.trimIndent()
++    }
++
++    fun vncStopScript(c: Chroot): String {
++        val n = display(c)
++        return "kill \$(cat /tmp/xvnc$n.pid 2>/dev/null) 2>/dev/null; rm -f /tmp/xvnc$n.pid /tmp/.X11-unix/X$n /tmp/.X$n-lock; echo STOPPED"
++    }
++
++    /** Open this chroot's VNC display in a viewer. False if no installed app handles vnc://. */
++    fun openVnc(ctx: Context, c: Chroot): Boolean = try {
++        ctx.startActivity(
++            Intent(Intent.ACTION_VIEW, Uri.parse("vnc://127.0.0.1:${port(c)}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++        )
++        true
++    } catch (e: ActivityNotFoundException) {
++        false
++    }
++
++    /** Desktop size for the phone held in landscape, scaled so text stays readable (VNC only). */
++    fun size(ctx: Context): Pair<Int, Int> {
++        val m = ctx.resources.displayMetrics
++        val w = maxOf(m.widthPixels, m.heightPixels)
++        val h = minOf(m.widthPixels, m.heightPixels)
++        val even = { v: Double -> (v.toInt() / 2) * 2 }
++        return even(w / 1.5) to even(h / 1.5)
++    }
++
++    // ---------------------------------------------------------------- client (inside the chroot)
++
++    /**
++     * Inside the chroot, once the display exists: openbox if it is not running, then [cmd] in
++     * the background. Prints STARTED, NEED_TOOL or NO_DISPLAY.
++     */
++    fun clientScript(c: Chroot, cmd: String): String {
++        val n = display(c)
++        val exe = executable(cmd)
++        val check = if (exe == null) "" else "command -v ${q(exe)} >/dev/null || { echo NEED_TOOL; exit 6; }\n"
++        val run = if (cmd.isBlank()) "" else "setsid sh -c ${q(cmd)} </dev/null >/tmp/gui-last.log 2>&1 &\n"
++        return """
++            export DISPLAY=:$n HOME=/root USER=root XDG_RUNTIME_DIR=/tmp/runtime-root
++            mkdir -p "${'$'}XDG_RUNTIME_DIR" && chmod 700 "${'$'}XDG_RUNTIME_DIR"
++            [ -S /tmp/.X11-unix/X$n ] || { echo NO_DISPLAY; exit 7; }
++            if command -v openbox >/dev/null && ! kill -0 "${'$'}(cat /tmp/openbox$n.pid 2>/dev/null)" 2>/dev/null; then
++                setsid openbox </dev/null >/tmp/openbox$n.log 2>&1 &
++                echo ${'$'}! > /tmp/openbox$n.pid
++            fi
++        """.trimIndent() + "\n" + check + run + "echo STARTED\n"
++    }
++
++    const val NO_VIEWER =
++        "The display is running, but no app opens vnc:// links. Install a VNC viewer such as AVNC " +
++            "(F-Droid), then connect to 127.0.0.1 port %d with your VNC password."
++
++    const val NO_X11 =
++        "Termux:X11 is not installed. Get termux-x11-universal-release.apk from the nightly release " +
++            "at github.com/termux/termux-x11 (the Termux app itself is not needed), or switch Display to VNC."
++}
+diff -ruN a/src/org/froggerpro/chroots/Launch.kt b/src/org/froggerpro/chroots/Launch.kt
+--- a/src/org/froggerpro/chroots/Launch.kt	1969-12-31 19:00:00.000000000 -0500
++++ b/src/org/froggerpro/chroots/Launch.kt	2026-11-22 14:21:28.219542204 -0500
+@@ -0,0 +1,96 @@
++// SPDX-License-Identifier: GPL-3.0-only
++package org.froggerpro.chroots
++
++import android.app.PendingIntent
++import android.content.Context
++import android.content.Intent
++import android.content.pm.ShortcutInfo
++import android.content.pm.ShortcutManager
++import android.graphics.drawable.Icon
++import android.os.Build
++import android.service.quicksettings.Tile
++import android.service.quicksettings.TileService
++import java.security.MessageDigest
++
++/** Launcher shortcuts (long-press the icon, or pinned to the home screen) and their intents. */
++object Launch {
++    const val ACTION_SHELL = "org.froggerpro.chroots.action.SHELL"
++    const val ACTION_FAVORITE = "org.froggerpro.chroots.action.FAVORITE"
++    const val EXTRA_CHROOT = "chroot"
++    const val EXTRA_ID = "id"
++    const val EXTRA_TOKEN = "token"
++
++    /** Dynamic shortcuts shown next to the two static shell shortcuts. */
++    private const val DYNAMIC = 3
++
++    fun shellIntent(ctx: Context, c: Chroot): Intent = Intent(ACTION_SHELL)
++        .setClass(ctx, MainActivity::class.java)
++        .putExtra(EXTRA_CHROOT, c.id)
++        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
++
++    private fun favoriteIntent(ctx: Context, f: Fav): Intent = Intent(ACTION_FAVORITE)
++        .setClass(ctx, MainActivity::class.java)
++        .putExtra(EXTRA_ID, f.id)
++        .putExtra(EXTRA_TOKEN, Store.secret(ctx))
++        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
++
++    /** True only for favorite intents this app created (the token is never shown to other apps). */
++    fun trusted(ctx: Context, i: Intent): Boolean {
++        val tok = i.getStringExtra(EXTRA_TOKEN) ?: return false
++        return MessageDigest.isEqual(tok.toByteArray(), Store.secret(ctx).toByteArray())
++    }
++
++    private fun shortcut(ctx: Context, f: Fav): ShortcutInfo =
++        ShortcutInfo.Builder(ctx, "fav-${f.id}")
++            .setShortLabel(f.title.take(25).ifBlank { "Command" })
++            .setLongLabel("${f.title} (${f.chroot.label})".take(80))
++            .setIcon(Icon.createWithResource(ctx, R.drawable.ic_launcher))
++            .setIntent(favoriteIntent(ctx, f))
++            .build()
++
++    /** Keep dynamic shortcuts = first favorites; disable pinned ones whose favorite is gone. */
++    fun sync(ctx: Context, favorites: List<Fav>, removedIds: List<String> = emptyList()) {
++        val sm = ctx.getSystemService(ShortcutManager::class.java) ?: return
++        try {
++            sm.dynamicShortcuts = favorites.take(DYNAMIC).map { shortcut(ctx, it) }
++            sm.updateShortcuts(favorites.map { shortcut(ctx, it) })
++            if (removedIds.isNotEmpty()) sm.disableShortcuts(removedIds.map { "fav-$it" }, "Favorite deleted")
++        } catch (e: Exception) {
++            // Rate limits or launcher quirks: shortcuts are a convenience, never fail the app.
++        }
++    }
++
++    /** Ask the launcher to pin [f] to the home screen. False if the launcher cannot. */
++    fun pin(ctx: Context, f: Fav): Boolean {
++        val sm = ctx.getSystemService(ShortcutManager::class.java) ?: return false
++        return sm.isRequestPinShortcutSupported && sm.requestPinShortcut(shortcut(ctx, f), null)
++    }
++}
++
++/** Quick Settings tile: opens a root shell in the last-used chroot (after unlocking). */
++class ShellTileService : TileService() {
++    override fun onStartListening() {
++        val tile = qsTile ?: return
++        tile.label = "Chroot shell"
++        if (Build.VERSION.SDK_INT >= 29) tile.subtitle = Store.lastChroot(this).label
++        tile.state = Tile.STATE_INACTIVE
++        tile.updateTile()
++    }
++
++    override fun onClick() {
++        // Never open a root shell over the lock screen.
++        if (isLocked) unlockAndRun { open() } else open()
++    }
++
++    private fun open() {
++        val i = Launch.shellIntent(this, Store.lastChroot(this))
++        if (Build.VERSION.SDK_INT >= 34) {
++            startActivityAndCollapse(
++                PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
++            )
++        } else {
++            @Suppress("DEPRECATION")
++            startActivityAndCollapse(i)
++        }
++    }
++}
+diff -ruN a/src/org/froggerpro/chroots/MainActivity.kt b/src/org/froggerpro/chroots/MainActivity.kt
+--- a/src/org/froggerpro/chroots/MainActivity.kt	2026-11-21 00:47:10.983566076 -0500
++++ b/src/org/froggerpro/chroots/MainActivity.kt	2026-11-22 14:23:30.726113924 -0500
+@@ -2,6 +2,7 @@
+ package org.froggerpro.chroots
+ 
+ import android.Manifest
++import android.content.Intent
+ import android.os.Build
+ import android.os.Bundle
+ import androidx.activity.ComponentActivity
+@@ -14,6 +15,7 @@
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.filled.Bolt
+ import androidx.compose.material.icons.filled.Build
+ import androidx.compose.material.icons.filled.Inventory2
+ import androidx.compose.material.icons.filled.Storage
+@@ -32,18 +34,32 @@
+ import androidx.compose.material3.dynamicLightColorScheme
+ import androidx.compose.material3.lightColorScheme
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.MutableState
++import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.unit.dp
+ import androidx.lifecycle.viewmodel.compose.viewModel
+ 
+ class MainActivity : ComponentActivity() {
++    /** Shortcut / tile / share intent waiting for the model. */
++    private val pending = mutableStateOf<Intent?>(null)
++
+     override fun onCreate(savedInstanceState: Bundle?) {
+         enableEdgeToEdge()
+         super.onCreate(savedInstanceState)
+         Sessions.init(this)
+         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+-        setContent { ChrootsTheme { App() } }
++        // Not on recreation: the intent was already handled.
++        if (savedInstanceState == null) pending.value = intent
++        setContent { ChrootsTheme { App(pending = pending) } }
++    }
++
++    override fun onNewIntent(intent: Intent) {
++        super.onNewIntent(intent)
++        setIntent(intent)
++        pending.value = intent
+     }
+ }
+ 
+@@ -60,11 +76,20 @@
+ }
+ 
+ @Composable
+-fun App(model: AppModel = viewModel()) {
++fun App(model: AppModel = viewModel(), pending: MutableState<Intent?>? = null) {
++    val incoming = pending?.value
++    LaunchedEffect(incoming) {
++        if (incoming != null) {
++            pending.value = null
++            model.handleIntent(incoming)
++        }
++    }
+     val tab = model.tab.value
+     Scaffold(
+         bottomBar = {
+             NavigationBar {
++                NavigationBarItem(tab == Tab.QUICK, { model.tab.value = Tab.QUICK },
++                    { Icon(Icons.Default.Bolt, null) }, label = { Text("Quick") })
+                 NavigationBarItem(tab == Tab.CHROOTS, { model.tab.value = Tab.CHROOTS },
+                     { Icon(Icons.Default.Storage, null) }, label = { Text("Chroots") })
+                 NavigationBarItem(tab == Tab.TOOLS, { model.tab.value = Tab.TOOLS },
+@@ -86,6 +111,7 @@
+                     )
+                 }
+                 when (tab) {
++                    Tab.QUICK -> QuickScreen(model)
+                     Tab.CHROOTS -> ChrootsScreen(model)
+                     Tab.TOOLS -> ToolsScreen(model)
+                     Tab.PACKAGES -> PackagesScreen(model)
+@@ -94,6 +120,9 @@
+             }
+         }
+     }
++    model.shared.value?.let { ShareDialog(model, it) }
++    model.guiSetup.value?.let { GuiSetupDialog(model, it) }
++    model.guiMissing.value?.let { (c, exe) -> GuiMissingDialog(model, c, exe) }
+     model.message.value?.let { msg ->
+         AlertDialog(
+             onDismissRequest = { model.message.value = null },
+diff -ruN a/src/org/froggerpro/chroots/Quick.kt b/src/org/froggerpro/chroots/Quick.kt
+--- a/src/org/froggerpro/chroots/Quick.kt	1969-12-31 19:00:00.000000000 -0500
++++ b/src/org/froggerpro/chroots/Quick.kt	2026-11-22 14:33:01.124019667 -0500
+@@ -0,0 +1,338 @@
++// SPDX-License-Identifier: GPL-3.0-only
++package org.froggerpro.chroots
++
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.ExperimentalLayoutApi
++import androidx.compose.foundation.layout.FlowRow
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.heightIn
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.width
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.text.KeyboardOptions
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.filled.ArrowDownward
++import androidx.compose.material.icons.filled.ArrowUpward
++import androidx.compose.material.icons.filled.Delete
++import androidx.compose.material.icons.filled.DesktopWindows
++import androidx.compose.material.icons.filled.PlayArrow
++import androidx.compose.material.icons.filled.PushPin
++import androidx.compose.material.icons.filled.StarBorder
++import androidx.compose.material3.AlertDialog
++import androidx.compose.material3.AssistChip
++import androidx.compose.material3.Button
++import androidx.compose.material3.Card
++import androidx.compose.material3.Checkbox
++import androidx.compose.material3.FilterChip
++import androidx.compose.material3.HorizontalDivider
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedButton
++import androidx.compose.material3.OutlinedTextField
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.text.font.FontFamily
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.input.KeyboardCapitalization
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++
++@Composable
++private fun Picker(selected: Chroot, onSelect: (Chroot) -> Unit) {
++    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++        for (c in Chroot.values()) FilterChip(selected = c == selected, onClick = { onSelect(c) }, label = { Text(c.label) })
++    }
++}
++
++@Composable
++private fun Section(title: String, action: (@Composable () -> Unit)? = null) {
++    Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
++        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
++        action?.invoke()
++    }
++}
++
++@Composable
++private fun Mono(s: String, maxLines: Int = 2) = Text(
++    s, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
++    maxLines = maxLines, overflow = TextOverflow.Ellipsis,
++)
++
++@OptIn(ExperimentalLayoutApi::class)
++@Composable
++fun QuickScreen(model: AppModel) {
++    var guiChroot by rememberSaveable { mutableStateOf(Chroot.KALI) }
++    var adding by remember { mutableStateOf(false) }
++    var newVar by rememberSaveable { mutableStateOf("") }
++
++    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
++        // ------------------------------------------------------------ favorites
++        Section("Favorites") { TextButton(onClick = { adding = true }) { Text("Add") } }
++        if (model.favorites.isEmpty()) {
++            Text(
++                "Star a command in a tool's Run dialog or in Recent, or tap Add. The first three also appear when you " +
++                    "long-press the Chroots icon, and any of them can be pinned to the home screen.",
++                style = MaterialTheme.typography.bodySmall,
++            )
++        }
++        for ((i, f) in model.favorites.withIndex()) {
++            Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
++                Row(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
++                    Column(Modifier.weight(1f).clickable { model.runFavorite(f) }) {
++                        Row(verticalAlignment = Alignment.CenterVertically) {
++                            if (f.gui) Icon(Icons.Default.DesktopWindows, "GUI", Modifier.padding(end = 4.dp))
++                            Text(f.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
++                            Text("  ${f.chroot.label}", style = MaterialTheme.typography.labelSmall)
++                        }
++                        Mono(f.command)
++                    }
++                    IconButton(onClick = { model.runFavorite(f) }) { Icon(Icons.Default.PlayArrow, "Run") }
++                    IconButton(onClick = { model.pin(f) }) { Icon(Icons.Default.PushPin, "Pin to home screen") }
++                    if (i > 0) IconButton(onClick = { model.moveFavorite(f, up = true) }) { Icon(Icons.Default.ArrowUpward, "Move up") }
++                    else if (model.favorites.size > 1) IconButton(onClick = { model.moveFavorite(f, up = false) }) {
++                        Icon(Icons.Default.ArrowDownward, "Move down")
++                    }
++                    IconButton(onClick = { model.deleteFavorite(f) }) { Icon(Icons.Default.Delete, "Delete") }
++                }
++            }
++        }
++
++        // ------------------------------------------------------------ GUI tools
++        Section("Graphical tools")
++        val backend = model.guiBackend.value
++        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
++            Text("Display", style = MaterialTheme.typography.labelMedium)
++            for (b in GuiBackend.values()) {
++                FilterChip(selected = b == backend, onClick = { model.setGuiBackend(b) }, label = { Text(b.label) })
++            }
++        }
++        Text(
++            if (backend == GuiBackend.X11)
++                "Termux:X11 shows the chroot's X display natively (touch, keyboard, full speed). Its socket stays " +
++                    "inside the chroot's /tmp, out of other apps' reach."
++            else
++                "Runs on a VNC display inside the chroot (127.0.0.1:${Gui.port(guiChroot)}, password protected) and " +
++                    "opens it in your VNC viewer (AVNC from F-Droid works).",
++            style = MaterialTheme.typography.bodySmall,
++        )
++        Spacer(Modifier.height(4.dp))
++        Picker(guiChroot) { guiChroot = it }
++        model.busy[guiChroot]?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
++        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++            for (app in Gui.APPS) {
++                val cmd = app.command(guiChroot) ?: continue
++                AssistChip(
++                    onClick = { model.launchGui(guiChroot, app.label, cmd) },
++                    label = { Text(app.label) },
++                    leadingIcon = { Icon(Icons.Default.DesktopWindows, null) },
++                )
++            }
++        }
++        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++            OutlinedButton(onClick = { model.launchGui(guiChroot, "display", "") }) { Text("Start display") }
++            OutlinedButton(onClick = { model.showDisplay(guiChroot) }) { Text("Show") }
++            TextButton(onClick = { model.stopGui(guiChroot) }) { Text("Stop") }
++            TextButton(onClick = { model.guiSetup.value = guiChroot }) { Text("Setup…") }
++        }
++
++        // ------------------------------------------------------------ recent
++        Section("Recent") { if (model.recent.isNotEmpty()) TextButton(onClick = { model.clearRecent() }) { Text("Clear") } }
++        if (model.recent.isEmpty()) Text("Commands you run from Tools, Quick or Share show up here.", style = MaterialTheme.typography.bodySmall)
++        for (r in model.recent.take(15)) {
++            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
++                Column(
++                    Modifier.weight(1f).clickable {
++                        if (r.gui) model.launchGui(r.chroot, r.command.substringBefore(' '), r.command)
++                        else model.run(r.chroot, r.command.substringBefore(' '), r.command)
++                    }.padding(vertical = 6.dp)
++                ) {
++                    Text((if (r.gui) "GUI · " else "") + r.chroot.label, style = MaterialTheme.typography.labelSmall)
++                    Mono(r.command)
++                }
++                IconButton(onClick = { model.addFavorite(r.chroot, r.command.substringBefore(' '), r.command, r.gui) }) {
++                    Icon(Icons.Default.StarBorder, "Add to favorites")
++                }
++            }
++            HorizontalDivider()
++        }
++
++        // ------------------------------------------------------------ variables
++        Section("Variables")
++        Text(
++            "Exported into every command you run from here (use \"\$TARGET\" in saved commands). " +
++                "In a tool's Run dialog, Fill replaces matching <placeholders> with them.",
++            style = MaterialTheme.typography.bodySmall,
++        )
++        for (name in model.vars.keys.sortedWith(compareBy({ it !in Vars.DEFAULTS }, { Vars.DEFAULTS.keys.indexOf(it) }, { it }))) {
++            Row(verticalAlignment = Alignment.CenterVertically) {
++                Text(name, Modifier.width(96.dp), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
++                OutlinedTextField(
++                    value = model.vars[name].orEmpty(), onValueChange = { model.setVar(name, it) },
++                    singleLine = true, placeholder = { Text(Vars.DEFAULTS[name].orEmpty()) },
++                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
++                    modifier = Modifier.weight(1f).padding(vertical = 2.dp),
++                )
++                if (name !in Vars.DEFAULTS || model.vars[name].orEmpty().isNotEmpty()) {
++                    IconButton(onClick = { model.removeVar(name) }) { Icon(Icons.Default.Delete, "Clear $name") }
++                }
++            }
++        }
++        Row(verticalAlignment = Alignment.CenterVertically) {
++            OutlinedTextField(
++                value = newVar, onValueChange = { newVar = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '_' }.take(32) },
++                singleLine = true, label = { Text("New variable") },
++                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
++                modifier = Modifier.weight(1f),
++            )
++            TextButton(enabled = Vars.NAME.matches(newVar) && newVar !in model.vars, onClick = {
++                model.setVar(newVar, ""); newVar = ""
++            }) { Text("Add") }
++        }
++        Spacer(Modifier.height(24.dp))
++    }
++
++    if (adding) AddFavoriteDialog(onDismiss = { adding = false }) { c, title, cmd, gui ->
++        adding = false
++        model.addFavorite(c, title, cmd, gui)
++    }
++}
++
++@Composable
++private fun AddFavoriteDialog(onDismiss: () -> Unit, onSave: (Chroot, String, String, Boolean) -> Unit) {
++    var c by remember { mutableStateOf(Chroot.KALI) }
++    var title by remember { mutableStateOf("") }
++    var cmd by remember { mutableStateOf("") }
++    var gui by remember { mutableStateOf(false) }
++    AlertDialog(
++        onDismissRequest = onDismiss,
++        title = { Text("New favorite") },
++        text = {
++            Column {
++                Picker(c) { c = it }
++                OutlinedTextField(title, { title = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
++                OutlinedTextField(
++                    cmd, { cmd = it }, label = { Text("Command (runs as root)") },
++                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
++                    modifier = Modifier.fillMaxWidth(),
++                )
++                Row(verticalAlignment = Alignment.CenterVertically) {
++                    Checkbox(gui, { gui = it })
++                    Text("Graphical (run on the VNC display)")
++                }
++            }
++        },
++        confirmButton = { Button(enabled = cmd.isNotBlank(), onClick = { onSave(c, title, cmd, gui) }) { Text("Save") } },
++        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
++    )
++}
++
++/** Shared URL / host: pick a chroot and an action, edit, then run. Nothing runs without a tap. */
++@Composable
++fun ShareDialog(model: AppModel, target: SharedTarget) {
++    var c by remember { mutableStateOf(Store.lastChroot(model.getApplication<android.app.Application>())) }
++    var cmd by remember(target) { mutableStateOf(SHARE_ACTIONS.first().build(target)) }
++    val dismiss = { model.shared.value = null }
++    AlertDialog(
++        onDismissRequest = dismiss,
++        title = { Text("Shared target") },
++        text = {
++            Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
++                Mono(target.url ?: target.host, maxLines = 3)
++                Spacer(Modifier.height(8.dp))
++                Picker(c) { c = it }
++                Spacer(Modifier.height(8.dp))
++                if (target.url == null) {
++                    Text("Web tools use ${target.webUrl}", style = MaterialTheme.typography.labelSmall)
++                }
++                for (a in SHARE_ACTIONS) {
++                    Text(a.label, Modifier.fillMaxWidth().clickable { cmd = a.build(target) }.padding(vertical = 8.dp))
++                }
++                OutlinedTextField(
++                    value = cmd, onValueChange = { cmd = it }, label = { Text("Run in ${c.label} (as root)") },
++                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
++                    modifier = Modifier.fillMaxWidth(),
++                )
++                TextButton(onClick = {
++                    model.setVar("TARGET", target.host)
++                    target.url?.let { model.setVar("URL", it) }
++                    model.message.value = "Saved as \$TARGET" + if (target.url != null) " and \$URL." else "."
++                }) { Text("Save as \$TARGET" + if (target.url != null) " / \$URL" else "") }
++            }
++        },
++        confirmButton = {
++            Button(enabled = cmd.isNotBlank(), onClick = {
++                dismiss()
++                model.run(c, cmd.substringBefore(' '), cmd)
++            }) { Text("Run") }
++        },
++        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
++    )
++}
++
++/** First use of a chroot's display: install the X server bits and set the VNC password. */
++@Composable
++fun GuiSetupDialog(model: AppModel, c: Chroot) {
++    val dismiss = { model.guiSetup.value = null }
++    val b = model.guiBackend.value
++    AlertDialog(
++        onDismissRequest = dismiss,
++        title = { Text("${c.label} display setup") },
++        text = {
++            Column {
++                Text("Graphical tools in ${c.label} need these packages:", style = MaterialTheme.typography.bodyMedium)
++                Mono(Gui.setupPackages(c, b), maxLines = 3)
++                Spacer(Modifier.height(8.dp))
++                Text(
++                    if (b == GuiBackend.X11)
++                        "Termux:X11 itself is an Android app; it reads the keyboard layouts from the chroot."
++                    else
++                        "Then it asks for a VNC password (6-8 characters). The display only listens on 127.0.0.1, " +
++                            "but other apps on the phone can reach that, so the password is required.",
++                    style = MaterialTheme.typography.bodySmall,
++                )
++            }
++        },
++        confirmButton = {
++            Button(onClick = { dismiss(); model.terminal(c, "display setup", Gui.setupCommand(c, b)) }) {
++                Text(if (b == GuiBackend.VNC) "Install + set password" else "Install")
++            }
++        },
++        dismissButton = {
++            Row {
++                if (b == GuiBackend.VNC) {
++                    TextButton(onClick = { dismiss(); model.terminal(c, "VNC password", Gui.passwordCommand()) }) { Text("Password only") }
++                }
++                TextButton(onClick = dismiss) { Text("Cancel") }
++            }
++        },
++    )
++}
++
++@Composable
++fun GuiMissingDialog(model: AppModel, c: Chroot, exe: String) {
++    val pkg = Gui.APPS.firstOrNull { it.command(c) == exe }?.pkg(c) ?: exe
++    val dismiss = { model.guiMissing.value = null }
++    AlertDialog(
++        onDismissRequest = dismiss,
++        title = { Text("$exe is not installed") },
++        text = { Text("Install the $pkg package in ${c.label}? It runs in a terminal tab; start the tool again when it finishes.") },
++        confirmButton = { Button(onClick = { dismiss(); model.terminal(c, "install $pkg", Pkg.install(c, Root.q(pkg))) }) { Text("Install") } },
++        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
++    )
++}
+diff -ruN a/src/org/froggerpro/chroots/Screens.kt b/src/org/froggerpro/chroots/Screens.kt
+--- a/src/org/froggerpro/chroots/Screens.kt	2026-11-21 01:41:04.462915571 -0500
++++ b/src/org/froggerpro/chroots/Screens.kt	2026-11-22 14:23:30.726391961 -0500
+@@ -30,6 +30,7 @@
+ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.filled.ExpandLess
+ import androidx.compose.material.icons.filled.ExpandMore
++import androidx.compose.material.icons.filled.StarBorder
+ import androidx.compose.material.icons.filled.Search
+ import androidx.compose.material3.AlertDialog
+ import androidx.compose.material3.AssistChip
+@@ -39,6 +40,7 @@
+ import androidx.compose.material3.FilterChip
+ import androidx.compose.material3.HorizontalDivider
+ import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
+ import androidx.compose.material3.LinearProgressIndicator
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.OutlinedButton
+@@ -105,7 +107,7 @@
+                     }
+                     Spacer(Modifier.height(8.dp))
+                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+-                        Button(onClick = { model.terminal(c, "${c.label} shell") }) { Text("Shell") }
++                        Button(onClick = { model.shell(c) }) { Text("Shell") }
+                         if (s?.mounted == true) {
+                             OutlinedButton(onClick = { model.unmount(c, force = false) }) {
+                                 Text(if (c == Chroot.KALI) "Unbind" else "Unmount")
+@@ -214,15 +216,30 @@
+         }
+     }
+ 
+-    runTool?.let { t -> RunDialog(chroot, t, onDismiss = { runTool = null }) { cmd ->
+-        runTool = null
+-        model.terminal(chroot, t.pkg, cmd)
+-    } }
++    runTool?.let { t ->
++        RunDialog(
++            chroot, t, model.vars,
++            onDismiss = { runTool = null },
++            onFavorite = { cmd, gui -> model.addFavorite(chroot, t.pkg, cmd, gui) },
++            onGui = { cmd -> runTool = null; model.launchGui(chroot, t.pkg, cmd) },
++        ) { cmd ->
++            runTool = null
++            model.run(chroot, t.pkg, cmd)
++        }
++    }
+ }
+ 
+ @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+ @Composable
+-private fun RunDialog(chroot: Chroot, t: Tool, onDismiss: () -> Unit, onRun: (String) -> Unit) {
++private fun RunDialog(
++    chroot: Chroot,
++    t: Tool,
++    vars: Map<String, String>,
++    onDismiss: () -> Unit,
++    onFavorite: (String, Boolean) -> Unit,
++    onGui: (String) -> Unit,
++    onRun: (String) -> Unit,
++) {
+     val ctx = LocalContext.current
+     val names = t.commands.ifEmpty { listOf(t.pkg) }
+     var pages by remember(t) { mutableStateOf<List<TldrPage>?>(null) }
+@@ -320,11 +337,22 @@
+                 OutlinedTextField(
+                     value = cmd, onValueChange = { cmd = it }, label = { Text("Run in ${chroot.label} (as root)") },
+                     supportingText = { if ('<' in cmd && '>' in cmd) Text("Replace the <placeholders> before running.") },
++                    trailingIcon = {
++                        IconButton(enabled = cmd.isNotBlank(), onClick = { onFavorite(cmd, false) }) {
++                            Icon(Icons.Default.StarBorder, "Add to Quick favorites")
++                        }
++                    },
+                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                     keyboardActions = KeyboardActions(onGo = { onRun(cmd) }),
+                     modifier = Modifier.fillMaxWidth(),
+                 )
++                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
++                    if (Vars.canFill(cmd, vars)) {
++                        TextButton(onClick = { cmd = Vars.fill(cmd, vars) }) { Text("Fill from variables") }
++                    }
++                    TextButton(enabled = cmd.isNotBlank(), onClick = { onGui(cmd) }) { Text("Run on display") }
++                }
+             }
+         },
+         confirmButton = { Button(onClick = { onRun(cmd) }) { Text("Run") } },
+diff -ruN a/src/org/froggerpro/chroots/Store.kt b/src/org/froggerpro/chroots/Store.kt
+--- a/src/org/froggerpro/chroots/Store.kt	1969-12-31 19:00:00.000000000 -0500
++++ b/src/org/froggerpro/chroots/Store.kt	2026-11-22 14:32:39.854727016 -0500
+@@ -0,0 +1,200 @@
++// SPDX-License-Identifier: GPL-3.0-only
++package org.froggerpro.chroots
++
++import android.content.Context
++import org.froggerpro.chroots.Root.q
++import org.json.JSONArray
++import org.json.JSONObject
++import java.security.SecureRandom
++
++/** A saved command. [gui] commands run on the chroot's VNC display instead of a terminal. */
++data class Fav(val id: String, val chroot: Chroot, val title: String, val command: String, val gui: Boolean = false)
++
++data class Recent(val chroot: Chroot, val command: String, val at: Long, val gui: Boolean = false)
++
++/** Favorites, recent commands, variables and launcher state, in app-private preferences. */
++object Store {
++    private const val PREFS = "quick"
++    const val MAX_RECENT = 40
++
++    private fun p(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++
++    fun chroot(id: String?): Chroot? = Chroot.values().firstOrNull { it.id == id }
++
++    fun favorites(ctx: Context): List<Fav> = parse(p(ctx).getString("favorites", null)) { o ->
++        chroot(o.optString("chroot"))?.let { c ->
++            Fav(o.getString("id"), c, o.getString("title"), o.getString("command"), o.optBoolean("gui"))
++        }
++    }
++
++    fun saveFavorites(ctx: Context, list: List<Fav>) {
++        val a = JSONArray()
++        for (f in list) {
++            a.put(JSONObject().put("id", f.id).put("chroot", f.chroot.id).put("title", f.title)
++                .put("command", f.command).put("gui", f.gui))
++        }
++        p(ctx).edit().putString("favorites", a.toString()).apply()
++    }
++
++    fun recent(ctx: Context): List<Recent> = parse(p(ctx).getString("recent", null)) { o ->
++        chroot(o.optString("chroot"))?.let { c -> Recent(c, o.getString("command"), o.optLong("at"), o.optBoolean("gui")) }
++    }
++
++    fun saveRecent(ctx: Context, list: List<Recent>) {
++        val a = JSONArray()
++        for (r in list.take(MAX_RECENT)) {
++            a.put(JSONObject().put("chroot", r.chroot.id).put("command", r.command).put("at", r.at).put("gui", r.gui))
++        }
++        p(ctx).edit().putString("recent", a.toString()).apply()
++    }
++
++    fun vars(ctx: Context): Map<String, String> = try {
++        val o = JSONObject(p(ctx).getString("vars", null) ?: "{}")
++        o.keys().asSequence().filter { Vars.NAME.matches(it) }.associateWith { o.optString(it) }
++    } catch (e: Exception) { emptyMap() }
++
++    fun saveVars(ctx: Context, vars: Map<String, String>) {
++        val o = JSONObject()
++        for ((k, v) in vars) if (Vars.NAME.matches(k)) o.put(k, v)
++        p(ctx).edit().putString("vars", o.toString()).apply()
++    }
++
++    fun guiBackend(ctx: Context): GuiBackend? =
++        p(ctx).getString("guiBackend", null)?.let { n -> GuiBackend.values().firstOrNull { it.name == n } }
++
++    fun setGuiBackend(ctx: Context, b: GuiBackend) { p(ctx).edit().putString("guiBackend", b.name).apply() }
++
++    fun lastChroot(ctx: Context): Chroot = chroot(p(ctx).getString("lastChroot", null)) ?: Chroot.KALI
++
++    fun setLastChroot(ctx: Context, c: Chroot) { p(ctx).edit().putString("lastChroot", c.id).apply() }
++
++    /**
++     * Random per-install token. Launcher shortcuts for favorites carry it, and a favorite only
++     * runs from an intent that has it, so other apps cannot fire root commands through us.
++     */
++    @Synchronized
++    fun secret(ctx: Context): String {
++        p(ctx).getString("secret", null)?.let { return it }
++        return hex(32).also { p(ctx).edit().putString("secret", it).commit() }
++    }
++
++    fun newId(): String = hex(8)
++
++    private fun hex(bytes: Int): String {
++        val b = ByteArray(bytes)
++        SecureRandom().nextBytes(b)
++        return b.joinToString("") { "%02x".format(it) }
++    }
++
++    private fun <T> parse(json: String?, one: (JSONObject) -> T?): List<T> = try {
++        val a = JSONArray(json ?: "[]")
++        (0 until a.length()).mapNotNull { one(a.getJSONObject(it)) }
++    } catch (e: Exception) { emptyList() }
++}
++
++/**
++ * Saved variables (TARGET, URL, ...). Every run exports the non-empty ones into the chroot
++ * shell, so saved commands can say "$TARGET"; tldr `<placeholders>` can be filled with them.
++ */
++object Vars {
++    val NAME = Regex("^[A-Z_][A-Z0-9_]{0,31}$")
++
++    val DEFAULTS = linkedMapOf(
++        "TARGET" to "IP, hostname or CIDR",
++        "URL" to "https://target.example/",
++        "DOMAIN" to "example.com",
++        "IFACE" to "wlan0",
++        "LHOST" to "your IP for callbacks",
++        "LPORT" to "4444",
++        "WORDLIST" to "/usr/share/wordlists/...",
++    )
++
++    /** `export K='v'; ` for every non-empty variable, values single-quoted. */
++    fun exports(vars: Map<String, String>): String = vars.entries
++        .filter { NAME.matches(it.key) && it.value.isNotBlank() }
++        .sortedBy { it.key }
++        .joinToString("") { "export ${it.key}=${q(it.value.trim())}; " }
++
++    fun wrap(cmd: String, vars: Map<String, String>): String = exports(vars) + cmd
++
++    private val PH = Regex("<([^<>\\n]{1,60})>")
++
++    private fun words(placeholder: String) =
++        placeholder.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
++
++    /** Which variable a tldr placeholder such as `<ip_address>` or `<path/to/wordlist.txt>` means. */
++    fun varFor(placeholder: String): String? {
++        val w = words(placeholder)
++        fun has(vararg s: String) = w.any { it in s }
++        return when {
++            has("url", "uri", "website") -> "URL"
++            w.any { it.endsWith("wordlist") || it == "dictionary" || it == "wordlists" } -> "WORDLIST"
++            has("interface", "iface", "wlan0", "eth0", "wlan") -> "IFACE"
++            has("domain") -> "DOMAIN"
++            has("lhost") || (has("local", "listen", "attacker") && has("ip", "host", "address")) -> "LHOST"
++            has("lport") || (has("local", "listen") && has("port")) -> "LPORT"
++            has("ip", "ipv4", "ipv6", "host", "hostname", "target", "address", "server", "range", "cidr", "subnet") -> "TARGET"
++            else -> null
++        }
++    }
++
++    /** Replace placeholders that map to a set variable with "$VAR" (kept symbolic for favorites). */
++    fun fill(cmd: String, vars: Map<String, String>): String = PH.replace(cmd) { m ->
++        val v = varFor(m.groupValues[1])
++        if (v != null && !vars[v].isNullOrBlank()) "\"\$$v\"" else m.value
++    }
++
++    fun canFill(cmd: String, vars: Map<String, String>): Boolean = fill(cmd, vars) != cmd
++}
++
++/** A URL, hostname or IP address shared from another app. Never trusted beyond these checks. */
++data class SharedTarget(val host: String, val url: String?) {
++    /** URL for web tools: the shared one, or https://host. */
++    val webUrl get() = url ?: "https://$host/"
++}
++
++object ShareParse {
++    private val URL = Regex("https?://[^\\s\"'<>`]+", RegexOption.IGNORE_CASE)
++    private val HOST = Regex("^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,63}$")
++    private val IPV4 = Regex("^(?:(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)(?:/(?:3[0-2]|[12]?\\d))?$")
++    private val IPV6 = Regex("^(?=.*:)[0-9A-Fa-f:.]{2,45}$")
++
++    fun validHost(s: String) = HOST.matches(s) || IPV4.matches(s) || IPV6.matches(s)
++
++    fun parse(text: String?): SharedTarget? {
++        val t = text?.trim()?.take(4000) ?: return null
++        URL.find(t)?.let { m ->
++            val u = m.value.trimEnd('.', ',', ';', ')', ']', '!', '?')
++            val rest = u.substringAfter("://")
++            val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#').substringAfter('@')
++            val host = if (authority.startsWith("[")) authority.substringAfter('[').substringBefore(']')
++                else authority.substringBefore(':')
++            if (validHost(host)) return SharedTarget(host, u)
++        }
++        for (tok in t.split(Regex("\\s+"))) {
++            val s = tok.trim('.', ',', ';', '(', ')', '[', ']', '"', '\'', '<', '>')
++            if (validHost(s)) return SharedTarget(s, null)
++        }
++        return null
++    }
++}
++
++/** One-tap actions offered for a shared target. Values are always single-quoted. */
++data class QuickAction(val label: String, val web: Boolean, val build: (SharedTarget) -> String)
++
++val SHARE_ACTIONS = listOf(
++    QuickAction("nmap: service scan", false) { "nmap -sV -T4 ${q(it.host)}" },
++    QuickAction("nmap: all TCP ports", false) { "nmap -p- -T4 ${q(it.host)}" },
++    QuickAction("whois", false) { "whois ${q(it.host)}" },
++    QuickAction("dig: DNS records", false) { "dig ${q(it.host)} ANY +noall +answer" },
++    QuickAction("sslscan", false) { "sslscan ${q(it.host)}" },
++    QuickAction("subfinder: subdomains", false) { "subfinder -d ${q(it.host)}" },
++    QuickAction("curl: HTTP headers", true) { "curl -sSIk ${q(it.webUrl)}" },
++    QuickAction("whatweb", true) { "whatweb -a 3 ${q(it.webUrl)}" },
++    QuickAction("nikto", true) { "nikto -h ${q(it.webUrl)}" },
++    QuickAction("nuclei", true) { "nuclei -u ${q(it.webUrl)}" },
++    QuickAction("sqlmap", true) { "sqlmap -u ${q(it.webUrl)} --batch" },
++    QuickAction("gobuster: directories (\$WORDLIST)", true) { "gobuster dir -u ${q(it.webUrl)} -w \"\$WORDLIST\"" },
++    QuickAction("ffuf: fuzz path (\$WORDLIST)", true) { "ffuf -u ${q(it.webUrl.trimEnd('/') + "/FUZZ")} -w \"\$WORDLIST\"" },
++    QuickAction("wpscan", true) { "wpscan --url ${q(it.webUrl)}" },
++)

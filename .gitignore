@@ -1,0 +1,19 @@
+# Build/flash/sideload logs (large, regenerate)
+*.log
+# Phone diagnostic dumps: logcat/dmesg/props can contain IMEI, numbers, account data
+boot-diag-*/
+fp-diag-*/
+stock-ref-*/
+# Local backups and downloads
+backup-*/
+blackarch-dl/
+alpine-dl/*.tar.gz
+ota/
+# Built artifacts and third-party bundles
+*.apk
+aera-plugins/dist/
+aera-plugins/official/
+# Editor / Python
+.idea/
+__pycache__/
+*.pyc
