@@ -78,6 +78,27 @@ $out"
 }
 
 # install_verified <new_apk> <final_apk>: verify, then atomically replace the staged copy + meta.
+# nethunter: copy OffSec's NetHunter app and Terminal from the installer zip's data/apps, but
+# only if their SHA-256 matches the value recorded here (taken from the zip) and then the pinned
+# signer. KeX (135 MB) is not staged: it is over GitHub's 100 MB file limit.
+NETHUNTER_SRC="${NETHUNTER_INSTALLER_APPS:-$ROOT/kali-nethunter-installer/data/apps}"
+stage_nethunter() {
+    local name sha ver pkg
+    while read -r name sha ver; do
+        [ -n "$name" ] || continue
+        [ -f "$NETHUNTER_SRC/$name" ] || die "missing $NETHUNTER_SRC/$name (set NETHUNTER_INSTALLER_APPS)"
+        [ "$(sha256sum "$NETHUNTER_SRC/$name" | cut -d' ' -f1)" = "$sha" ] \
+            || die "$name does not match the recorded SHA-256 ($sha); refusing to stage it"
+        say "Staging $name $ver (installer zip, sha256 verified)"
+        cp -f "$NETHUNTER_SRC/$name" "$DEST/$name.new"
+        printf '{"repo": "", "tag": "%s", "asset": "%s", "url": "https://store.nethunter.com/repo"}\n' "$ver" "$name" > "$DEST/$name.new.meta"
+        install_verified "$DEST/$name.new" "$DEST/$name"
+    done <<'LIST'
+NetHunter.apk 8bd29db16a06f22c3ef341849bd13b73338d0be1f4f8a75bab5d50b0fbf52f10 2026.3
+NetHunterTerminal.apk f190aa87e05c5a8473644cd1bed471d4427d2ba9d30b2e50c83a5eacaa3d54d5 2025.4
+LIST
+}
+
 install_verified() {
     local new="$1" final="$2"
     if ! ( verify_apk "$new" "$(basename "$final")" ); then
@@ -95,6 +116,8 @@ if [ "${#WANTED[@]}" -eq 1 ] && [ "${WANTED[0]}" = "--regenerate" ]; then
     WANTED=()
 elif [ "${#WANTED[@]}" -eq 0 ] || [ "${WANTED[0]}" = "all" ]; then
     WANTED=(orbot cromite torbrowser protonvpn molly simplex mms gallery camera)
+elif [ "${WANTED[0]}" = "nethunter" ]; then
+    WANTED=(nethunter)
 elif [ "${WANTED[0]}" = "extras" ]; then
     WANTED=(dolphy pcapdroid wifianalyzer airguard keepassdx aegis appmanager urlcheck gpstest obtainium)
 fi
@@ -201,6 +224,7 @@ if [ "$REGENERATE_ONLY" -eq 0 ]; then
 for item in "${WANTED[@]}"; do
     case "$item" in
         # Plain fullperm build only: the "-fullperm-play-" assets pull in Google Play billing/GMS.
+        nethunter)  stage_nethunter ;;
         orbot)      fetch_gh_apk "guardianproject/orbot-android" '-fullperm-(arm64-v8a|universal)-release\.apk$' "$DEST/Orbot.apk" "Orbot (Tor VPN)" ;;
         cromite)    fetch_gh_apk "uazo/cromite" 'arm64_ChromePublic\.apk$' "$DEST/Cromite.apk" "Cromite (Hardened Browser)" ;;
         torbrowser) fetch_torbrowser "$DEST/TorBrowser.apk" ;;
@@ -239,6 +263,8 @@ import hashlib, json, os, re, subprocess, sys, tempfile, zipfile
 dest, apksigner, aapt2, zipalign, check_prebuilt = sys.argv[1:6]
 catalog = [
     ("MollyFOSS.apk",       "KaeruMollyFOSS",       "mollyim/mollyim-android (AGPL-3.0)"),
+    ("NetHunter.apk",       "KaeruNetHunter",       "OffSec Kali NetHunter app (GPL-3.0), from the NetHunter installer"),
+    ("NetHunterTerminal.apk", "KaeruNetHunterTerminal", "OffSec NetHunter Terminal (GPL-3.0), from the NetHunter installer"),
     ("Orbot.apk",           "KaeruOrbot",           "Guardian Project / Tor Project (GPL-3.0)"),
     ("Cromite.apk",         "KaeruCromite",         "uazo/cromite (GPL-3.0)"),
     ("TorBrowser.apk",      "KaeruTorBrowser",      "The Tor Project (MPL-2.0 / GPL)"),
