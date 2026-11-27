@@ -35,7 +35,7 @@ done
 fail() { echo "PREFLIGHT FAIL: $*" >&2; exit 1; }
 ok()   { echo "  ok  $*"; }
 
-PHYSICAL=(boot init_boot dtbo vendor_boot recovery vbmeta vbmeta_system vbmeta_vendor)
+PHYSICAL=(boot init_boot dtbo vendor_boot recovery vbmeta vbmeta_system vbmeta_vendor pvmfw)
 LOGICAL=(system system_ext product vendor odm system_dlkm vendor_dlkm)
 
 echo "== Preflight: $OUT"
@@ -58,6 +58,15 @@ for v in vbmeta vbmeta_system vbmeta_vendor; do
     [ "$RB" = "$RB_BOOT" ] || fail "$v.img rollback index ${RB:-none} != boot.img $RB_BOOT (stale or hand-made image)"
 done
 ok "rollback indexes match across boot and vbmeta ($RB_BOOT)"
+
+# pvmfw: vbmeta must carry a hash descriptor for this build's own pvmfw, and that image is
+# flashed below. A self-signed vbmeta without one, next to stock pvmfw, makes ABL refuse to
+# boot the slot within seconds (2026-11-26; see PRODUCT_BUILD_PVMFW_IMAGE in lineage_FroggerPro.mk).
+"$AVB" info_image --image "$OUT/vbmeta.img" 2>/dev/null | grep -qE "Partition Name: +pvmfw$" \
+    || fail "vbmeta.img has no pvmfw descriptor (PRODUCT_BUILD_PVMFW_IMAGE := false again?)"
+"$AVB" verify_image --image "$OUT/vbmeta.img" --follow_chain_partitions 2>&1 | grep -qE "Successfully verified sha256 hash of (.*/)?pvmfw\.img " \
+    || fail "pvmfw.img does not match the hash vbmeta.img records for it"
+ok "vbmeta covers this build's pvmfw.img, which is flashed with the boot chain"
 
 ML="$OUT/vendor_dlkm/lib/modules/modules.load"
 [ -s "$ML" ] || fail "no $ML"
@@ -284,7 +293,7 @@ read -r -p "Type FLASH to continue: " ans
 VB=vendor_boot.img; [ "$DEBUG" -eq 1 ] && VB=vendor_boot-debug.img
 
 echo "== Bootloader: physical partitions (slot $SLOT)"
-for p in boot init_boot dtbo recovery vbmeta vbmeta_system vbmeta_vendor; do
+for p in boot init_boot dtbo recovery vbmeta vbmeta_system vbmeta_vendor pvmfw; do
     "$FB" flash "${p}_$SLOT" "$OUT/$p.img"
 done
 "$FB" flash "vendor_boot_$SLOT" "$OUT/$VB"

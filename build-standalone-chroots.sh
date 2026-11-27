@@ -44,16 +44,12 @@ fi
 mkdir -p "$OUT_DIR"
 
 if [ "$REPACK" -eq 0 ]; then
-    echo "== Syncing bundled chroot & security scripts into APK assets/scripts/"
-    mkdir -p "$ASSETS_SCRIPTS"
-    for f in ba-common.sh ba-mount.sh ba-enter.sh ba-umount.sh ba-create.sh alpine-create.sh kali-create.sh ba-expand.sh ba-resolve.sh ba-install.sh; do
-        cp -f "$ROOT/device/nothing/FroggerPro/chroots/$f" "$ASSETS_SCRIPTS/$f"
+    # assets/scripts/ holds relative symlinks to chroots/ and security-modes/ (one source of
+    # truth for the ROM and standalone builds). Only check that none is broken.
+    echo "== Checking bundled chroot & security script links in APK assets/scripts/"
+    for f in "$ASSETS_SCRIPTS"/*; do
+        [ -r "$f" ] || { echo "Broken asset link: $f" >&2; exit 1; }
     done
-    cp -f "$ROOT/device/nothing/FroggerPro/security-modes/kaeru-mode.sh" "$ASSETS_SCRIPTS/kaeru-mode"
-    cp -f "$ROOT/device/nothing/FroggerPro/security-modes/kaeru-vault.sh" "$ASSETS_SCRIPTS/kaeru-vault"
-    cp -f "$ROOT/device/nothing/FroggerPro/security-modes/kaeru-compartment.sh" "$ASSETS_SCRIPTS/kaeru-compartment"
-    cp -f "$ROOT/device/nothing/FroggerPro/security-modes/kaeru-exif-scrub.sh" "$ASSETS_SCRIPTS/kaeru-exif-scrub"
-    chmod 0644 "$ASSETS_SCRIPTS"/*
 
     echo "== Building FroggerChroots APK (variant: $VARIANT)"
     cd "$ROOT"
