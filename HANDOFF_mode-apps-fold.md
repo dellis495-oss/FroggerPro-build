@@ -15,11 +15,9 @@
 ## Status
 - [x] RED  — folded earlier (`.RedTeamLauncher` → Role.RED). committed.
 - [x] BLUE — folded (`.BlueTeamLauncher` → Role.BLUE). committed eafe25f / d8d1493.
-- [~] DARK (KaeruDarkTor → Role.DARK, `.DarkTorLauncher`) — EDITS DONE, build verifying.
-- [~] RF   (KaeruRF → Role.WIRELESS, `.RfLauncher`) — EDITS DONE, build verifying.
-      Both done together in one build to conserve usage. App dirs moved to pending/retired-apps
-      (Android.bp→.disabled). device.mk now: `PRODUCT_PACKAGES += KaeruLab` only.
-      NOT YET COMMITTED — commit after the build + aapt2 check confirm the aliases.
+- [x] DARK (KaeruDarkTor → Role.DARK, `.DarkTorLauncher`) — folded & committed (24a91c0 / 821e0af).
+- [x] RF   (KaeruRF → Role.WIRELESS, `.RfLauncher`) — folded & committed (24a91c0 / 821e0af).
+      Verified: ROM RyuHeart.apk exposes Red/Blue/DarkTor/Rf; standalone strips all four.
 - [ ] LAB  (KaeruLab) — BLOCKED: there is NO `Role.LAB` in RyuHeart. Lab is an OsMode, not a board role.
       Decision needed: (a) add a Lab role/board (bigger, design work), (b) map KaeruLab's tools into an
       existing role, or (c) leave KaeruLab standalone. Do NOT fold blindly.
@@ -30,3 +28,13 @@ Batched at end: `m RyuHeart RyuHeartStandalone` then aapt2-check both manifests
 
 ## Commit plan
 Device tree: one commit for DARK, one for RF (or combined). frogger-build: archive each retired app.
+
+## Remaining — decision-gated, NOT budget-gated
+1. **LAB** — needs a call: add a `Role.LAB` board (design work), remap KaeruLab's tools into an
+   existing role, or keep KaeruLab standalone. Until then KaeruLab stays in `device.mk`.
+2. **Parrot wizard credit** — written & build-verified (LineageSetupWizard.apk), but uncommitted.
+   That repo (packages/apps/SetupWizard) is detached-HEAD with the Kaeru branding applied as a
+   dirty working tree (patches/0019-setupwizard-ryu-kaeru-branding-and-credits.patch). Persist the
+   Parrot credit by folding it into patch 0019, or commit however that patch normally lands.
+   Files: res/values/strings.xml, res/values/colors.xml, res/values-night/colors.xml,
+   res/layout/kaeru_credits_activity.xml (kaeru_credit_parrot_*).
