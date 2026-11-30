@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Blue Team</string>
+    <string name="tab_one">Posture</string>
+    <string name="tab_two">Defend</string>
+    <string name="tab_three">Incidents</string>
+</resources>
