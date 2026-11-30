@@ -18,9 +18,12 @@
 - [x] DARK (KaeruDarkTor → Role.DARK, `.DarkTorLauncher`) — folded & committed (24a91c0 / 821e0af).
 - [x] RF   (KaeruRF → Role.WIRELESS, `.RfLauncher`) — folded & committed (24a91c0 / 821e0af).
       Verified: ROM RyuHeart.apk exposes Red/Blue/DarkTor/Rf; standalone strips all four.
-- [ ] LAB  (KaeruLab) — BLOCKED: there is NO `Role.LAB` in RyuHeart. Lab is an OsMode, not a board role.
-      Decision needed: (a) add a Lab role/board (bigger, design work), (b) map KaeruLab's tools into an
-      existing role, or (c) leave KaeruLab standalone. Do NOT fold blindly.
+- [x] LAB  (KaeruLab → Role.LAB, `.LabLauncher`) — folded & committed (e4b3b60 / ce6cc54).
+      Role.LAB board: container card (create-lab) + AirgapQuickCard + analysis tools. Dark board
+      gained a "New Dark container" control. device.mk mode-apps line removed (all five folded).
+      Verified: ROM exposes Red/Blue/DarkTor/Rf/Lab launchers; standalone strips all five.
+
+**ALL FIVE MODE APPS FOLDED.** KaeruRedTeam/BlueTeam/DarkTor/RF/Lab retired to pending/retired-apps.
 
 ## Build/verify
 Batched at end: `m RyuHeart RyuHeartStandalone` then aapt2-check both manifests
@@ -30,9 +33,7 @@ Batched at end: `m RyuHeart RyuHeartStandalone` then aapt2-check both manifests
 Device tree: one commit for DARK, one for RF (or combined). frogger-build: archive each retired app.
 
 ## Remaining — decision-gated, NOT budget-gated
-1. **LAB** — needs a call: add a `Role.LAB` board (design work), remap KaeruLab's tools into an
-   existing role, or keep KaeruLab standalone. Until then KaeruLab stays in `device.mk`.
-2. **Parrot wizard credit** — written & build-verified (LineageSetupWizard.apk), but uncommitted.
+1. **Parrot wizard credit** — written & build-verified (LineageSetupWizard.apk), but uncommitted.
    That repo (packages/apps/SetupWizard) is detached-HEAD with the Kaeru branding applied as a
    dirty working tree (patches/0019-setupwizard-ryu-kaeru-branding-and-credits.patch). Persist the
    Parrot credit by folding it into patch 0019, or commit however that patch normally lands.
