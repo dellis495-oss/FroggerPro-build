@@ -1,0 +1,32 @@
+# Handoff — fold standalone mode apps into RyuHeart
+
+**Updated:** 2026-11-30. Running under tight weekly usage; one build batched at the end to conserve.
+
+## Pattern (per app, mirrors Red/Blue)
+1. `cp` the app's `ic_launcher_foreground.xml` → `apps/RyuHeart/res/drawable/ic_<name>_foreground.xml`
+2. `ic_<name>_background.xml` (themed solid) + `res/mipmap-anydpi-v26/ic_<name>.xml` adaptive icon
+3. Manifest: `<!-- <name>-alias:begin/end -->` activity-alias `.<Name>Launcher` → `.MainActivity`, MAIN/LAUNCHER
+4. `Android.bp`: add `-e '/<name>-alias:begin/,/<name>-alias:end/d'` to ryuheart_standalone_manifest genrule
+5. `AppModel.handleIntent`: `.<Name>Launcher` → `role.value = Role.<X>; tab = QUICK; return`
+6. `strings.xml`: `<name>_launcher` label
+7. `device.mk`: drop the package from the PRODUCT_PACKAGES mode-apps line
+8. Retire: `git mv apps/<App>` → `frogger-build/pending/retired-apps/<App>`, `Android.bp`→`.disabled`
+
+## Status
+- [x] RED  — folded earlier (`.RedTeamLauncher` → Role.RED). committed.
+- [x] BLUE — folded (`.BlueTeamLauncher` → Role.BLUE). committed eafe25f / d8d1493.
+- [~] DARK (KaeruDarkTor → Role.DARK, `.DarkTorLauncher`) — EDITS DONE, build verifying.
+- [~] RF   (KaeruRF → Role.WIRELESS, `.RfLauncher`) — EDITS DONE, build verifying.
+      Both done together in one build to conserve usage. App dirs moved to pending/retired-apps
+      (Android.bp→.disabled). device.mk now: `PRODUCT_PACKAGES += KaeruLab` only.
+      NOT YET COMMITTED — commit after the build + aapt2 check confirm the aliases.
+- [ ] LAB  (KaeruLab) — BLOCKED: there is NO `Role.LAB` in RyuHeart. Lab is an OsMode, not a board role.
+      Decision needed: (a) add a Lab role/board (bigger, design work), (b) map KaeruLab's tools into an
+      existing role, or (c) leave KaeruLab standalone. Do NOT fold blindly.
+
+## Build/verify
+Batched at end: `m RyuHeart RyuHeartStandalone` then aapt2-check both manifests
+(ROM must list every *Launcher; standalone must strip them all).
+
+## Commit plan
+Device tree: one commit for DARK, one for RF (or combined). frogger-build: archive each retired app.

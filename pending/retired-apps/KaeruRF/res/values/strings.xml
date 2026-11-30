@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RF Silent</string>
+    <string name="tab_one">Radios</string>
+    <string name="tab_two">OTG</string>
+    <string name="tab_three">Log</string>
+</resources>
