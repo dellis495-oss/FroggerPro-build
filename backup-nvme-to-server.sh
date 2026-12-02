@@ -198,8 +198,8 @@ if [ "$LOCAL_BKP_SUMS" != "$REMOTE_BKP_SUMS" ]; then
 fi
 echo "  ok  every file on /mnt/backup matches NAS mirror byte-for-byte"
 
-# Cross-check signing keys archive contents match local keys count
-KEY_COUNT_LOCAL=$(find "$NVME1_MNT/FroggerPro/vendor/lineage-priv/keys" "$NVME1_MNT/FroggerPro/.android-certs" -type f | wc -l)
+# Cross-check signing keys archive contents match local keys + symlinks count
+KEY_COUNT_LOCAL=$(find "$NVME1_MNT/FroggerPro/vendor/lineage-priv/keys" "$NVME1_MNT/FroggerPro/.android-certs" \( -type f -o -type l \) | wc -l)
 KEY_COUNT_ARCH=$(zstd -dc "$ARCHIVE_DIR/nvme1n1-signing-keys.tar.zst" | tar -tf - | grep -vc '/$')
 [ "$KEY_COUNT_LOCAL" -eq "$KEY_COUNT_ARCH" ] \
     || die "Signing key file count mismatch (local=$KEY_COUNT_LOCAL archive=$KEY_COUNT_ARCH)!"
