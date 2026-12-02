@@ -7,6 +7,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Legal, Licensing, Trademarks &amp; GPL Source — Ryū KaeruOS™ | reapingonline.org</title>
   <meta name="description" content="Copyright ownership, GPL-3.0-only and Apache-2.0 licensing, trademark policy, upstream credits, and GPLv2/GPLv3 source code availability for Ryū KaeruOS.">
+  <meta property="og:title" content="Legal, Licensing &amp; Source — Ryū KaeruOS™ | Steady Reaping Inc (SRI)">
+  <meta property="og:image" content="https://reapingonline.org/assets/sri-banner.jpg">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/png" href="/assets/kaeru-emblem-512.png">
   <link rel="stylesheet" href="/assets/style.css">
 </head>
@@ -20,8 +23,9 @@
       <nav>
         <a href="/">Overview</a>
         <a href="/downloads.html">Downloads &amp; Verify</a>
+        <a href="/#contribute">Contribute &amp; Donate</a>
         <a class="active" href="/legal.html">Legal &amp; GPL Source</a>
-        <a href="https://github.com/dellis495-oss" rel="noopener">GitHub</a>
+        <a href="https://github.com/dellis495-oss" rel="noopener noreferrer">GitHub</a>
       </nav>
     </div>
   </header>
@@ -87,7 +91,7 @@
       In compliance with the GNU General Public License (v2 and v3), the exact corresponding
       source code for every published Ryū KaeruOS binary release — including kernel defconfigs,
       modules, patches, and GPLv3 applications — is hosted at
-      <a href="https://github.com/dellis495-oss" rel="noopener">github.com/dellis495-oss</a>:
+      <a href="https://github.com/dellis495-oss" rel="noopener noreferrer">github.com/dellis495-oss</a>:
     </p>
     <table>
       <thead>
@@ -101,32 +105,32 @@
         <tr>
           <td>Device Tree, Kaeru Apps &amp; Security Suite</td>
           <td>Apache-2.0 &amp; GPL-3.0-only</td>
-          <td><a href="https://github.com/dellis495-oss/RyuKaeruOS-FroggerPro" rel="noopener">dellis495-oss/RyuKaeruOS-FroggerPro</a></td>
+          <td><a href="https://github.com/dellis495-oss/RyuKaeruOS-FroggerPro" rel="noopener noreferrer">dellis495-oss/RyuKaeruOS-FroggerPro</a></td>
         </tr>
         <tr>
           <td>Out-of-Tree AOSP/LineageOS/GrapheneOS Patches (<code>0001</code>–<code>0028</code>)</td>
           <td>Apache-2.0 / MIT</td>
-          <td><a href="https://github.com/dellis495-oss/FroggerPro-patches" rel="noopener">dellis495-oss/FroggerPro-patches</a></td>
+          <td><a href="https://github.com/dellis495-oss/FroggerPro-patches" rel="noopener noreferrer">dellis495-oss/FroggerPro-patches</a></td>
         </tr>
         <tr>
           <td>Linux GKI 6.6 Kernel (<code>msm-6.6</code> + <code>FroggerPro.config</code>)</td>
           <td>GPL-2.0-only</td>
-          <td><a href="https://github.com/dellis495-oss/android_kernel_msm-6.6_nothing_sm7750" rel="noopener">dellis495-oss/android_kernel_msm-6.6_nothing_sm7750</a></td>
+          <td><a href="https://github.com/dellis495-oss/android_kernel_msm-6.6_nothing_sm7750" rel="noopener noreferrer">dellis495-oss/android_kernel_msm-6.6_nothing_sm7750</a></td>
         </tr>
         <tr>
           <td>KernelSU-Next</td>
           <td>GPL-2.0-only / GPL-3.0-only</td>
-          <td><a href="https://github.com/dellis495-oss/KernelSU-Next" rel="noopener">dellis495-oss/KernelSU-Next</a></td>
+          <td><a href="https://github.com/dellis495-oss/KernelSU-Next" rel="noopener noreferrer">dellis495-oss/KernelSU-Next</a></td>
         </tr>
         <tr>
           <td>RTL8812AU Kernel Module</td>
           <td>GPL-2.0-only</td>
-          <td><a href="https://github.com/dellis495-oss/rtl8812au" rel="noopener">dellis495-oss/rtl8812au</a></td>
+          <td><a href="https://github.com/dellis495-oss/rtl8812au" rel="noopener noreferrer">dellis495-oss/rtl8812au</a></td>
         </tr>
         <tr>
           <td>Build, Release &amp; OTA Tooling</td>
           <td>GPL-3.0-only</td>
-          <td><a href="https://github.com/dellis495-oss/FroggerPro-build" rel="noopener">dellis495-oss/FroggerPro-build</a></td>
+          <td><a href="https://github.com/dellis495-oss/FroggerPro-build" rel="noopener noreferrer">dellis495-oss/FroggerPro-build</a></td>
         </tr>
       </tbody>
     </table>
@@ -139,9 +143,12 @@
       hardening patches), the <strong>Linux Kernel</strong> (GPL-2.0-only),
       <strong>Termux</strong> terminal emulator (GPL-3.0-only), and pinned upstream FOSS apps
       documented in <code>prebuilts/privacy/SOURCE.md</code>. Optional user-staged Linux chroot
-      images (<strong>Kali Linux</strong>, <strong>BlackArch Linux</strong>,
-      <strong>Parrot OS</strong>, and <strong>Alpine Linux</strong>) are fetched from their
-      respective upstream distributions and retain their own licenses and trademarks. On-device
+      images (<a href="https://www.kali.org" rel="noopener noreferrer"><strong>Kali Linux</strong></a>,
+      <a href="https://blackarch.org" rel="noopener noreferrer"><strong>BlackArch Linux</strong></a>,
+      <a href="https://parrotsec.org" rel="noopener noreferrer"><strong>Parrot Security OS</strong></a>, and
+      <a href="https://alpinelinux.org" rel="noopener noreferrer"><strong>Alpine Linux</strong></a>) are
+      fetched from their respective upstream distributions and retain their own licenses and
+      trademarks. On-device
       complete license notices are generated at <code>/system/etc/NOTICE.xml.gz</code>
       (<em>Settings → About phone → Legal information → Third-party licenses</em>).
     </p>
@@ -161,7 +168,7 @@
 
   <footer>
     <div class="wrap foot">
-      <span>&copy; 2026 <strong>ReapinOnline</strong> · <code>reaper@reapingonline.org</code> · Ryū KaeruOS™.</span>
+      <span>&copy; 2026 <strong>Steady Reaping Inc (SRI)</strong> · <strong>ReapinOnline</strong> · <code>reaper@reapingonline.org</code> · Ryū KaeruOS™.</span>
       <span>
         <a href="/">Overview</a> ·
         <a href="/downloads.html">Downloads</a> ·
