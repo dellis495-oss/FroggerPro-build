@@ -23,7 +23,7 @@ Ryū KaeruOS combines four proven models into one cohesive mobile architecture:
 flowchart TB
     subgraph UX["1. Control Surfaces (User-Facing)"]
         QS["Quick Settings Tiles\n(Dark, Hardened, Blue, OSINT, Mobile, Wireless, Shell)"]
-        APP["FroggerChroots Console\n(OS Posture Bar + 14 Roles + Burn Panic)"]
+        APP["RyuHeart Console\n(OS Posture Bar + 14 Roles + Burn Panic)"]
         SET["Ryū KaeruOS Settings\n(Future: SystemUI & Framework toggles)"]
         GLYPH["Nothing Glyph Hardware Cues\n(Active Guard / Tor / Permissive Warning)"]
     end
@@ -82,7 +82,7 @@ flowchart TB
 | **`rf`** | Passive wireless, BLE, & SDR recon | Enforcing + baseline sysctls | Guards cleared | Phone radios silent (Airplane + BT/NFC/Location off); USB OTG powered for external Wi-Fi (`wlan1`) / SDR | Normal chroots; external adapter monitor & MAC-randomization helpers |
 
 ### Amnesic & Panic Guarantees (`kaeru-mode burn` & `boot-init`)
-* **Manual Panic (`burn`):** Stops Tor + Termux:X11 servers, terminates processes inside dark overlays, unmounts and wipes `dark-tmp` and `dark-overlay` `tmpfs` mounts, clears Android clipboard + `FroggerChroots` recent history + sensitive target variables, enforces SELinux, transitions into `hardened --unmount-chroots`, and locks the screen.
+* **Manual Panic (`burn`):** Stops Tor + Termux:X11 servers, terminates processes inside dark overlays, unmounts and wipes `dark-tmp` and `dark-overlay` `tmpfs` mounts, clears Android clipboard + `RyuHeart` recent history + sensitive target variables, enforces SELinux, transitions into `hardened --unmount-chroots`, and locks the screen.
 * **Crash / Battery-Pull Recovery (`boot-init`):** `init.kaeru-security.rc` runs on every boot, guarantees any leftover dark state is wiped, reapplies baseline kernel sysctls (`kptr_restrict=2`, `dmesg_restrict=1`, `unprivileged_bpf_disabled=1`, `kexec_load_disabled=1`, `dev.tty.legacy_tiocsti=0`, `vm.unprivileged_userfaultfd=0`, `rp_filter=1`, `accept_redirects=0`; any that fail are listed as `sysctl_failed=` in `kaeru-mode status`; `yama.ptrace_scope` is not available because YAMA is not built on GKI 6.6), and transitions a prior `dark` posture cleanly into `hardened`.
 * **SELinux guard (`kaeru_selinux_guard`):** keeps the "enforcing, permissive only behind the password" decision true at runtime. `selinux-switch permissive` records the boot_id in `/data/adb/selinux-switch/permissive-boot`; any other switch to Permissive (e.g. NetHunter's CompatCheckService `setenforce 0`) is reverted within 5 s, logged to `/data/local/kaeru/selinux-guard.log`, and reported once per boot (notification + Glyph `warn` cue).
 * **SetupWizard posture (`setup-apply`):** applied once per `/data` (root-only marker `/data/local/kaeru/setup-applied`); later `sys.kaeru.setup_apply` triggers are ignored, so a system-UID app cannot re-apply a weaker posture.
@@ -95,6 +95,6 @@ flowchart TB
 |---|---|---|
 | **Kernel Hardening** | Preserves GKI 6.6 `sm7750` LSM/DMA compatibility (`OVERLAY_FS`, `DM_CRYPT`, `NF_TABLES`, USB ConfigFS); runtime sysctl hardening (`kptr_restrict`, `dmesg_restrict`, `unprivileged_bpf_disabled`, `rp_filter`, `accept_redirects`) applied by `kaeru-mode boot-init` | `device/nothing/FroggerPro-kernel/.../FroggerPro.config` |
 | **System Security Suite** | `kaeru-mode`, `kaeru-vault` (LUKS2), `kaeru-bfu` (BFU auto-reboot + lock-screen USB lockdown), `kaeru-compartment` (Qubes-style Android users), `kaeru-glyph` (13×13 LED cues), `init.kaeru-security.rc` | `device/nothing/FroggerPro/security-modes/` |
-| **Native Settings & Quick Settings** | **Ryū KaeruOS Security Center** dynamically injected into **Settings → Security** & **Settings → Privacy** (`IA_SETTINGS`); default QS tiles include Mic/Camera kill switches, VPN, Hardened, Dark, Blue | `apps/FroggerChroots/src/.../SecuritySettingsActivity.kt`, `overlay/FroggerSystemUIOverlay/`, `overlay/FroggerFrameworkOverlay/` |
+| **Native Settings & Quick Settings** | **Ryū KaeruOS Security Center** dynamically injected into **Settings → Security** & **Settings → Privacy** (`IA_SETTINGS`); default QS tiles include Mic/Camera kill switches, VPN, Hardened, Dark, Blue | `apps/RyuHeart/src/.../SecuritySettingsActivity.kt`, `overlay/FroggerSystemUIOverlay/`, `overlay/FroggerFrameworkOverlay/` |
 | **AERA Recovery Security** | **`kaeru-security.aerap`** Host API 2 native plugin: offline SHA-256 verification of `boot`/`init_boot`/`vendor_boot`/`dtbo`/`vbmeta`, vault list, forced Hardened boot, Dark scrub | `frogger-build/aera-plugins/kaeru-security/main.cpp` |
 | **Privacy App Pipeline & Release Hygiene** | Verified upstream fetcher for Orbot, Cromite, Tor Browser & ProtonVPN (`prebuilts/privacy/`), `KAERU_RELEASE_HARDEN=true` ADB-key gate, `flash-lineage.sh` security preflight, OTA JSON generator | `frogger-build/fetch-privacy-apps.sh`, `frogger-build/generate-ota-feed.sh`, `device.mk` |

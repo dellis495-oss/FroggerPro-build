@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 # Ryū KaeruOS (FroggerPro) — Automated Hardware & Daily-Driver Verification Suite
 # Probes every hardware HAL, radio, sensor, audio, camera, biometric, power, security,
 # launcher, F-Droid, and chroot subsystem over ADB and prints a concise PASS/WARN/FAIL report.
@@ -77,6 +79,7 @@ bt_en=$(sh_adb 'dumpsys bluetooth_manager | grep -m1 "enabled:" | xargs')
 gnss_svc=$(sh_adb 'dumpsys location | grep -E "gps provider|gnss" -i | head -n 3')
 gnss_hal=$(sh_adb 'ps -A | grep -i gnss | head -n 1')
 [ -n "$gnss_hal" ] && ok "GNSS/GPS HAL running" || fail "GNSS HAL not running"
+[ -n "$gnss_svc" ] && echo "         $gnss_svc" | head -n 3
 nfc_state=$(sh_adb 'dumpsys nfc | grep -m1 "mState=" | xargs')
 [ -n "$nfc_state" ] && ok "NFC service alive ($nfc_state)" || warn "NFC service unavailable"
 
@@ -178,7 +181,7 @@ fd_json=$(sh_adb 'ls -lh /product/etc/org.fdroid.fdroid/additional_repos.json 2>
 [ -n "$fd_json" ] && ok "F-Droid additional_repos.json present in /product/etc/org.fdroid.fdroid/" || fail "additional_repos.json missing"
 
 for pkg in \
-    org.froggerpro.chroots org.froggerpro.files org.froggerpro.osint \
+    org.froggerpro.ryuheart org.froggerpro.files org.froggerpro.osint \
     org.froggerpro.privacyaudit org.froggerpro.recon com.rifsxd.ksunext \
     org.fdroid.fdroid org.fdroid.fdroid.privileged \
     com.offsec.nethunter.store com.offsec.nethunter.store.privileged \

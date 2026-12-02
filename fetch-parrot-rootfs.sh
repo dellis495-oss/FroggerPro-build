@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 # Fetch a pinned Parrot OS "core" arm64 rootfs and stage it for the Parrot chroot.
 # Produces frogger-build/pending/parrot/parrot-core-arm64.tar.gz(+.sha256).
 # With --push, also copies both to the phone's /data/local/chroots/ via adb.

@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<!-- SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org> -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Downloads &amp; Verification — Ryū KaeruOS™ | reapingonline.org</title>
+  <meta name="description" content="Official Ryū KaeruOS signed release packages, SHA-256 checksums, signing certificate fingerprint, and flashing guide for Nothing Phone (4a) Pro (FroggerPro).">
+  <link rel="icon" type="image/png" href="/assets/kaeru-emblem-512.png">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="/">
+        <img src="/assets/kaeru-emblem.svg" alt="Ryū KaeruOS Emblem">
+        <span>Ryū KaeruOS™<small>reapingonline.org</small></span>
+      </a>
+      <nav>
+        <a href="/">Overview</a>
+        <a class="active" href="/downloads.html">Downloads &amp; Verify</a>
+        <a href="/legal.html">Legal &amp; GPL Source</a>
+        <a href="https://github.com/dellis495-oss" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="page-head">
+      <span class="eyebrow">OFFICIAL RELEASE CHANNEL • NOTHING PHONE (4A) PRO (FROGGERPRO)</span>
+      <h1>Downloads &amp; Cryptographic Verification</h1>
+      <p class="lead">
+        All official builds are served directly over HTTPS from
+        <code>ota.reapingonline.org</code> with no redirects, signed by the
+        <strong>ReapinOnline</strong> release key, and hardened for production
+        (<code>ro.kaeru.release_hardened=1</code>).
+      </p>
+    </section>
+
+    <h2>Latest Official Release</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Version</th>
+          <th>Build Date</th>
+          <th>Base / Patch Level</th>
+          <th>Package &amp; Checksums</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Ryū KaeruOS 0.1</strong><br><code>RELEASE</code></td>
+          <td>2026-12-01</td>
+          <td>Android 17 (SDK 37)<br>LineageOS 24.0 · <code>2026-11-01</code></td>
+          <td>
+            <div class="actions mb-sm">
+              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/FroggerPro/RyuKaeruOS-0.1-20261201-FroggerPro.zip">Download ROM (.zip · 4.5 GB)</a>
+              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/FroggerPro/SHA256SUMS">SHA256SUMS</a>
+              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/FroggerPro.json">OTA Feed (.json)</a>
+            </div>
+            <div><small>SHA-256: <code>acb3c386dcf083345bb73b156c1b7535398b737f8ca8d3a5db0f0001edc5b4c0</code></small></div>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>Official Signing Certificate</h2>
+    <div class="card card-accent">
+      <h3>ReapinOnline (Reaps) Release Key</h3>
+      <p>
+        Every official Ryū KaeruOS OTA zip and system image is signed with this X.509 certificate.
+        On-device Updater refuses any package not signed by this key.
+      </p>
+      <pre><code>Subject:     C=US, ST=Nassau, L=Eastern View, O=ReapinOnline, OU=GreadReaper, CN=Reaps, emailAddress=reaper@reapingonline.org
+Validity:    2026-11-21 to 2054-04-08 (UTC)
+SHA-256 FP:  72:E5:EA:5B:A5:B2:09:1A:0C:8C:DE:B4:16:2C:AC:41:EE:05:3A:EE:24:45:C0:34:75:A2:96:79:C3:45:8D:CE
+Public Cert: https://reapingonline.org/keys/ryukaeruos-releasekey.x509.pem</code></pre>
+      <div class="actions">
+        <a class="btn" href="/keys/ryukaeruos-releasekey.x509.pem">Download ryukaeruos-releasekey.x509.pem</a>
+      </div>
+    </div>
+
+    <h2>Verify Before Flashing</h2>
+    <pre><code># 1. Verify the downloaded ROM archive against SHA256SUMS
+sha256sum -c SHA256SUMS
+
+# 2. Verify the public signing certificate fingerprint matches above
+openssl x509 -in ryukaeruos-releasekey.x509.pem -noout -subject -fingerprint -sha256
+
+# 3. (When published with detached GPG signatures)
+gpg --verify SHA256SUMS.asc SHA256SUMS</code></pre>
+
+    <h2>Flashing &amp; OTA Updates</h2>
+    <div class="grid">
+      <div class="card">
+        <h3>Sideload Upgrade (Existing Ryū KaeruOS)</h3>
+        <pre><code>adb reboot sideload
+adb sideload RyuKaeruOS-0.1-20261201-FroggerPro.zip</code></pre>
+        <p>Your data and chroots (Kali, BlackArch, Alpine &amp; Parrot under <code>/data/local/chroots</code>) are preserved across sideload upgrades. For clean wipes, back up and restore all four images with <code>frogger-build/preserve-chroots.sh</code>.</p>
+      </div>
+      <div class="card">
+        <h3>In-App OTA Updates</h3>
+        <p>
+          Open <strong>Settings → System → Updater</strong>. Official builds automatically poll
+          <code>https://ota.reapingonline.org/ryukaeruos/FroggerPro.json</code> and verify the
+          package signature against the baked release key before applying A/B updates.
+        </p>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="wrap foot">
+      <span>&copy; 2026 <strong>ReapinOnline</strong> · <code>reaper@reapingonline.org</code> · Ryū KaeruOS™.</span>
+      <span>
+        <a href="/">Overview</a> ·
+        <a href="/legal.html">License &amp; Trademarks</a> ·
+        <a href="/.well-known/security.txt">security.txt</a>
+      </span>
+    </div>
+  </footer>
+</body>
+</html>

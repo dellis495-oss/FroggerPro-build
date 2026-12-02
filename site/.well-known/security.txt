@@ -1,0 +1,5 @@
+Contact: mailto:reaper@reapingonline.org
+Canonical: https://reapingonline.org/.well-known/security.txt
+Policy: https://reapingonline.org/legal.html
+Preferred-Languages: en
+Expires: 2027-12-01T00:00:00.000Z

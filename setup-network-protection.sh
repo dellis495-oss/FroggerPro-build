@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 # Configure multi-layer network & host protection on Athena OS (Arch-based):
 #   1. Snort 2.9 passive IDS on ALL interfaces (physical + dynamic VPN via snort@<iface>)
 #   2. Suricata 6.0 passive IDS on ALL interfaces (suricata@<iface> + daily suricata-update.timer)
@@ -14,8 +16,20 @@
 #   frogger-build/setup-network-protection.sh --ids-only --yes # only apply Snort+Suricata all-traffic IDS
 #   frogger-build/setup-network-protection.sh --dry-run        # preview actions without changing anything
 #
-# Run as your normal user (tek); privileged steps invoke sudo.
+# Run as your normal user; privileged steps invoke sudo.
+# Host-specific serials, CIDRs, and USB IDs are loaded from
+# ${FROGGER_HOST_CONF:-$SCRIPT_DIR/host.local.conf} (or /etc/frogger-host.conf).
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HOST_CONF="${FROGGER_HOST_CONF:-$SCRIPT_DIR/host.local.conf}"
+if [ ! -f "$HOST_CONF" ] && [ -f /etc/frogger-host.conf ]; then
+    HOST_CONF="/etc/frogger-host.conf"
+fi
+if [ -f "$HOST_CONF" ]; then
+    # shellcheck disable=SC1090
+    source "$HOST_CONF"
+fi
 
 DRY=0
 AUTO_YES=0
@@ -35,9 +49,13 @@ done
 
 STAMP=$(date +%Y%m%d-%H%M%S)
 PRIMARY_IFACE="${IDS_IFACE:-eno1}"
-HOME_NET_CIDR="${IDS_HOME_NET:-[192.168.50.0/24,10.2.0.0/16]}"
-TARGET_USER="${SUDO_USER:-$USER}"
+HOME_NET_CIDR="${IDS_HOME_NET:-[192.168.1.0/24,10.2.0.0/16]}"
+F2B_IGNOREIP="${F2B_IGNOREIP:-127.0.0.1/8 ::1}"
+TARGET_USER="${DESKTOP_USER:-${SUDO_USER:-$USER}}"
 WIRED_CONN="${NM_WIRED_CONN:-Wired connection 1}"
+FROGGER_SERIAL="${FROGGER_SERIAL:-}"
+YUBIKEY_SERIAL="${YUBIKEY_SERIAL:-}"
+USBGUARD_REQUIRED_IDS="${USBGUARD_REQUIRED_IDS:-}"
 
 say()  { printf '\n\033[1;36m== %s\033[0m\n' "$*"; }
 info() { printf '  %s\n' "$*"; }
@@ -196,8 +214,12 @@ EOF
 EOF
 
         info "Validating Snort configuration on ${PRIMARY_IFACE}..."
-        sudo snort -T -k none -c /etc/snort/snort.conf -i "$PRIMARY_IFACE" >/tmp/snort-validate.log 2>&1 || {
-            tail -n 30 /tmp/snort-validate.log >&2
+        SNORT_LOG=$(mktemp)
+        # SC2024: the redirect writes a user-owned mktemp file; sudo is only needed for snort itself.
+        # shellcheck disable=SC2024
+        sudo snort -T -k none -c /etc/snort/snort.conf -i "$PRIMARY_IFACE" >"$SNORT_LOG" 2>&1 || {
+            tail -n 30 "$SNORT_LOG" >&2
+            rm -f "$SNORT_LOG"
             exit 1
         }
         info "Snort validation passed!"
@@ -265,6 +287,8 @@ af_block = f"""af-packet:
     tpacket-v3: yes
     checksum-checks: no
   - interface: default
+    # Overridden per-interface in suricata@.service via --set af-packet.2.cluster-id=<hash>
+    # so concurrent dynamic interfaces (e.g. wg0 + wlan0) never collide on the same AF_PACKET fanout ID.
     cluster-id: 101
     cluster-type: cluster_flow
     defrag: yes
@@ -310,7 +334,7 @@ Type=simple
 ExecStartPre=/usr/sbin/ip link show dev %I
 ExecStartPre=/usr/bin/mkdir -p /var/log/suricata/%I
 ExecStartPre=/usr/bin/rm -f /run/suricata-%I.pid
-ExecStart=/usr/bin/suricata -c /etc/suricata/suricata.yaml --af-packet=%I -l /var/log/suricata/%I --pidfile /run/suricata-%I.pid
+ExecStart=/usr/bin/bash -c 'cid=$((200 + ($(printf "%s" "$1" | cksum | awk "{print \$1}") % 60000))); exec /usr/bin/suricata -c /etc/suricata/suricata.yaml --af-packet="$1" --set "af-packet.2.cluster-id=${cid}" -l "/var/log/suricata/$1" --pidfile "/run/suricata-$1.pid"' _ %I
 ExecReload=/usr/bin/kill -USR2 $MAINPID
 Restart=on-failure
 RestartSec=5s
@@ -393,8 +417,11 @@ EOF
         sudo chmod 0755 /etc/NetworkManager/dispatcher.d/90-ids-all-traffic
 
         info "Validating Suricata configuration..."
-        sudo suricata -T -c /etc/suricata/suricata.yaml >/tmp/suricata-validate.log 2>&1 || {
-            tail -n 30 /tmp/suricata-validate.log >&2
+        SURICATA_LOG=$(mktemp)
+        # shellcheck disable=SC2024
+        sudo suricata -T -c /etc/suricata/suricata.yaml >"$SURICATA_LOG" 2>&1 || {
+            tail -n 30 "$SURICATA_LOG" >&2
+            rm -f "$SURICATA_LOG"
             exit 1
         }
         info "Suricata validation passed!"
@@ -426,12 +453,12 @@ failregex = ^.*\[UFW BLOCK\].*SRC=<HOST>.*$
 ignoreregex =
 EOF
 
-        sudo tee /etc/fail2ban/jail.local >/dev/null <<'EOF'
+        sudo tee /etc/fail2ban/jail.local >/dev/null <<EOF
 [DEFAULT]
 backend = systemd
 banaction = ufw[blocktype=deny, kill-mode=ss]
 banaction_allports = ufw[blocktype=deny, kill-mode=ss]
-ignoreip = 127.0.0.1/8 ::1 192.168.50.0/24 10.2.0.0/16 100.85.0.0/24
+ignoreip = ${F2B_IGNOREIP}
 bantime = 1h
 bantime.increment = true
 bantime.maxtime = 1w
@@ -552,11 +579,15 @@ fi
 # -----------------------------------------------------------------------------
 say "6. Configure USBGuard (preserving Keyboard, Mouse, YubiKey, and FroggerPro)"
 info "Generates policy from all currently attached USB devices, appends explicit"
-info "allow rules for FroggerPro (serial 003383663003343 + Android ADB/Fastboot/"
-info "Nothing/Qualcomm EDL) and YubiKey (serial 0027513848), grants '${TARGET_USER}' IPC access."
+info "allow rules for FroggerPro (FROGGER_SERIAL + Android ADB/Fastboot/Nothing/"
+info "Qualcomm EDL) and YubiKey (YUBIKEY_SERIAL), grants '${TARGET_USER}' IPC access."
 
 if ask; then
     if [ "$DRY" -eq 0 ]; then
+        if [ -z "$FROGGER_SERIAL" ] || [ "$FROGGER_SERIAL" = "REPLACE_WITH_PHONE_SERIAL" ]; then
+            echo "ERROR: FROGGER_SERIAL is unset. Configure it in $SCRIPT_DIR/host.local.conf (see host.local.conf.example) or /etc/frogger-host.conf before enabling USBGuard." >&2
+            exit 1
+        fi
         if [ -f /etc/usbguard/rules.conf ]; then
             sudo cp -a /etc/usbguard/rules.conf "/etc/usbguard/rules.conf.bak-$STAMP"
         fi
@@ -565,24 +596,37 @@ if ask; then
         fi
 
         TMP_RULES=$(mktemp)
-        sudo usbguard generate-policy > "$TMP_RULES"
-        cat >> "$TMP_RULES" <<'EOF'
+        sudo usbguard generate-policy | tee "$TMP_RULES" >/dev/null
+        cat >> "$TMP_RULES" <<EOF
 
 # --- Persistent safeguards (FroggerPro Android development + YubiKey) ---
-# Allow FroggerPro (A069P) across ADB, Fastboot, Recovery, Sideload, and MTP modes
-allow serial "003383663003343"
+# Allow FroggerPro across ADB, Fastboot, Recovery, Sideload, and MTP modes
+allow serial "${FROGGER_SERIAL}"
 # Allow Google/Android ADB (ff:42:01) and Fastboot (ff:42:03) interfaces only (never HID)
 allow id 18d1:* with-interface one-of { ff:42:01 ff:42:03 }
 # Allow Nothing vendor ADB/Fastboot/MTP interfaces (never HID)
 allow id 2970:* with-interface one-of { ff:42:01 ff:42:03 06:01:01 }
 # Allow Qualcomm EDL 9008 flashing mode
 allow id 05c6:9008
-# Allow your YubiKey 4/5 across OTP/FIDO/CCID modes
-allow id 1050:* serial "0027513848"
 EOF
+        if [ -n "$YUBIKEY_SERIAL" ] && [ "$YUBIKEY_SERIAL" != "REPLACE_WITH_YUBIKEY_SERIAL" ]; then
+            cat >> "$TMP_RULES" <<EOF
+# Allow configured YubiKey 4/5 across OTP/FIDO/CCID modes
+allow id 1050:* serial "${YUBIKEY_SERIAL}"
+EOF
+        else
+            warn "YUBIKEY_SERIAL not set in host.local.conf; skipping explicit YubiKey allow rule."
+        fi
 
-        if ! grep -q '30fa:2370' "$TMP_RULES" || ! grep -q '30fa:0400' "$TMP_RULES"; then
-            warn "Expected keyboard/mouse IDs not found in generated USBGuard policy; check $TMP_RULES before enabling!"
+        if [ -n "$USBGUARD_REQUIRED_IDS" ]; then
+            for req_id in $USBGUARD_REQUIRED_IDS; do
+                if ! grep -Fq "$req_id" "$TMP_RULES"; then
+                    warn "Expected USB device ID '$req_id' (from USBGUARD_REQUIRED_IDS) not found in generated USBGuard policy; check $TMP_RULES before enabling!"
+                    exit 1
+                fi
+            done
+        elif ! grep -q 'with-interface.*03:' "$TMP_RULES"; then
+            warn "No HID keyboard/mouse device found in generated USBGuard policy (set USBGUARD_REQUIRED_IDS in host.local.conf); check $TMP_RULES before enabling!"
             exit 1
         fi
 

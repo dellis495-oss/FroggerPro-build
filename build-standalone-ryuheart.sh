@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
-# Build a standalone, self-contained RyuHeart APK (package org.froggerpro.ryuheart, own signing key) for ANY rooted arm64 Android phone
+# Build a standalone, self-contained RyuHeart APK (package org.froggerpro.ryuheart.standalone, own signing key) for ANY rooted arm64 Android phone
 # (KernelSU / KernelSU-Next / Magisk / APatch — no Ryū KaeruOS ROM required).
 #
 # Usage:
-#   frogger-build/build-standalone-chroots.sh [version] [--repack] [--variant user|userdebug]
+#   frogger-build/build-standalone-ryuheart.sh [version] [--repack] [--variant user|userdebug]
 #
 # Output:
-#   out/standalone/KaeruChroots-<version>-arm64.apk (+ .sha256)
+#   out/standalone/RyuHeart-v<version>-arm64.apk (+ .sha256)
 set -euo pipefail
 
 ROOT=/mnt/frogger/FroggerPro
-APP_DIR=$ROOT/device/nothing/FroggerPro/apps/FroggerChroots
+APP_DIR=$ROOT/device/nothing/FroggerPro/apps/RyuHeart
 ASSETS_SCRIPTS=$APP_DIR/assets/scripts
 VER="0.1"
 REPACK=0
@@ -51,7 +52,7 @@ if [ "$REPACK" -eq 0 ]; then
         [ -r "$f" ] || { echo "Broken asset link: $f" >&2; exit 1; }
     done
 
-    echo "== Building FroggerChroots APK (variant: $VARIANT)"
+    echo "== Building RyuHeart standalone APK (variant: $VARIANT)"
     cd "$ROOT"
     unset -f grep || true
     # shellcheck disable=SC1091
@@ -60,8 +61,8 @@ if [ "$REPACK" -eq 0 ]; then
     ./frogger-build/mem-limit.sh m RyuHeartStandalone
 fi
 
-# Separate module (apps/FroggerChroots/Android.bp): package org.froggerpro.ryuheart, so it never
-# shadows the ROM's org.froggerpro.chroots system app.
+# Separate module (apps/RyuHeart/Android.bp): package org.froggerpro.ryuheart.standalone, so it
+# never shadows the ROM's org.froggerpro.ryuheart system app.
 BUILT_DIR="$ROOT/out/target/product/FroggerPro/system_ext/app/RyuHeartStandalone"
 BUILT="$BUILT_DIR/RyuHeartStandalone.apk"
 [ -f "$BUILT" ] || { echo "ERROR: built APK not found at $BUILT" >&2; exit 1; }
@@ -82,7 +83,7 @@ for so_dir in "$BUILT_DIR/lib/arm64" "$APP_DIR/prebuilt-proot/arm64-v8a"; do
     fi
 done
 # Always include SDK-linked libtermux.so (Soong installs shared jni_libs to system_ext/lib64/).
-TERMUX_SO="$ROOT/out/soong/.intermediates/device/nothing/FroggerPro/apps/FroggerChroots/libtermux/android_arm64_armv8-a_sdk_shared/libtermux.so"
+TERMUX_SO="$ROOT/out/soong/.intermediates/device/nothing/FroggerPro/apps/RyuHeart/libtermux/android_arm64_armv8-a_sdk_shared/libtermux.so"
 [ -f "$TERMUX_SO" ] || TERMUX_SO="$ROOT/out/target/product/FroggerPro/system_ext/lib64/libtermux.so"
 [ -f "$TERMUX_SO" ] || { echo "ERROR: libtermux.so not found" >&2; exit 1; }
 cp -Lf "$TERMUX_SO" "$STAGE/lib/arm64-v8a/libtermux.so"
@@ -112,12 +113,25 @@ rm -f "${OUT_APK}.idsig"
 # Identity checks: the standalone must never look like the ROM app.
 AAPT2="$(command -v aapt2 || echo "$ROOT/out/host/linux-x86/bin/aapt2")"
 pkg=$("$AAPT2" dump badging "$OUT_APK" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
-[ "$pkg" = "org.froggerpro.ryuheart" ] || { echo "ERROR: standalone package is '$pkg', expected org.froggerpro.ryuheart" >&2; exit 1; }
-cert=$("$APKSIGNER" verify --print-certs "$OUT_APK" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
-rom=$(openssl x509 -in "$ROOT/vendor/lineage-priv/keys/releasekey.x509.pem" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 | tr -d : | tr 'A-F' 'a-f')
-[ -n "$cert" ] && [ "$cert" != "$rom" ] || { echo "ERROR: standalone is signed with the ROM releasekey" >&2; exit 1; }
-"$AAPT2" dump xmltree "$OUT_APK" --file AndroidManifest.xml | grep -q 'org.froggerpro.chroots.shizuku\|org.froggerpro.chroots.DYNAMIC_RECEIVER' \
-    && { echo "ERROR: standalone manifest still carries org.froggerpro.chroots names" >&2; exit 1; }
+[ "$pkg" = "org.froggerpro.ryuheart.standalone" ] || { echo "ERROR: standalone package is '$pkg', expected org.froggerpro.ryuheart.standalone" >&2; exit 1; }
+cert=$("$APKSIGNER" verify --print-certs "$OUT_APK" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr 'A-F' 'a-f')
+[ -n "$cert" ] || { echo "ERROR: could not read signer cert digest from $OUT_APK" >&2; exit 1; }
+AOSP_TESTKEY="a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc"
+[ "$cert" != "$AOSP_TESTKEY" ] || { echo "ERROR: standalone is signed with the public AOSP testkey ($AOSP_TESTKEY)" >&2; exit 1; }
+ROM_KEY="$ROOT/vendor/lineage-priv/keys/releasekey.x509.pem"
+rom=""
+if [ -f "$ROM_KEY" ]; then
+    rom=$(openssl x509 -in "$ROM_KEY" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 | tr -d : | tr 'A-F' 'a-f' || true)
+fi
+if [ -n "$rom" ] && [ "$cert" = "$rom" ]; then
+    echo "ERROR: standalone is signed with the ROM releasekey" >&2
+    exit 1
+fi
+MANIFEST_TREE=$("$AAPT2" dump xmltree "$OUT_APK" --file AndroidManifest.xml 2>/dev/null)
+if printf '%s\n' "$MANIFEST_TREE" | grep -qF -e 'org.froggerpro.ryuheart.shizuku' -e 'org.froggerpro.ryuheart.DYNAMIC_RECEIVER' -e 'org.froggerpro.ryuheart.androidx-startup'; then
+    echo "ERROR: standalone manifest still carries the system app's org.froggerpro.ryuheart names" >&2
+    exit 1
+fi
 echo "== $pkg signed by $cert"
 cp -f "$OUT_APK" "$LEGACY_APK"
 

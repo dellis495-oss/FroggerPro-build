@@ -44,7 +44,7 @@ KsuStats ScanKsu() {
 }
 
 std::string FindChrootsDataOverlay() {
-  auto r = RunShell("ls -d /data/app/*/org.froggerpro.chroots-* /data/app/org.froggerpro.chroots-* 2>/dev/null | head -n 1");
+  auto r = RunShell("ls -d /data/app/*/org.froggerpro.ryuheart-* /data/app/org.froggerpro.ryuheart-* 2>/dev/null | head -n 1");
   return Trim(r.output);
 }
 
@@ -85,7 +85,7 @@ void RenderHome(Client &c, const std::string &note = "") {
     c.Metric(mid++, "Crash logs", buf,
              (!pstore.empty() || !lastkmsg.empty()) ? kMetricWarning : kMetricGood);
   }
-  c.Metric(mid++, "Chroots /data overlay",
+  c.Metric(mid++, "RyuHeart /data overlay",
            overlay.empty() ? "None (ROM copy active)" : overlay,
            overlay.empty() ? kMetricGood : kMetricWarning);
 
@@ -100,8 +100,8 @@ void RenderHome(Client &c, const std::string &note = "") {
          kPrimary);
   c.Tile(kActViewPstore, Icon::kInfo, "View Last Kernel Crash Log",
          "Show tail of /sys/fs/pstore or frogger_lastkmsg");
-  c.Tile(kActClearChrootsOverlay, Icon::kFolder, "Remove Stale Chroots /data Overlay",
-         "Delete hand-installed Chroots APK in /data/app so ROM copy runs",
+  c.Tile(kActClearChrootsOverlay, Icon::kFolder, "Remove Stale RyuHeart /data Overlay",
+         "Delete hand-installed RyuHeart APK in /data/app so ROM copy runs",
          overlay.empty() ? kDisabled : kDestructive);
   c.Tile(kActRefresh, Icon::kRefresh, "Refresh", "Re-scan slot, modules, and crash logs");
   c.Commit();
@@ -217,7 +217,7 @@ int main() {
         case kActClearChrootsOverlay: {
           const std::string ov = FindChrootsDataOverlay();
           if (!ov.empty()) RunShell("rm -rf '" + ov + "'");
-          RenderHome(client, ov.empty() ? "No overlay found" : "Removed stale Chroots /data overlay");
+          RenderHome(client, ov.empty() ? "No overlay found" : "Removed stale RyuHeart /data overlay");
           break;
         }
         default: RenderHome(client); break;

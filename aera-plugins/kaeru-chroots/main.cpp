@@ -171,20 +171,26 @@ void DoBackup(Client &c, const std::string &name) {
 }
 
 void DoRestore(Client &c, const std::string &name) {
-  c.Status("Restoring " + name + ".img (sparse write)...");
+  c.Status("Verifying backup and restoring " + name + ".img (sparse write)...");
   const std::string img = std::string(kChrootDir) + "/" + name + ".img";
   const std::string src = std::string(kBackupDir) + "/" + name + ".img.gz";
+  const std::string gzrc = img + ".part.gzrc";
   auto r = RunShell(
+      "gzip -t '" + src + "' 2>&1 && "
       "mkdir -p '" + std::string(kChrootDir) + "' && chmod 700 '" + std::string(kChrootDir) + "' && "
-      "gzip -dc '" + src + "' | dd of='" + img + ".part' bs=4M conv=sparse 2>&1 && "
+      "rm -f '" + gzrc + "' && "
+      "{ gzip -dc '" + src + "'; echo $? > '" + gzrc + "'; } | dd of='" + img + ".part' bs=4M conv=sparse 2>&1 && "
+      "[ \"$(cat '" + gzrc + "' 2>/dev/null)\" = '0' ] && "
+      "rm -f '" + gzrc + "' && "
       "if [ -f '" + src + ".size' ]; then truncate -s \"$(cat '" + src + ".size')\" '" + img + ".part'; fi && "
       "chmod 600 '" + img + ".part' && mv -f '" + img + ".part' '" + img + "' && "
-      "ls -lh '" + img + "'");
+      "(chcon u:object_r:frogger_chroot_image_file:s0 '" + img + "' 2>/dev/null || true) && "
+      "ls -lhZ '" + img + "'");
   const bool ok = (r.code == 0);
-  if (!ok) RunShell("rm -f '" + img + ".part'");
+  if (!ok) RunShell("rm -f '" + img + ".part' '" + gzrc + "'");
   RenderResult(c, "Restore: " + name + ".img",
-               ok ? "Image restored (sparse) with mode 0600."
-                  : "Restore failed.",
+               ok ? "Image restored (sparse) with mode 0600 and SELinux label."
+                  : "Restore failed (backup corrupt or write error).",
                ok, r.output);
 }
 

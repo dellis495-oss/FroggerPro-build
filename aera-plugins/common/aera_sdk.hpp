@@ -112,6 +112,10 @@ class Client {
       int parsed = std::atoi(env);
       if (parsed >= 0) fd_ = parsed;
     }
+    if (fd_ >= 0) {
+      int flags = fcntl(fd_, F_GETFD);
+      if (flags >= 0) fcntl(fd_, F_SETFD, flags | FD_CLOEXEC);
+    }
   }
 
   bool Send(const Message &m) {
@@ -297,12 +301,17 @@ inline CmdResult RunShell(const std::string &cmd) {
   CmdResult res;
   int pipefd[2];
   if (pipe(pipefd) != 0) return res;
+  fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
+  fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
   pid_t pid = fork();
   if (pid == 0) {
     close(pipefd[0]);
     dup2(pipefd[1], STDOUT_FILENO);
     dup2(pipefd[1], STDERR_FILENO);
     close(pipefd[1]);
+    long max_fd = sysconf(_SC_OPEN_MAX);
+    if (max_fd < 0 || max_fd > 4096) max_fd = 1024;
+    for (int fd = 3; fd < max_fd; ++fd) close(fd);
     execl("/system/bin/sh", "sh", "-c", cmd.c_str(), nullptr);
     execl("/sbin/sh", "sh", "-c", cmd.c_str(), nullptr);
     _exit(127);

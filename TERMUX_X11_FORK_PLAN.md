@@ -77,7 +77,7 @@ ROM as a prebuilt that Soong re-signs. Porting to Soong isn't worth it: the nati
 ## Phase 3: ROM integration (device tree)
 
 - `device/nothing/FroggerPro/prebuilts/termux-x11/`: the APK, `SOURCE.md` (fork URL + commit,
-  required for GPLv3 distribution, like FroggerChroots' termux note) and `Android.bp`:
+  required for GPLv3 distribution, like RyuHeart' termux note) and `Android.bp`:
 
       android_app_import {
           name: "FroggerTermuxX11",

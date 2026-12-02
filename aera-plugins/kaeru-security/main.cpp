@@ -25,14 +25,30 @@ enum ActionId : uint32_t {
   kActListVaults = 30,
 };
 
-std::string ActiveBaselinePath() {
-  if (PathExists(kBaselinePath)) return kBaselinePath;
-  if (PathExists(kFallbackBaseline)) return kFallbackBaseline;
-  return IsDir("/data/local") ? kBaselinePath : kFallbackBaseline;
+bool IsDataMountedWritable() {
+  const std::string mounts = ReadFile("/proc/mounts", 65536);
+  bool mounted = false;
+  size_t pos = 0;
+  while (pos < mounts.size()) {
+    size_t nl = mounts.find('\n', pos);
+    std::string line = (nl == std::string::npos) ? mounts.substr(pos) : mounts.substr(pos, nl - pos);
+    pos = (nl == std::string::npos) ? mounts.size() : nl + 1;
+    size_t sp1 = line.find(' ');
+    if (sp1 == std::string::npos) continue;
+    size_t sp2 = line.find(' ', sp1 + 1);
+    if (sp2 == std::string::npos) continue;
+    if (line.compare(sp1 + 1, sp2 - sp1 - 1, "/data") == 0) {
+      mounted = true;
+      break;
+    }
+  }
+  if (!mounted) return false;
+  if (IsDir("/data/local")) return access("/data/local", W_OK | X_OK) == 0;
+  return access("/data", W_OK | X_OK) == 0;
 }
 
 std::string ReadSmallFile(const std::string &path) {
-  int fd = open(path.c_str(), O_RDONLY);
+  int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) return "";
   char buf[256];
   ssize_t n = read(fd, buf, sizeof(buf) - 1);
@@ -54,13 +70,16 @@ std::vector<std::string> ListVaultFiles() {
 std::string ComputePartitionHashesScript() {
   return
       "slot=$(getprop ro.boot.slot_suffix); "
+      "hashed=0; "
       "for p in boot init_boot vendor_boot dtbo vbmeta vbmeta_system; do "
       "  dev=\"/dev/block/by-name/${p}${slot}\"; "
-      "  [ -e \"$dev\" ] || dev=\"/dev/block/by-name/${p}\"; "
-      "  [ -e \"$dev\" ] || continue; "
+      "  [ -b \"$dev\" ] || dev=\"/dev/block/by-name/${p}\"; "
+      "  [ -b \"$dev\" ] || continue; "
+      "  name=$(basename \"$dev\"); "
       "  h=$(sha256sum \"$dev\" 2>/dev/null | awk '{print $1}'); "
-      "  [ -n \"$h\" ] && echo \"$h  ${p}${slot}\"; "
-      "done";
+      "  if [ -n \"$h\" ]; then echo \"$h  $name\"; hashed=$((hashed+1)); fi; "
+      "done; "
+      "[ \"$hashed\" -gt 0 ]";
 }
 
 void RenderHome(Client &c, const std::string &note = "") {
@@ -68,9 +87,11 @@ void RenderHome(Client &c, const std::string &note = "") {
   const std::string vboot = GetProp("ro.boot.verifiedbootstate");
   const std::string locked = GetProp("ro.boot.flash.locked");
   const std::string mode = ReadSmallFile(std::string(kKaeruDir) + "/mode");
-  const bool unlocked = IsDir("/data/local");
+  const bool unlocked = IsDataMountedWritable();
   const auto vaults = ListVaultFiles();
-  const bool hasBaseline = PathExists(kBaselinePath) || PathExists(kFallbackBaseline);
+  const bool hasTrustedBaseline = PathExists(kBaselinePath);
+  const bool hasFallbackBaseline = PathExists(kFallbackBaseline);
+  const bool hasBaseline = hasTrustedBaseline || hasFallbackBaseline;
   const bool hasDarkRemnant = PathExists(std::string(kKaeruDir) + "/dark-tmp") ||
                               PathExists(std::string(kKaeruDir) + "/dark-overlay");
 
@@ -88,8 +109,12 @@ void RenderHome(Client &c, const std::string &note = "") {
            unlocked ? (mode.empty() ? "ops (default)" : mode) : "/data locked",
            mode == "hardened" ? kMetricGood : kMetricAccent);
   c.Metric(mid++, "Integrity baseline",
-           hasBaseline ? ActiveBaselinePath() : "Not recorded yet",
-           hasBaseline ? kMetricGood : kMetricWarning);
+           hasTrustedBaseline
+               ? std::string(kBaselinePath)
+               : (hasFallbackBaseline
+                      ? std::string("UNTRUSTED EXTERNAL COPY (") + kFallbackBaseline + ")"
+                      : "Not recorded yet"),
+           hasTrustedBaseline ? kMetricGood : kMetricWarning);
   {
     char buf[96];
     std::snprintf(buf, sizeof(buf), "%zu encrypted container(s)", vaults.size());
@@ -123,13 +148,23 @@ void RenderHome(Client &c, const std::string &note = "") {
 
 void DoSaveBaseline(Client &c) {
   c.Status("Hashing boot, init_boot, vendor_boot, dtbo, vbmeta...");
-  const std::string target = IsDir("/data/local") ? kBaselinePath : kFallbackBaseline;
+  const std::string target = IsDataMountedWritable() ? kBaselinePath : kFallbackBaseline;
+  std::string copyCmd;
+  if (target != kFallbackBaseline) {
+    copyCmd = "mkdir -p /sdcard/AERA 2>/dev/null || true; "
+              "cp -f '" + target + "' '" + std::string(kFallbackBaseline) + "' 2>/dev/null || true; ";
+  }
   auto r = RunShell(
       "mkdir -p /data/local/kaeru /sdcard/AERA 2>/dev/null || true; "
-      "{ " + ComputePartitionHashesScript() + "; } > '" + target + "' && "
-      "chmod 600 '" + target + "' 2>/dev/null || true; "
-      "cp -f '" + target + "' '" + kFallbackBaseline + "' 2>/dev/null || true; "
-      "cat '" + target + "'");
+      "tmp='" + target + ".tmp'; "
+      "if { " + ComputePartitionHashesScript() + "; } > \"$tmp\" && [ -s \"$tmp\" ]; then "
+      "  chmod 600 \"$tmp\" 2>/dev/null || true; "
+      "  mv -f \"$tmp\" '" + target + "' || { rm -f \"$tmp\"; exit 1; }; " +
+      copyCmd +
+      "  cat '" + target + "'; "
+      "else "
+      "  rm -f \"$tmp\"; echo 'ERROR: 0 critical partitions hashed'; exit 1; "
+      "fi");
   c.BeginPage("Integrity Baseline Saved",
               r.code == 0 ? "SHA-256 baseline recorded." : "Failed to compute hashes.");
   c.BackAction(kActHome);
@@ -145,33 +180,65 @@ void DoSaveBaseline(Client &c) {
 
 void DoVerifyIntegrity(Client &c) {
   c.Status("Verifying boot partition SHA-256 hashes...");
-  const std::string base = ActiveBaselinePath();
+  const bool usingFallback = !PathExists(kBaselinePath) && PathExists(kFallbackBaseline);
+  const std::string base = PathExists(kBaselinePath) ? std::string(kBaselinePath)
+                                                     : std::string(kFallbackBaseline);
   auto r = RunShell(
       "if [ ! -f '" + base + "' ]; then echo 'NO_BASELINE'; exit 2; fi; "
+      "slot=$(getprop ro.boot.slot_suffix); "
       "ok=0; bad=0; "
-      "while read -r want part; do "
-      "  [ -n \"$want\" ] && [ -n \"$part\" ] || continue; "
+      "while read -r want part extra; do "
+      "  [ -n \"$want\" ] || continue; "
+      "  if [ -z \"$part\" ] || [ -n \"$extra\" ]; then "
+      "    echo \"INVALID_LINE $want $part\"; bad=$((bad+1)); continue; "
+      "  fi; "
+      "  if ! printf '%s\\n' \"$want\" | grep -Eq '^[0-9a-fA-F]{64}$'; then "
+      "    echo \"INVALID_HASH $part\"; bad=$((bad+1)); continue; "
+      "  fi; "
+      "  want=$(printf '%s' \"$want\" | tr 'A-F' 'a-f'); "
+      "  if ! printf '%s\\n' \"$part\" | grep -Eq '^(boot|init_boot|vendor_boot|dtbo|vbmeta|vbmeta_system)(_[ab])?$'; then "
+      "    echo \"DISALLOWED_PART $part\"; bad=$((bad+1)); continue; "
+      "  fi; "
+      "  case \"$part\" in "
+      "    *_a|*_b) "
+      "      if [ -n \"$slot\" ]; then "
+      "        case \"$part\" in *\"$slot\") ;; *) echo \"WRONG_SLOT $part (active=$slot)\"; bad=$((bad+1)); continue ;; esac; "
+      "      fi ;; "
+      "  esac; "
       "  dev=\"/dev/block/by-name/$part\"; "
-      "  if [ ! -e \"$dev\" ]; then echo \"MISSING $part\"; bad=$((bad+1)); continue; fi; "
-      "  got=$(sha256sum \"$dev\" 2>/dev/null | awk '{print $1}'); "
-      "  if [ \"$got\" = \"$want\" ]; then echo \"OK $part\"; ok=$((ok+1)); "
+      "  if [ ! -b \"$dev\" ]; then echo \"MISSING_BLOCKDEV $part\"; bad=$((bad+1)); continue; fi; "
+      "  got=$(sha256sum \"$dev\" 2>/dev/null | awk '{print $1}' | tr 'A-F' 'a-f'); "
+      "  if [ -n \"$got\" ] && [ \"$got\" = \"$want\" ]; then echo \"OK $part\"; ok=$((ok+1)); "
       "  else echo \"MODIFIED $part\"; bad=$((bad+1)); fi; "
       "done < '" + base + "'; "
       "echo \"SUMMARY ok=$ok bad=$bad\"; "
-      "[ \"$bad\" -eq 0 ]");
+      "[ \"$ok\" -gt 0 ] && [ \"$bad\" -eq 0 ]");
 
+  const bool passed = (r.code == 0);
   c.BeginPage("Integrity Verification",
-              r.code == 0 ? "All checked partitions match baseline." : "Mismatch or error detected!");
+              passed
+                  ? (usingFallback
+                         ? "WARNING: Checked against UNTRUSTED EXTERNAL COPY on /sdcard."
+                         : "All checked partitions match trusted /data baseline.")
+                  : "Mismatch or error detected!");
   c.BackAction(kActHome);
   c.Section("Partition Results");
-  c.Metric(1, "Overall", r.code == 0 ? "VERIFIED OK" : "MISMATCH / TAMPER WARNING",
-           r.code == 0 ? kMetricGood : kMetricCritical);
+  c.Metric(1, "Baseline source",
+           usingFallback ? ("UNTRUSTED EXTERNAL COPY: " + base) : base,
+           usingFallback ? kMetricWarning : kMetricGood);
+  c.Metric(2, "Overall",
+           passed
+               ? (usingFallback
+                      ? "UNTRUSTED COPY MATCH (decrypt /data to verify trusted baseline)"
+                      : "VERIFIED OK")
+               : "MISMATCH / TAMPER WARNING",
+           passed ? (usingFallback ? kMetricWarning : kMetricGood) : kMetricCritical);
   std::string out = Trim(r.output);
   if (out.size() > 900) out.resize(900);
-  c.Metric(2, "Details", out.empty() ? "(no output)" : out, kNone);
+  c.Metric(3, "Details", out.empty() ? "(no output)" : out, kNone);
   c.Tile(kActHome, Icon::kBack, "Back to Security", "Return to dashboard", kPrimary);
   c.Commit();
-  c.Status(r.code == 0 ? "Verified" : "Warning");
+  c.Status(passed ? (usingFallback ? "Untrusted copy match" : "Verified") : "Warning");
 }
 
 void RenderVaults(Client &c) {
@@ -185,8 +252,12 @@ void RenderVaults(Client &c) {
   } else {
     for (const auto &v : vaults) {
       if (mid > 48) break;
-      auto r = RunShell("ls -lh '/data/local/kaeru/vaults/" + v + "' 2>/dev/null | awk '{print $5}'");
-      c.Metric(mid++, v, "LOCKED  |  " + (Trim(r.output).empty() ? "?" : Trim(r.output)), kMetricGood);
+      struct stat st{};
+      const std::string full = std::string(kKaeruDir) + "/vaults/" + v;
+      const std::string sz = (lstat(full.c_str(), &st) == 0 && S_ISREG(st.st_mode))
+                                 ? FmtBytes(static_cast<uint64_t>(st.st_size))
+                                 : "?";
+      c.Metric(mid++, v, "LOCKED  |  " + sz, kMetricGood);
     }
   }
   c.Tile(kActHome, Icon::kBack, "Back to Security", "Return to dashboard", kPrimary);

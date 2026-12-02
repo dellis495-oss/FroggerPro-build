@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 # Build, fetch, and install AERA Recovery plugins (official AERA-Plugins + custom Ryū KaeruOS).
 #
 #   frogger-build/aera-plugins.sh build              # compile + pack all 3 Ryū KaeruOS .aerap plugins

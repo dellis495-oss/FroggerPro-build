@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
 # Fetch, verify, and stage official signed privacy, hardened media, and encrypted-comms APKs
 # for Ryū KaeruOS into device/nothing/FroggerPro/prebuilts/privacy/.
@@ -19,7 +20,6 @@
 #   - camera      (app.grapheneos.camera)     : Zero-INTERNET hardened camera (strips EXIF by default)
 #
 # Optional Upstream FOSS Recon, OSINT & Privacy Power-Tools (fetch explicitly or with `extras`):
-#   - dolphy       (unvoiddd/Dolphy-App)          : Wireless toolkit (BLE/IR/NFC/LAN/Cam Catch + plugins)
 #   - pcapdroid    (com.emanuelef.remote_capture) : Packet capture, PCAP export, TLS/tracker inspection
 #   - wifianalyzer (com.vrem.wifianalyzer)        : Open-source Wi-Fi spectrum & channel analyzer
 #   - airguard     (de.seemoo.at_tracking_detection) : AirTag / FindMy / Tile / SmartTag BLE tracker detector
@@ -32,7 +32,7 @@
 #
 # Usage:
 #   frogger-build/fetch-privacy-apps.sh --regenerate   # re-verify staged APKs offline & rebuild Android.bp/privacy.mk
-#   frogger-build/fetch-privacy-apps.sh [all|extras|orbot|cromite|...|pcapdroid|wifianalyzer|airguard|keepassdx|aegis|appmanager|urlcheck|gpstest|obtainium]
+#   frogger-build/fetch-privacy-apps.sh [all|extras|nethunter|orbot|cromite|...|pcapdroid|wifianalyzer|airguard|keepassdx|aegis|appmanager|urlcheck|gpstest|obtainium]
 #
 # Every APK (fetched or already staged) must match frogger-build/privacy-app-pins.tsv
 # (package name + signer cert SHA-256) or the run fails; a rejected download never replaces
@@ -110,17 +110,21 @@ install_verified() {
     mv -f "$new" "$final"
 }
 
-WANTED=("$@")
+RAW_ARGS=("$@")
 REGENERATE_ONLY=0
-if [ "${#WANTED[@]}" -eq 1 ] && [ "${WANTED[0]}" = "--regenerate" ]; then
+WANTED=()
+if [ "${#RAW_ARGS[@]}" -eq 1 ] && [ "${RAW_ARGS[0]}" = "--regenerate" ]; then
     REGENERATE_ONLY=1
-    WANTED=()
-elif [ "${#WANTED[@]}" -eq 0 ] || [ "${WANTED[0]}" = "all" ]; then
+elif [ "${#RAW_ARGS[@]}" -eq 0 ]; then
     WANTED=(orbot cromite torbrowser protonvpn molly simplex mms gallery camera)
-elif [ "${WANTED[0]}" = "nethunter" ]; then
-    WANTED=(nethunter)
-elif [ "${WANTED[0]}" = "extras" ]; then
-    WANTED=(dolphy pcapdroid wifianalyzer airguard keepassdx aegis appmanager urlcheck gpstest obtainium)
+else
+    for arg in "${RAW_ARGS[@]}"; do
+        case "$arg" in
+            all)    WANTED+=(orbot cromite torbrowser protonvpn molly simplex mms gallery camera) ;;
+            extras) WANTED+=(pcapdroid wifianalyzer airguard keepassdx aegis appmanager urlcheck gpstest obtainium) ;;
+            *)      WANTED+=("$arg") ;;
+        esac
+    done
 fi
 
 mkdir -p "$DEST"
@@ -229,23 +233,22 @@ for item in "${WANTED[@]}"; do
         orbot)      fetch_gh_apk "guardianproject/orbot-android" '-fullperm-(arm64-v8a|universal)-release\.apk$' "$DEST/Orbot.apk" "Orbot (Tor VPN)" ;;
         cromite)    fetch_gh_apk "uazo/cromite" 'arm64_ChromePublic\.apk$' "$DEST/Cromite.apk" "Cromite (Hardened Browser)" ;;
         torbrowser) fetch_torbrowser "$DEST/TorBrowser.apk" ;;
-        protonvpn)  fetch_gh_apk "ProtonVPN/android-app" '.*\.apk$' "$DEST/ProtonVPN.apk" "ProtonVPN" ;;
+        protonvpn)  fetch_gh_apk "ProtonVPN/android-app" '^ProtonVPN-.*-vanilla-direct-release\.apk$' "$DEST/ProtonVPN.apk" "ProtonVPN" ;;
         molly)      fetch_gh_apk "mollyim/mollyim-android" 'Molly-FOSS.*(arm64|universal).*\.apk$' "$DEST/MollyFOSS.apk" "Molly FOSS (Encrypted Line)" ;;
         simplex)    fetch_gh_apk "simplex-chat/simplex-chat" 'simplex.*(aarch64|arm64|universal).*\.apk$' "$DEST/SimpleXChat.apk" "SimpleX Chat (Zero-ID Encrypted Line)" ;;
         mms)          fetch_gh_apk "FossifyOrg/Messages" 'messages-.*foss.*release\.apk$' "$DEST/FossifyMessages.apk" "Fossify Messages (Offline Hardened SMS/MMS)" ;;
         gallery)      fetch_gh_apk "FossifyOrg/Gallery" 'gallery-.*foss.*release\.apk$' "$DEST/FossifyGallery.apk" "Fossify Gallery (Offline Hardened Gallery)" ;;
         camera)       fetch_gh_apk "GrapheneOS/Camera" 'Camera-.*\.apk$' "$DEST/GrapheneCamera.apk" "GrapheneOS Camera (EXIF-Stripping Camera)" ;;
-        dolphy)       fetch_gh_apk "unvoiddd/Dolphy-App" '.*(arm64|universal|release)?.*\.apk$' "$DEST/Dolphy.apk" "Dolphy (Wireless / BLE / IR / NFC / LAN Toolkit)" ;;
         pcapdroid)    fetch_gh_apk "emanuele-f/PCAPdroid" 'PCAPdroid.*\.apk$' "$DEST/PCAPdroid.apk" "PCAPdroid (Packet Capture & Recon)" ;;
         wifianalyzer) fetch_gh_apk "VREMSoftwareDevelopment/WiFiAnalyzer" 'WiFiAnalyzer.*\.apk$' "$DEST/WiFiAnalyzer.apk" "WiFiAnalyzer (RF/Wi-Fi Recon)" ;;
-        airguard)     fetch_gh_apk "seemoo-lab/AirGuard" '.*release.*\.apk$' "$DEST/AirGuard.apk" "AirGuard (BLE Tracker Detection)" ;;
+        airguard)     fetch_gh_apk "seemoo-lab/AirGuard" '^AirGuard.*\.(Github|release)\.apk$' "$DEST/AirGuard.apk" "AirGuard (BLE Tracker Detection)" ;;
         keepassdx)    fetch_gh_apk "Kunzisoft/KeePassDX" 'KeePassDX-.*libre.*\.apk$' "$DEST/KeePassDX.apk" "KeePassDX (Offline Password Vault)" ;;
         aegis)        fetch_gh_apk "beemdevelopment/Aegis" 'aegis-.*\.apk$' "$DEST/Aegis.apk" "Aegis Authenticator (Offline 2FA)" ;;
         appmanager)   fetch_gh_apk "MuntashirAkon/AppManager" 'AppManager.*\.apk$' "$DEST/AppManager.apk" "App Manager (APK/Tracker/RE Audit)" ;;
         urlcheck)     fetch_gh_apk "TrianguloY/URLCheck" 'URLCheck.*\.apk$' "$DEST/URLCheck.apk" "URLCheck (URL OSINT & Sanitizer)" ;;
         gpstest)      fetch_gh_apk "barbeau/gpstest" 'osmdroid.*\.apk$' "$DEST/GPSTest.apk" "GPSTest (GNSS Recon)" ;;
         obtainium)    fetch_gh_apk "ImranR98/Obtainium" 'app-arm64-v8a-release\.apk$' "$DEST/Obtainium.apk" "Obtainium (Direct Release Updater)" ;;
-        *)            die "unknown app '$item' (expected: --regenerate|all|extras|orbot|cromite|torbrowser|protonvpn|molly|simplex|mms|gallery|camera|dolphy|pcapdroid|wifianalyzer|airguard|keepassdx|aegis|appmanager|urlcheck|gpstest|obtainium)" ;;
+        *)            die "unknown app '$item' (expected: --regenerate|all|extras|nethunter|orbot|cromite|torbrowser|protonvpn|molly|simplex|mms|gallery|camera|pcapdroid|wifianalyzer|airguard|keepassdx|aegis|appmanager|urlcheck|gpstest|obtainium)" ;;
     esac
 done
 fi
@@ -275,7 +278,6 @@ catalog = [
     ("FossifyMessages.apk", "KaeruFossifyMessages", "FossifyOrg/Messages (GPL-3.0, zero INTERNET)"),
     ("FossifyGallery.apk",  "KaeruFossifyGallery",  "FossifyOrg/Gallery (GPL-3.0, zero INTERNET)"),
     ("GrapheneCamera.apk",  "KaeruGrapheneCamera",  "GrapheneOS/Camera (Apache-2.0, zero INTERNET)"),
-    ("Dolphy.apk",          "KaeruDolphy",          "unvoiddd/Dolphy-App (Wireless / BLE / IR / NFC Toolkit)"),
     ("PCAPdroid.apk",       "KaeruPCAPdroid",       "emanuele-f/PCAPdroid (GPL-3.0)"),
     ("WiFiAnalyzer.apk",    "KaeruWiFiAnalyzer",    "VREMSoftwareDevelopment/WiFiAnalyzer (GPL-3.0)"),
     ("AirGuard.apk",        "KaeruAirGuard",        "seemoo-lab/AirGuard (GPL-3.0)"),
@@ -323,16 +325,25 @@ for apk_name, mod_name, lic in catalog:
     apk_path = os.path.join(dest, apk_name)
     if not os.path.isfile(apk_path):
         continue
-    sha = hashlib.sha256(open(apk_path, "rb").read()).hexdigest()
+    with open(apk_path, "rb") as f:
+        if hasattr(hashlib, "file_digest"):
+            sha = hashlib.file_digest(f, "sha256").hexdigest()
+        else:
+            h = hashlib.sha256()
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+            sha = h.hexdigest()
     if not (apksigner and os.path.isfile(apksigner)):
         raise SystemExit("apksigner not found; refusing to stage unverified APKs")
     r = subprocess.run([apksigner, "verify", "--print-certs", apk_path], capture_output=True, text=True)
     if r.returncode != 0:
         raise SystemExit(f"apksigner verification FAILED for {apk_name}:\n{r.stderr}")
-    m = re.search(r"certificate SHA-256 digest:\s*([0-9a-fA-F]+)", r.stdout)
-    if not m:
+    certs = sorted(set(
+        c.lower() for c in re.findall(r"certificate SHA-256 digest:\s*([0-9a-fA-F]{64})", r.stdout)
+    ))
+    if not certs:
         raise SystemExit(f"no signer certificate found for {apk_name}")
-    cert = m.group(1).lower()
+    cert = ",".join(certs)
     meta = {}
     meta_path = apk_path + ".meta"
     if os.path.isfile(meta_path):

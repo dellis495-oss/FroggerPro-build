@@ -3,7 +3,7 @@
 Apply after a ROM build has booted cleanly, in this order, then rebuild once (brunch) and flash:
 
 1. `device-sepolicy-runtime-fixes-20261122.patch` (device tree, `patch -p1`)
-2. `chroots-app-quick-access-20261122.patch` (FroggerChroots app, `patch -p1`)
+2. `chroots-app-quick-access-20261122.patch` (RyuHeart app, `patch -p1`)
 3. `ksunext-manager-20261122/apply.sh` (copies `ksunext/` into the device tree, adds it to device.mk)
 
 ## device-sepolicy-runtime-fixes-20261122.patch
@@ -37,7 +37,7 @@ Not fixable in vendor policy: `st_getcplc` setting `persist.nfc_cfg.mode_name`
 serial files under system data).
 
 ## chroots-app-quick-access-20261122.patch
-FroggerChroots app (`device/nothing/FroggerPro/apps/FroggerChroots`): new **Quick** tab with
+RyuHeart app (`device/nothing/FroggerPro/apps/RyuHeart`): new **Quick** tab with
 favorites (pin to home screen, long-press icon shortcuts), graphical tools on a per-chroot
 display (**Termux:X11** by default, socket kept inside the chroot's /tmp, SELinux left
 enforcing; **VNC** fallback on localhost with a password), recent commands, saved variables
@@ -53,9 +53,9 @@ placeholder mapping and quoting tested on hostile inputs; generated display scri
 `bash --posix -n` (phone side) and `bash -n` (chroot side). NOT yet built by Soong (R8,
 resource merge) or run on the phone.
 
-Apply after the current build boots cleanly, then rebuild (or just `m FroggerChroots`):
+Apply after the current build boots cleanly, then rebuild (or just `m RyuHeart`):
 
-    cd /mnt/frogger/FroggerPro/device/nothing/FroggerPro/apps/FroggerChroots
+    cd /mnt/frogger/FroggerPro/device/nothing/FroggerPro/apps/RyuHeart
     patch -p1 --dry-run < ../../../../../frogger-build/pending/chroots-app-quick-access-20261122.patch
     patch -p1 < ../../../../../frogger-build/pending/chroots-app-quick-access-20261122.patch
 

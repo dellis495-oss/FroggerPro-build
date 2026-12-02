@@ -31,6 +31,7 @@ done < /root/ba-candidates.txt
 
 echo "installable on aarch64: $(wc -l < "$ok") of $total"
 echo "unresolvable (skipped): $(wc -l < "$bad")"
-size=$(yes "" | pacman -Sp --needed --print-format '%s' $(cat "$ok") 2>/dev/null \
+mapfile -t ok_pkgs < "$ok"
+size=$(yes "" | pacman -Sp --needed --print-format '%s' "${ok_pkgs[@]}" 2>/dev/null \
     | grep -E '^[0-9]+$' | awk '{t+=$1} END {printf "%.2f", t/2^30}')
 echo "combined download (tools + dependencies): ${size} GiB"

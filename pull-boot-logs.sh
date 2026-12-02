@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 # One-shot FroggerPro boot/subsystem diagnostics.
 # Run with: sudo bash frogger-build/pull-boot-logs.sh
 # Stops usbguard only for the capture, then restarts it.

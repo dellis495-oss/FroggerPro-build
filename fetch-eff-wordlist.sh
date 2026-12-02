@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 # Fetch the EFF large diceware wordlist (7,776 words, ~12.9 bits/word, CC BY 3.0 US) into
 # KaeruPrivacyAudit's assets. Without it the passphrase generator falls back to a built-in
 # 96-word list and simply uses more words to reach the same strength.

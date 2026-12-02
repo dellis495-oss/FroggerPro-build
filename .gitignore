@@ -4,16 +4,31 @@
 boot-diag-*/
 fp-diag-*/
 stock-ref-*/
+# Phone captures and probe dumps: radio.txt/logcat/props hold IMEI, ICCID and IMSI values
+esim-probe-*/
+health-*/
+bootloop-*/
+stock-flash-*/
+stock-props-*/
+missing-vs-stock-*/
+phone-eval-*/
 # Local backups and downloads
 backup-*/
 blackarch-dl/
 alpine-dl/*.tar.gz
+pending/parrot/*.tar.gz
 ota/
+releases/
 # Built artifacts and third-party bundles
 *.apk
 aera-plugins/dist/
 aera-plugins/official/
 # Editor / Python
 .idea/
+.kdev4/
+*.kdev4
 __pycache__/
 *.pyc
+# Host-specific hardware serials, disk UUIDs, and local network CIDRs (never commit)
+host.local.conf
+.superpowers/

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 # Finish the FroggerPro setup from the PC (written 2026-11-22). Run steps one at a time:
 #
 #   frogger-build/finish-chroots.sh chroots    # blackarch + kali + verify (what flash-lineage.sh --with-chroots runs)
@@ -75,9 +77,10 @@ step_kali() {
         echo "kali.img already exists; skipping (delete it on the phone to rebuild)"; return
     fi
     [ -f "$ZIP" ] || die "no NetHunter zip at $ZIP"
-    adb push "$FB/chroots-tools/kali-create.sh" /data/local/tmp/kali-create.sh >/dev/null
+    adb push "$ROOT/device/nothing/FroggerPro/chroots/kali-create.sh" /data/local/tmp/kali-create.sh >/dev/null
     echo "streaming the Kali rootfs (1.8 GB xz, about 7 GB unpacked) into kali.img..."
     unzip -p "$ZIP" kalifs-full-arm64.tar.xz | xz -dc | adb shell 'sh /data/local/tmp/kali-create.sh'
+    adb shell 'rm -f /data/local/tmp/kali-create.sh' >/dev/null 2>&1 || true
     sh_root 'tail -3 /data/local/chroots/kali-create.log; ls -lsZ /data/local/chroots/kali.img'
     [ "$(sh_root '[ -x /data/local/nhsystem/kali-arm64/usr/bin/apt ] && echo ok')" = ok ] || die "Kali rootfs missing after create (see kali-create.log)"
 }
@@ -104,6 +107,7 @@ step_alpine() {
              "$ROOT/device/nothing/FroggerPro/chroots/ba-umount.sh" \
              "$ROOT/device/nothing/FroggerPro/chroots/alpine-create.sh" \
              /data/local/tmp/ >/dev/null
+    trap 'adb shell "rm -f /data/local/tmp/ba-*.sh /data/local/tmp/alpine-create.sh" >/dev/null 2>&1 || true' RETURN
     adb shell "chmod 600 /data/local/chroots/$(basename "$ALPINE_TGZ")*; sh /data/local/tmp/alpine-create.sh /data/local/chroots/$(basename "$ALPINE_TGZ") 8G"
     adb shell "rm -f /data/local/chroots/$(basename "$ALPINE_TGZ")*"
     [ "$(sh_root '[ -e /data/local/chroots/alpine.img ] && echo ok')" = ok ] || die "alpine.img was not created"
@@ -112,6 +116,8 @@ step_alpine() {
         echo "bootstrapping Alpine core + net tools via apk..."
         adb shell 'CHROOT=alpine sh /data/local/tmp/ba-enter.sh /bin/sh -lc "apk update && apk add bash curl git openssh-client python3 nmap tcpdump tmux jq socat bind-tools iproute2 ca-certificates proxychains-ng"'
     fi
+    adb shell 'rm -f /data/local/tmp/ba-*.sh /data/local/tmp/alpine-create.sh' >/dev/null 2>&1 || true
+    trap - RETURN
 }
 
 step_apps() {
@@ -156,7 +162,7 @@ step_online() {
     adb shell -t 'sh /system_ext/bin/ba-enter.sh /bin/bash -lc "cd /root && chmod +x strap.sh && ./strap.sh && pacman -Syu --noconfirm"'
     say "Kali: apt update + full-upgrade"
     adb shell -t 'CHROOT=kali sh /system_ext/bin/ba-enter.sh /bin/bash -lc "apt update && DEBIAN_FRONTEND=noninteractive apt -y full-upgrade"'
-    echo "Install tool groups from the Chroots app (Packages tab), e.g. a BlackArch category or kali-tools-*."
+    echo "Install tool groups from the RyuHeart app (Packages tab), e.g. a BlackArch category or kali-tools-*."
 }
 
 step_recovery() {

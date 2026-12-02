@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 # Push the FroggerPro / Ryu KaeruOS repos to GitHub, keeping every one PRIVATE until release.
 #
 # Needs: github-cli + git-lfs, logged in once with `gh auth login` (you do that yourself).

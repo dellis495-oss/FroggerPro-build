@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 """netsec-alertd: Unified real-time alerting daemon for Suricata, Snort, Fail2Ban, and USBGuard.
 
 Watches:
@@ -28,7 +30,7 @@ import urllib.error
 import urllib.request
 
 DEFAULT_CONFIG = {
-    "DESKTOP_USER": "tek",
+    "DESKTOP_USER": os.environ.get("SUDO_USER") or "reaps",
     "MIN_DESKTOP_SEVERITY": "2",   # 1=Critical only, 2=Critical+High/Med, 3=All
     "IGNORE_DECODER_NOISE": "1",   # Suppress Suricata stream/decoder SIDs 2200000-2299999 from popups
     "COOLDOWN_SEC": "120",         # Deduplicate identical alerts for N seconds
@@ -57,17 +59,22 @@ USBG_NAME_RE = re.compile(r'\bname[= ]"([^"]*)"')
 
 def load_config(path="/etc/netsec-alertd.conf"):
     cfg = dict(DEFAULT_CONFIG)
-    if os.path.isfile(path):
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            for raw in f:
-                line = raw.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                k = k.strip()
-                v = v.strip().strip('"').strip("'")
-                if k in cfg:
-                    cfg[k] = v
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    host_conf = os.environ.get("FROGGER_HOST_CONF") or os.path.join(script_dir, "host.local.conf")
+    if not os.path.isfile(host_conf):
+        host_conf = "/etc/frogger-host.conf"
+    for cfg_path in (host_conf, path):
+        if cfg_path and os.path.isfile(cfg_path):
+            with open(cfg_path, "r", encoding="utf-8", errors="replace") as f:
+                for raw in f:
+                    line = raw.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    k = k.strip()
+                    v = v.strip().strip('"').strip("'")
+                    if k in cfg:
+                        cfg[k] = v
     return cfg
 
 
@@ -244,7 +251,8 @@ class AlertDispatcher:
                 headers["Content-Type"] = "application/json"
                 data = json.dumps({"text": f"*{header}*\n{body}"}).encode("utf-8")
             elif "ntfy" in url:
-                headers["Title"] = header[:120]
+                safe_title = re.sub(r"[\r\n]+", " ", header).encode("ascii", errors="replace").decode("ascii").strip()
+                headers["Title"] = safe_title[:120]
                 headers["Priority"] = "urgent" if severity <= 1 else ("high" if severity == 2 else "default")
                 headers["Tags"] = "rotating_light" if severity <= 1 else "warning"
                 data = body.encode("utf-8")
@@ -292,7 +300,7 @@ class DynamicTailer:
             cur = self.files.get(path)
             if cur is None:
                 try:
-                    fh = open(path, "r", encoding="utf-8", errors="replace")
+                    fh = open(path, "rb")
                     if seek_end:
                         fh.seek(0, os.SEEK_END)
                     self.files[path] = (fh, st.st_ino)
@@ -306,7 +314,7 @@ class DynamicTailer:
                     except OSError:
                         pass
                     try:
-                        fh = open(path, "r", encoding="utf-8", errors="replace")
+                        fh = open(path, "rb")
                         self.files[path] = (fh, st.st_ino)
                     except OSError:
                         del self.files[path]
@@ -319,13 +327,14 @@ class DynamicTailer:
         for path, (fh, _) in list(self.files.items()):
             while True:
                 pos = fh.tell()
-                line = fh.readline()
-                if not line:
+                raw_line = fh.readline()
+                if not raw_line:
                     break
-                if not line.endswith("\n"):
+                if not raw_line.endswith(b"\n"):
                     fh.seek(pos)
                     break
-                self.callback(path, line.rstrip("\r\n"))
+                line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                self.callback(path, line)
 
 
 def parse_suricata_line(dispatcher, path, line):

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 # Install and enable unified real-time security alerting (netsec-alertd.service):
 #   - Watches Suricata (/var/log/suricata/*/eve.json), Snort (/var/log/snort/*/alert),
 #     Fail2Ban (Ban/Unban), and USBGuard (blocked USB devices)

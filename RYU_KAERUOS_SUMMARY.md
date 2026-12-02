@@ -30,7 +30,7 @@ old name; the Ryū rename, new boot animation, terminal keyboard fix and `--with
 
 | App | What it does |
 |---|---|
-| **Chroots** (`apps/FroggerChroots`, ours) | Chroot control, tool browser with offline tldr examples, packages, root terminal. New **Quick** tab: favorites (home-screen pins, long-press shortcuts), recent commands, variables (`$TARGET`, `$WORDLIST`...) with placeholder fill, graphical tools on **Termux:X11** (VNC fallback), Share-to-Chroots (one-tap nmap/whois/whatweb/sqlmap... for a shared URL/IP), Quick Settings "Chroot shell" tile (unlock first). Terminal now sits above the keyboard (installed on the phone as an update) |
+| **Chroots** (`apps/RyuHeart`, ours) | Chroot control, tool browser with offline tldr examples, packages, root terminal. New **Quick** tab: favorites (home-screen pins, long-press shortcuts), recent commands, variables (`$TARGET`, `$WORDLIST`...) with placeholder fill, graphical tools on **Termux:X11** (VNC fallback), Share-to-Chroots (one-tap nmap/whois/whatweb/sqlmap... for a shared URL/IP), Quick Settings "Chroot shell" tile (unlock first). Terminal now sits above the keyboard (installed on the phone as an update) |
 | **KernelSU-Next manager** | Shipped in the ROM, auto-installed into `/data/app` after boot (the only place KernelSU accepts it); signature matches the kernel |
 | **F-Droid** + Privileged Extension | Official F-Droid-signed builds; installs/updates without prompts |
 | **NetHunter Store** + Privileged Extension | OffSec-signed; Kali/NetHunter apps without prompts |
@@ -54,7 +54,7 @@ chroot shells.
 - Full-screen boot animation from the art: fade-in, then a seamless 2 s loop with fire along the dragon
   ring, embers rising up the screen, heat glow from the bottom, a glint up the blade and a pulsing
   dragon eye (945x2100 frames stretched to 1260x2800, 30 fps, RGBA WebP).
-- Default wallpaper, Chroots launcher icon; everything regenerates with `python3 make-branding.py`.
+- Default wallpaper, Chroots launcher icon; everything regenerates with `python3 device/nothing/FroggerPro/branding/make-branding.py`.
 - Name: zip `RyuKaeruOS-<ver>-<date>-FroggerPro.zip` (`patches/0014`), "Ryū KaeruOS version" in
   About phone, "Ryū KaeruOS settings", Updater header; `ro.kaeru.name/version/base`.
 - Privacy: Updater never calls download.lineageos.org; LineageOS stats can't upload.

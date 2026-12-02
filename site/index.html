@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<!-- SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org> -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ryū KaeruOS™ — Hardened Android 17 Security OS | reapingonline.org</title>
+  <meta name="description" content="Ryū KaeruOS is a hardened Android 17 security, privacy, and authorized field-diagnostics operating system built for Nothing Phone (4a) Pro (FroggerPro).">
+  <link rel="icon" type="image/png" href="/assets/kaeru-emblem-512.png">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="/">
+        <img src="/assets/kaeru-emblem.svg" alt="Ryū KaeruOS Emblem">
+        <span>Ryū KaeruOS™<small>reapingonline.org</small></span>
+      </a>
+      <nav>
+        <a class="active" href="/">Overview</a>
+        <a href="/downloads.html">Downloads &amp; Verify</a>
+        <a href="/legal.html">Legal &amp; GPL Source</a>
+        <a href="https://github.com/dellis495-oss" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div>
+        <span class="eyebrow">ANDROID 17 • LINEAGEOS 24.0 BASE • NOTHING PHONE (4A) PRO</span>
+        <h1>Hardened mobile security with physical-layer control.</h1>
+        <p class="lead">
+          <strong>Ryū KaeruOS™</strong> pairs a LineageOS 24.0 / GKI 6.6 foundation with
+          GrapheneOS memory &amp; runtime hardening, hardware side-button panic controls,
+          lock-screen duress burn, encrypted LUKS2 vaults, and native Kotlin security tools —
+          with zero telemetry and zero proprietary cloud dependencies.
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" href="/downloads.html">Download v0.1 (FroggerPro)</a>
+          <a class="btn" href="/legal.html#source">Browse GPL Source</a>
+          <a class="btn" href="/keys/ryukaeruos-releasekey.x509.pem">Public Signing Cert</a>
+        </div>
+        <div class="badges">
+          <span class="badge">hardened_malloc (39-bit VA)</span>
+          <span class="badge">Vanadium WebView</span>
+          <span class="badge">SELinux Enforcing</span>
+          <span class="badge">Direct HTTPS OTA</span>
+        </div>
+      </div>
+      <div class="hero-art">
+        <img src="/assets/welcome-hero.jpg" alt="Ryū KaeruOS Hero Artwork">
+      </div>
+    </section>
+
+    <h2>Security &amp; Hardening Architecture</h2>
+    <div class="grid">
+      <div class="card card-accent">
+        <h3>Memory &amp; Kernel Hardening (Tier 1)</h3>
+        <p>
+          GrapheneOS <code>hardened_malloc</code> tuned for ARM64 39-bit VA (with automatic Scudo
+          fallback for vendor HALs &amp; SurfaceFlinger), read-only page-aligned Bionic stack
+          canaries, randomized <code>kmalloc</code> caches, <code>ZERO_CALL_USED_REGS</code>,
+          SHA-256 module signing, TCP SYN cookies, and 24-bit mmap ASLR.
+        </p>
+      </div>
+      <div class="card card-accent">
+        <h3>Exploit Protections (Tier 2 &amp; 3)</h3>
+        <p>
+          Pthread guard pages &amp; secondary stack randomization, GrapheneOS Vanadium WebView,
+          native heap zero-initialization, <code>PR_SET_DUMPABLE=0</code> ptrace lockdown, plus
+          global and per-app Zygote overrides for ART JIT disable and strict Dynamic Code Loading.
+        </p>
+      </div>
+      <div class="card card-accent">
+        <h3>Hardware Side Button &amp; Duress PIN</h3>
+        <p>
+          Native <code>kaeru-button</code> daemon maps Nothing Phone (4a) Pro's side key
+          (<code>EV_KEY 250</code>): short-press cycles posture (Ops / Hardened / Dark),
+          double-press locks down Dark + Tor + USB, and a 4s hold or 5× rapid press triggers
+          Hardware Panic. Lock-screen Duress PIN (PBKDF2-HMAC-SHA256) supports instant 16 MiB
+          LUKS2 vault header shred.
+        </p>
+      </div>
+      <div class="card">
+        <h3>Physical Idle &amp; Compartment Isolation</h3>
+        <p>
+          Auto-reboot to Before-First-Unlock (BFU) evicts FBE keys from RAM when left locked.
+          Lock-screen USB data lockdown forces charging-only USB. Qubes-style secondary user
+          compartments and standalone LUKS2 encrypted containers isolate sensitive workflows.
+        </p>
+      </div>
+      <div class="card">
+        <h3>Native Kaeru Suite (Kotlin / Compose)</h3>
+        <p>
+          First-party, zero-tracker system apps: <code>RyuHeart</code> (security center &amp;
+          Kali / BlackArch / Alpine / Parrot chroot manager), <code>KaeruPrivacyAudit</code>
+          (tracker scanner + per-app iptables/appops sandbox), <code>KaeruDolphy</code>
+          (BLE/IR/NFC/HCE/HID/LAN/QR toolkit), <code>KaeruFiles</code>, <code>KaeruRecon</code>,
+          <code>KaeruOSINT</code>, and <code>KaeruGlyph</code>.
+        </p>
+      </div>
+      <div class="card">
+        <h3>Verifiable Releases &amp; Direct OTA</h3>
+        <p>
+          Every official <code>RELEASE</code> user build is signed with ReapinOnline's private
+          release &amp; RSA-4096 AVB keys, strips baked ADB keys and debug logs, and receives
+          verified updates directly over HTTPS from <code>ota.reapingonline.org</code> with no
+          redirects or third-party tracking.
+        </p>
+      </div>
+    </div>
+
+    <h2>Integrated Linux Chroot Environments</h2>
+    <p class="lead mb-md">
+      <strong>RyuHeart™</strong> manages four isolated, ext4 image-backed Linux chroots under
+      <code>/data/local/chroots/</code> — with embedded root terminal tabs, Termux:X11 &amp; VNC
+      desktop sessions under SELinux Enforcing, amnesic RAM-backed <code>overlayfs</code> mounts in
+      Dark mode, and full backup/restore across clean flashes via <code>preserve-chroots.sh</code>.
+    </p>
+    <div class="grid">
+      <div class="card card-accent">
+        <h3>Kali Linux (NetHunter)</h3>
+        <p>
+          Full <code>kali-tools-*</code> metapackage catalog, NetHunter &amp; KeX integration,
+          external USB Wi-Fi monitor/injection (<code>rtl8812au</code>), CAN USB adapters, and
+          isolated Termux:X11 display sessions.
+        </p>
+      </div>
+      <div class="card card-accent">
+        <h3>BlackArch Linux</h3>
+        <p>
+          Arch-based ARM64 rolling security repository with <code>blackarch-*</code> tool groups,
+          offline <code>tldr</code> command references, and dedicated GUI display sessions for
+          Wireshark, Burp Suite, ZAP, and Ghidra.
+        </p>
+      </div>
+      <div class="card card-accent">
+        <h3>Parrot Security OS</h3>
+        <p>
+          Debian-based Parrot ARM64 security &amp; privacy chroot with built-in Tor routing hooks
+          (<code>kaeru-mode parrot-tor</code>), AnonSurf workflows, and lightweight CLI/desktop
+          diagnostics.
+        </p>
+      </div>
+      <div class="card card-accent">
+        <h3>Alpine Linux</h3>
+        <p>
+          Minimal musl-based ARM64 container (~100 MB footprint) ideal for ultra-fast ephemeral
+          amnesic workspaces, scripting, isolated builds, and low-overhead network utilities.
+        </p>
+      </div>
+    </div>
+
+    <h2>Supported Hardware</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Device</th>
+          <th>Codename</th>
+          <th>SoC / Kernel</th>
+          <th>Release Channel</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Nothing Phone (4a) Pro</strong> (<code>A069P</code>)</td>
+          <td><code>FroggerPro</code></td>
+          <td>Qualcomm SM7750 (<code>kera</code>) · GKI 6.6</td>
+          <td><code>RELEASE</code> (<code>user/release-keys</code>)</td>
+          <td><a href="/downloads.html">Active (v0.1)</a></td>
+        </tr>
+      </tbody>
+    </table>
+  </main>
+
+  <footer>
+    <div class="wrap foot">
+      <span>&copy; 2026 <strong>ReapinOnline</strong> · <code>reaper@reapingonline.org</code> · Ryū KaeruOS™.</span>
+      <span>
+        <a href="/downloads.html">Downloads</a> ·
+        <a href="/legal.html">License &amp; Trademarks</a> ·
+        <a href="/.well-known/security.txt">security.txt</a>
+      </span>
+    </div>
+  </footer>
+</body>
+</html>

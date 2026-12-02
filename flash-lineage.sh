@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 # Flash a FroggerPro LineageOS build over stock (or another ROM) by fastboot.
 #
 #   frogger-build/flash-lineage.sh --check            # preflight only, touches nothing
@@ -53,18 +55,20 @@ AVB="$ROOT/out/host/linux-x86/bin/avbtool"
 rb_of() { "$AVB" info_image --image "$1" 2>/dev/null | sed -n 's/^ *Rollback Index: *//p' | head -n 1; }
 RB_BOOT=$(rb_of "$OUT/boot.img")
 [ -n "$RB_BOOT" ] && [ "$RB_BOOT" -gt 0 ] || fail "boot.img rollback index is '${RB_BOOT:-none}'"
-for v in vbmeta vbmeta_system vbmeta_vendor; do
+for v in recovery vbmeta vbmeta_system vbmeta_vendor; do
     RB=$(rb_of "$OUT/$v.img")
     [ "$RB" = "$RB_BOOT" ] || fail "$v.img rollback index ${RB:-none} != boot.img $RB_BOOT (stale or hand-made image)"
 done
-ok "rollback indexes match across boot and vbmeta ($RB_BOOT)"
+ok "rollback indexes match across boot, recovery, and vbmeta ($RB_BOOT)"
 
 # pvmfw: vbmeta must carry a hash descriptor for this build's own pvmfw, and that image is
 # flashed below. A self-signed vbmeta without one, next to stock pvmfw, makes ABL refuse to
 # boot the slot within seconds (2026-11-26; see PRODUCT_BUILD_PVMFW_IMAGE in lineage_FroggerPro.mk).
-"$AVB" info_image --image "$OUT/vbmeta.img" 2>/dev/null | grep -qE "Partition Name: +pvmfw$" \
+VBMETA_INFO=$("$AVB" info_image --image "$OUT/vbmeta.img" 2>/dev/null || true)
+printf '%s\n' "$VBMETA_INFO" | grep -qE "Partition Name: +pvmfw$" \
     || fail "vbmeta.img has no pvmfw descriptor (PRODUCT_BUILD_PVMFW_IMAGE := false again?)"
-"$AVB" verify_image --image "$OUT/vbmeta.img" --follow_chain_partitions 2>&1 | grep -qE "Successfully verified sha256 hash of (.*/)?pvmfw\.img " \
+VBMETA_VERIFY=$("$AVB" verify_image --image "$OUT/vbmeta.img" --follow_chain_partitions 2>&1 || true)
+printf '%s\n' "$VBMETA_VERIFY" | grep -qE "Successfully verified sha256 hash of (.*/)?pvmfw\.img " \
     || fail "pvmfw.img does not match the hash vbmeta.img records for it"
 ok "vbmeta covers this build's pvmfw.img, which is flashed with the boot chain"
 
@@ -173,8 +177,10 @@ IC=$(find "$OUT/vendor_dlkm/lib/modules" -name icnss2.ko | head -1)
     || fail "icnss2.ko built with CONFIG_ICNSS2_DEBUG (ICNSS_ASSERT -> BUG): recovery panics at ~22s on missing DMS MAC"
 ok "icnss2.ko is a production build (no debug BUG asserts)"
 
-grep -q 'QRTR client node exceeds max lookup limit' "$(find "$OUT/vendor_ramdisk/lib/modules" -name qrtr.ko)" \
-    && ok "qrtr.ko present in vendor_boot ramdisk"
+QRTR=$(find "$OUT/vendor_ramdisk/lib/modules" -name qrtr.ko 2>/dev/null | head -1 || true)
+[ -n "$QRTR" ] && grep -q 'QRTR client node exceeds max lookup limit' "$QRTR" \
+    || fail "qrtr.ko missing or unpatched in vendor_boot ramdisk"
+ok "qrtr.ko present in vendor_boot ramdisk"
 
 # SystemConfig skips permission files not ending in .xml; a skipped privapp allowlist makes
 # system_server refuse to start (boot loop at the animation, seen 2026-11-22 with F-Droid/NetHunter).
@@ -247,7 +253,7 @@ else
     ok "no baked host adb_keys (release-hardened ADB posture)"
 fi
 
-AVB_FLAGS=$("$ROOT/out/host/linux-x86/bin/avbtool" info_image --image "$OUT/vbmeta.img" 2>/dev/null | awk '/Flags:/{print $2; exit}' || true)
+AVB_FLAGS=$(printf '%s\n' "$VBMETA_INFO" | awk '/Flags:/{print $2; exit}' || true)
 if [ "$AVB_FLAGS" = "0" ]; then
     ok "vbmeta.img AVB verification enabled (Flags: 0)"
 elif [ -n "$AVB_FLAGS" ]; then
@@ -260,6 +266,24 @@ if [ "$BUILD_TYPE" = "user" ]; then
 elif [ -n "$BUILD_TYPE" ]; then
     echo "  note: build variant is $BUILD_TYPE (use 'breakfast FroggerPro user' for public release)"
 fi
+
+# Verify vbmeta.img is not signed with AOSP's public AVB testkey on release-hardened builds.
+VBMETA_KEY=$(printf '%s\n' "$VBMETA_INFO" | awk '/Public key \(sha1\):/{print tolower($NF); exit}' || true)
+case "$VBMETA_KEY" in
+    cdbb77177f731920bbe0a0f94f84d9038ae0617d|6474a3f23259eaee2a5d885fa0869b0baba63712|2597c218aae470a130f61162feaae70afd97f011|5227b569de003adc7f8ec3fc03e05dfbd969abad)
+        if [ "$BUILD_TYPE" = "user" ] || { [ "$AVB_FLAGS" = "0" ] && [ ! -f "$OUT/product/etc/security/adb_keys" ]; }; then
+            fail "vbmeta.img is signed with a public AOSP AVB testkey ($VBMETA_KEY) — configure a private BOARD_AVB_KEY_PATH before release!"
+        else
+            echo "  WARNING: vbmeta.img is signed with a public AOSP AVB testkey ($VBMETA_KEY) — do not lock bootloader or ship!" >&2
+        fi
+        ;;
+    "")
+        echo "  note: could not read vbmeta.img signing key SHA-1"
+        ;;
+    *)
+        ok "vbmeta.img signed with non-testkey AVB key (${VBMETA_KEY:0:12}...)"
+        ;;
+esac
 
 if [ -f "$OUT/system_ext/etc/init/init.frogger-lastkmsg.rc" ]; then
     echo "  note: init.frogger-lastkmsg.rc present (omitted when KAERU_RELEASE_HARDEN=true)"
@@ -276,9 +300,11 @@ if "$ADB" get-state >/dev/null 2>&1; then
     "$ADB" reboot bootloader
 fi
 "$FB" wait-for-device 2>/dev/null || true
-for i in $(seq 1 30); do "$FB" devices | grep -q fastboot && break; sleep 2; done
-[ "$("$FB" getvar unlocked 2>&1 | awk '/unlocked:/{print $2}')" = yes ] || fail "bootloader is not unlocked"
-SLOT=$("$FB" getvar current-slot 2>&1 | awk '/current-slot:/{print $2}')
+for _ in $(seq 1 30); do "$FB" devices | grep -q fastboot && break; sleep 2; done
+"$FB" devices | grep -q fastboot || fail "no fastboot device found after waiting 60s"
+UNLOCKED=$("$FB" getvar unlocked 2>&1 | tr -d '\r' | awk '/unlocked:/{print $2; exit}')
+[ "$UNLOCKED" = yes ] || fail "bootloader is not unlocked (got '${UNLOCKED:-unknown}')"
+SLOT=$("$FB" getvar current-slot 2>&1 | tr -d '\r' | awk '/current-slot:/{print $2; exit}')
 [ -n "$SLOT" ] || fail "could not read current slot"
 echo "  unlocked, current slot: $SLOT"
 
