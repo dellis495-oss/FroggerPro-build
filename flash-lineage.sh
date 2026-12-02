@@ -182,6 +182,16 @@ QRTR=$(find "$OUT/vendor_ramdisk/lib/modules" -name qrtr.ko 2>/dev/null | head -
     || fail "qrtr.ko missing or unpatched in vendor_boot ramdisk"
 ok "qrtr.ko present in vendor_boot ramdisk"
 
+# Standalone `m libc` builds libc.vendor_ramdisk / libc.ramdisk into vendor_ramdisk/system/lib64
+# and ramdisk/system/lib64, which mkbootfs then sweeps into vendor_boot.img / init_boot.img.
+# Neither ramdisk has any dynamically linked executables, and leaked Android 17 bionic libs
+# (hardened_malloc + 16 KiB __stack_chk_guard) collide with AERA recovery's Android 16 init/linker64.
+for rd in vendor_ramdisk ramdisk; do
+    STRAY=$(find "$OUT/$rd/system/lib64" -maxdepth 1 -name '*.so' 2>/dev/null || true)
+    [ -z "$STRAY" ] || fail "stray shared libs in $rd/system/lib64 (left over from 'm libc'?): $(echo $STRAY) — rm -rf $OUT/$rd/system/lib64 and rebuild"
+done
+ok "no stray bionic .so libs in vendor_ramdisk or init_boot ramdisk"
+
 # SystemConfig skips permission files not ending in .xml; a skipped privapp allowlist makes
 # system_server refuse to start (boot loop at the animation, seen 2026-11-22 with F-Droid/NetHunter).
 NONXML=$(find "$OUT"/{system,system_ext,product,vendor,odm}/etc/permissions -maxdepth 1 -type f ! -name '*.xml' 2>/dev/null || true)
