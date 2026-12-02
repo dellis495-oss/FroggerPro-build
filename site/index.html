@@ -7,6 +7,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Ryū KaeruOS™ — Hardened Android 17 Security OS | reapingonline.org</title>
   <meta name="description" content="Ryū KaeruOS is a hardened Android 17 security, privacy, and authorized field-diagnostics operating system built for Nothing Phone (4a) Pro (FroggerPro).">
+  <meta property="og:title" content="Ryū KaeruOS™ — Steady Reaping Inc (SRI) | reapingonline.org">
+  <meta property="og:description" content="Hardened Android 17 security OS &amp; standalone RyuHeart™ app by Steady Reaping Inc (ReapinOnline).">
+  <meta property="og:image" content="https://reapingonline.org/assets/sri-banner.jpg">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/png" href="/assets/kaeru-emblem-512.png">
   <link rel="stylesheet" href="/assets/style.css">
 </head>
@@ -20,13 +24,18 @@
       <nav>
         <a class="active" href="/">Overview</a>
         <a href="/downloads.html">Downloads &amp; Verify</a>
+        <a href="/#contribute">Contribute &amp; Donate</a>
         <a href="/legal.html">Legal &amp; GPL Source</a>
-        <a href="https://github.com/dellis495-oss" rel="noopener">GitHub</a>
+        <a href="https://github.com/dellis495-oss" rel="noopener noreferrer">GitHub</a>
       </nav>
     </div>
   </header>
 
   <main class="wrap">
+    <section class="corp-banner" aria-label="Steady Reaping Inc (SRI) Banner">
+      <img src="/assets/sri-banner.jpg" alt="SRI — Steady Reaping Inc">
+    </section>
+
     <section class="hero">
       <div>
         <span class="eyebrow">ANDROID 17 • LINEAGEOS 24.0 BASE • NOTHING PHONE (4A) PRO</span>
@@ -38,9 +47,10 @@
           with zero telemetry and zero proprietary cloud dependencies.
         </p>
         <div class="actions">
-          <a class="btn btn-primary" href="/downloads.html">Download v0.1 (FroggerPro)</a>
-          <a class="btn" href="/legal.html#source">Browse GPL Source</a>
-          <a class="btn" href="/keys/ryukaeruos-releasekey.x509.pem">Public Signing Cert</a>
+          <a class="btn btn-primary" href="/downloads.html">Download ROM v0.1</a>
+          <a class="btn" href="/downloads.html#ryuheart">RyuHeart™ App (.apk)</a>
+          <a class="btn" href="/legal.html#source">GPL Source</a>
+          <a class="btn" href="/keys/ryukaeruos-releasekey.x509.pem">Signing Cert</a>
         </div>
         <div class="badges">
           <span class="badge">hardened_malloc (39-bit VA)</span>
@@ -127,6 +137,7 @@
           external USB Wi-Fi monitor/injection (<code>rtl8812au</code>), CAN USB adapters, and
           isolated Termux:X11 display sessions.
         </p>
+        <p class="mt-sm"><a href="https://www.kali.org" rel="noopener noreferrer">kali.org ↗</a> · <a href="https://www.kali.org/docs/nethunter/" rel="noopener noreferrer">NetHunter Docs ↗</a></p>
       </div>
       <div class="card card-accent">
         <h3>BlackArch Linux</h3>
@@ -135,6 +146,7 @@
           offline <code>tldr</code> command references, and dedicated GUI display sessions for
           Wireshark, Burp Suite, ZAP, and Ghidra.
         </p>
+        <p class="mt-sm"><a href="https://blackarch.org" rel="noopener noreferrer">blackarch.org ↗</a> · <a href="https://blackarch.org/tools.html" rel="noopener noreferrer">Tool List ↗</a></p>
       </div>
       <div class="card card-accent">
         <h3>Parrot Security OS</h3>
@@ -143,6 +155,7 @@
           (<code>kaeru-mode parrot-tor</code>), AnonSurf workflows, and lightweight CLI/desktop
           diagnostics.
         </p>
+        <p class="mt-sm"><a href="https://parrotsec.org" rel="noopener noreferrer">parrotsec.org ↗</a> · <a href="https://parrotsec.org/docs/" rel="noopener noreferrer">Parrot Docs ↗</a></p>
       </div>
       <div class="card card-accent">
         <h3>Alpine Linux</h3>
@@ -150,6 +163,7 @@
           Minimal musl-based ARM64 container (~100 MB footprint) ideal for ultra-fast ephemeral
           amnesic workspaces, scripting, isolated builds, and low-overhead network utilities.
         </p>
+        <p class="mt-sm"><a href="https://alpinelinux.org" rel="noopener noreferrer">alpinelinux.org ↗</a> · <a href="https://wiki.alpinelinux.org" rel="noopener noreferrer">Alpine Wiki ↗</a></p>
       </div>
     </div>
 
@@ -174,11 +188,52 @@
         </tr>
       </tbody>
     </table>
+
+    <h2 id="contribute">Developer Help Wanted &amp; Support Development</h2>
+    <p class="lead mb-md">
+      <strong>Ryū KaeruOS™</strong> is an independent, community-driven open-source project built
+      without corporate sponsors or telemetry monetization. Contributors and supporters help keep
+      security updates, hardware ports, and native Kaeru tools moving forward.
+    </p>
+    <div class="grid">
+      <div class="card card-accent">
+        <h3>Looking for Developers &amp; Testers</h3>
+        <p>
+          We are actively looking for experienced contributors in:
+        </p>
+        <p class="mt-sm">
+          • <strong>Android / LineageOS bring-up</strong> (device trees, SEPolicy, HALs, multi-device ports)<br>
+          • <strong>Linux GKI 6.6 kernel &amp; hardening</strong> (drivers, eBPF/LSM security, GrapheneOS ports)<br>
+          • <strong>Kotlin / Jetpack Compose</strong> (<code>RyuHeart</code>, <code>KaeruDolphy</code>, <code>KaeruPrivacyAudit</code>)<br>
+          • <strong>Security review &amp; testing</strong> (chroot workflows, OTA verification, bug reports)
+        </p>
+        <div class="actions mt-sm">
+          <a class="btn btn-primary" href="https://github.com/dellis495-oss/RyuKaeruOS-FroggerPro/issues" rel="noopener noreferrer">Open Issues / Join on GitHub</a>
+          <a class="btn" href="mailto:reaper@reapingonline.org?subject=Ry%C5%AB%20KaeruOS%20Developer%20Contribution">Email ReapinOnline</a>
+        </div>
+      </div>
+      <div class="card card-accent">
+        <h3>Donate to Support Development</h3>
+        <p>
+          Every release, kernel build, and direct HTTPS OTA mirror is independently funded.
+          Donations directly cover test devices, build server resources, domain/OTA infrastructure
+          on <code>reapingonline.org</code>, and ongoing Android security patch maintenance.
+        </p>
+        <p class="mt-sm">
+          Want to sponsor hardware, hosting, or ongoing development? Reach out directly or support
+          the project on GitHub.
+        </p>
+        <div class="actions mt-sm">
+          <a class="btn btn-primary" href="https://github.com/sponsors/dellis495-oss" rel="noopener noreferrer">Sponsor on GitHub</a>
+          <a class="btn" href="mailto:reaper@reapingonline.org?subject=Support%20Ry%C5%AB%20KaeruOS%20Development">Direct Donation / Sponsorship</a>
+        </div>
+      </div>
+    </div>
   </main>
 
   <footer>
     <div class="wrap foot">
-      <span>&copy; 2026 <strong>ReapinOnline</strong> · <code>reaper@reapingonline.org</code> · Ryū KaeruOS™.</span>
+      <span>&copy; 2026 <strong>Steady Reaping Inc (SRI)</strong> · <strong>ReapinOnline</strong> · <code>reaper@reapingonline.org</code> · Ryū KaeruOS™.</span>
       <span>
         <a href="/downloads.html">Downloads</a> ·
         <a href="/legal.html">License &amp; Trademarks</a> ·

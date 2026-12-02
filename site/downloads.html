@@ -6,7 +6,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Downloads &amp; Verification — Ryū KaeruOS™ | reapingonline.org</title>
-  <meta name="description" content="Official Ryū KaeruOS signed release packages, SHA-256 checksums, signing certificate fingerprint, and flashing guide for Nothing Phone (4a) Pro (FroggerPro).">
+  <meta name="description" content="Official Ryū KaeruOS signed release packages, standalone RyuHeart APK, SHA-256 checksums, signing certificate fingerprint, and flashing guide for Nothing Phone (4a) Pro (FroggerPro).">
+  <meta property="og:title" content="Downloads &amp; Verification — Ryū KaeruOS™ | Steady Reaping Inc (SRI)">
+  <meta property="og:image" content="https://reapingonline.org/assets/sri-banner.jpg">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/png" href="/assets/kaeru-emblem-512.png">
   <link rel="stylesheet" href="/assets/style.css">
 </head>
@@ -20,8 +23,9 @@
       <nav>
         <a href="/">Overview</a>
         <a class="active" href="/downloads.html">Downloads &amp; Verify</a>
+        <a href="/#contribute">Contribute &amp; Donate</a>
         <a href="/legal.html">Legal &amp; GPL Source</a>
-        <a href="https://github.com/dellis495-oss" rel="noopener">GitHub</a>
+        <a href="https://github.com/dellis495-oss" rel="noopener noreferrer">GitHub</a>
       </nav>
     </div>
   </header>
@@ -60,6 +64,42 @@
               <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/FroggerPro.json">OTA Feed (.json)</a>
             </div>
             <div><small>SHA-256: <code>acb3c386dcf083345bb73b156c1b7535398b737f8ca8d3a5db0f0001edc5b4c0</code></small></div>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2 id="ryuheart">Standalone RyuHeart™ App (Any ARM64 Android)</h2>
+    <p class="lead mb-md">
+      Want <strong>RyuHeart™</strong> without flashing the full ROM? Install the standalone signed
+      <code>.apk</code> on <strong>any ARM64 Android phone</strong>. Works rooted (KernelSU / Magisk /
+      APatch) for full <strong>Kali</strong>, <strong>BlackArch</strong>, <strong>Parrot</strong>, and
+      <strong>Alpine</strong> Linux chroots, or unrooted via Shizuku + bundled PRoot/XZ binaries. Uses
+      package ID <code>org.froggerpro.ryuheart.standalone</code> so it never conflicts with the ROM
+      system app.
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th>App / Package</th>
+          <th>Arch &amp; Size</th>
+          <th>Bundled Native Stack</th>
+          <th>Direct Download &amp; Checksum</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>RyuHeart™ v0.1</strong><br><code>org.froggerpro.ryuheart.standalone</code></td>
+          <td><code>arm64-v8a</code><br>8.9 MB</td>
+          <td>Embedded terminal (<code>libtermux</code>), PRoot + XZ (<code>libkaeru_proot</code>, <code>libkaeru_xz</code>), Kali / BlackArch / Parrot / Alpine manager</td>
+          <td>
+            <div class="actions mb-sm">
+              <a class="btn btn-primary" href="/apps/RyuHeart-v0.1-arm64.apk">Download RyuHeart (.apk · 8.9 MB)</a>
+              <a class="btn" href="/apps/RyuHeart-v0.1-arm64.apk.sha256">SHA-256</a>
+              <a class="btn" href="/keys/ryuheart-standalone.x509.pem">App Signing Cert</a>
+            </div>
+            <div><small>SHA-256: <code>eaeb7b6d212c6348eb7096be8485072e94a042fb8de925c516a819a0730bedce</code></small></div>
+            <div><small>Cert FP: <code>ED:46:4F:89:A4:AB:6B:83:66:57:D4:16:97:69:2E:7B:CA:B6:ED:16:48:EC:B7:D0:B5:9E:09:52:9D:C6:51:CA</code></small></div>
           </td>
         </tr>
       </tbody>
@@ -112,7 +152,7 @@ adb sideload RyuKaeruOS-0.1-20261201-FroggerPro.zip</code></pre>
 
   <footer>
     <div class="wrap foot">
-      <span>&copy; 2026 <strong>ReapinOnline</strong> · <code>reaper@reapingonline.org</code> · Ryū KaeruOS™.</span>
+      <span>&copy; 2026 <strong>Steady Reaping Inc (SRI)</strong> · <strong>ReapinOnline</strong> · <code>reaper@reapingonline.org</code> · Ryū KaeruOS™.</span>
       <span>
         <a href="/">Overview</a> ·
         <a href="/legal.html">License &amp; Trademarks</a> ·
