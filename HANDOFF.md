@@ -53,7 +53,7 @@ Full background: `RYU_KAERUOS_SUMMARY.md` (what exists), `KAERU_OS_BRANDING.md` 
        so Android extracts their native libraries properly and never touches them during Direct Boot.
   3. Added preflight guards to `flash-lineage.sh --check` that fail on non-GKI kernel security
      configs or unextracted compressed-`.so` APKs on read-only partitions.
-- **Native Ryū KaeruOS app suite in `/system_ext/app/`:** `FroggerChroots` (with OS Posture bar,
+- **Native Ryū KaeruOS app suite in `/system_ext/app/`:** `RyuHeart` (with OS Posture bar,
   Security Settings, Dark/Wireless/Hardened QS tiles), `KaeruFiles` (zero `INTERNET`), `KaeruOSINT`
   (fixed `traceUrl` loop break + `LaunchedEffect` intent handling), `KaeruRecon` (hardened Wi-Fi
   item keys), and `KaeruPrivacyAudit` (zero `INTERNET`).
@@ -62,7 +62,7 @@ Full background: `RYU_KAERUOS_SUMMARY.md` (what exists), `KAERU_OS_BRANDING.md` 
 - **Previous baseline (2026-11-22 21:21):** Slot `a` booted cleanly with `sys.boot_completed=1`,
   no system_server crashes, `ro.kaeru.name=RyuKaeruOS`.
 - Small cosmetic left: the default wallpaper still shows the art's square edge; reuse
-  `_full_background()` from the boot animation in `art_wallpaper()` (make-branding.py).
+  `_full_background()` from the boot animation in `art_wallpaper()` (`device/nothing/FroggerPro/branding/make-branding.py`).
 
 - **Next ROM build carries (not on the phone yet):** edge-free default wallpaper; AERA with the Ryū
   wallpaper as its default background + still splash (`patches/aera/0005`); scrcpy/screen-record fix
@@ -72,7 +72,7 @@ Full background: `RYU_KAERUOS_SUMMARY.md` (what exists), `KAERU_OS_BRANDING.md` 
 - **Chroots app (23:00):** new Recon tab (Domain/IP+TLS, EXIF, PhoneInfoga, Sockets, Ports, Audit;
   ported from ~/AndroidStudioProjects/RyuKaeruOS) and Packages → Problems → "Remove pacman lock" /
   "Fix dpkg". Installed on the phone as a /data update: after the next ROM flash run
-  `adb shell pm uninstall-system-updates org.froggerpro.chroots` or the ROM copy stays hidden.
+  `adb shell pm uninstall-system-updates org.froggerpro.ryuheart` or the ROM copy stays hidden.
 - **SELinux is Permissive because NetHunter's CompatCheckService runs `setenforce 0`** whenever it
   has root (KernelSU sulog, uid of com.offsec.nethunter). Not a ROM change.
 
@@ -111,7 +111,7 @@ Full background: `RYU_KAERUOS_SUMMARY.md` (what exists), `KAERU_OS_BRANDING.md` 
 | Boot loop on the 20:24 build: F-Droid/NetHunter privapp allowlists installed without `.xml`, Android ignored them, system_server refused to start | `filename_from_src: true` in `prebuilts/fdroid/Android.bp` and `prebuilts/nethunter-store/Android.bp`; new preflight check in `flash-lineage.sh` |
 | Boot animation didn't update (Lineage's rule copies `TARGET_BOOTANIMATION` by path, untracked) | `make-branding.py` publishes a content-named `bootanimation-<hash>.zip` (fixed zip timestamps, so same art = same name); `BoardConfig.mk` picks it with `$(wildcard)` |
 | Animation only 1100x1100 in the middle | Full screen: art at full width blended into a backdrop built from its edges, embers up the whole screen, heat glow from the bottom. Frames 945x2100 stretched to 1260x2800 (~476 MB textures in the loop) |
-| Recovery branding | AERA rebuilt with the Ryū KaeruOS splash (`patches/aera/0004`, `aera-16.0/build-froggerpro.sh` applies it); installed as `prebuilts/recovery-aera.img` (97.3 MB of 100 MB) |
+| Recovery branding | AERA rebuilt with the Ryū KaeruOS splash (`patches/aera/0004`, `/mnt/frogger/aera-16.0/build-froggerpro.sh` applies it); installed as `prebuilts/recovery-aera.img` (97.3 MB of 100 MB) |
 | `brunch` "can't find device" when run from Claude Code's `!` prompt | That shell wraps `grep` (ugrep, skips git-ignored files). Prefix `unset -f grep &&`, or use your own terminal |
 
 ## Rules learned (keep)

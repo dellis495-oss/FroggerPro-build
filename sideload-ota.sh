@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 # Install the newest RyuKaeruOS OTA zip through AERA recovery's ADB sideload (2026-11-23).
 # The default way to update the phone from now on; flash-lineage.sh stays for fastboot
 # recovery work (wipes, broken boots, first install).
@@ -24,7 +26,13 @@ wait_state() {   # wait_state <state> <seconds>
     return 1
 }
 
-ZIP=${1:-$(ls -t "$OUT"/RyuKaeruOS-*.zip 2>/dev/null | head -n 1)}
+EXPLICIT_ZIP=0
+if [ -n "${1:-}" ]; then
+    ZIP="$1"
+    EXPLICIT_ZIP=1
+else
+    ZIP=$(ls -t "$OUT"/RyuKaeruOS-*.zip 2>/dev/null | head -n 1 || true)
+fi
 [ -n "$ZIP" ] && [ -f "$ZIP" ] || die "no OTA zip (build first: brunch FroggerPro)"
 unzip -p "$ZIP" META-INF/com/android/metadata 2>/dev/null | grep -qx 'ota-type=AB' \
     || die "$ZIP is not an A/B OTA package"
@@ -69,9 +77,11 @@ if missing: sys.exit("payload lacks firmware: " + " ".join(missing))
 print(f"  ok  payload: {len(names)} partitions, incl. all {len(want)} stock firmware images")
 PY
 "$FB/flash-lineage.sh" --check | tail -n 3
-# The zip must come from the build that produced the checked images.
-[ "$ZIP" -nt "$OUT/system_ext.img" ] || [ "$(stat -c %Y "$ZIP")" -ge "$(stat -c %Y "$OUT/system_ext.img")" ] \
-    || die "$ZIP is older than the built images; rebuild or pass the right zip"
+if [ "$EXPLICIT_ZIP" -eq 0 ]; then
+    # The auto-picked zip must come from the build that produced the checked images.
+    [ "$ZIP" -nt "$OUT/system_ext.img" ] || [ "$(stat -c %Y "$ZIP")" -ge "$(stat -c %Y "$OUT/system_ext.img")" ] \
+        || die "$ZIP is older than the built images; rebuild or pass the right zip"
+fi
 "$FB/finish-chroots.sh" check-ota | tail -n 1
 
 say "Phone"
@@ -119,13 +129,13 @@ adb shell 'echo "build: $(getprop ro.build.date)  slot: $(getprop ro.boot.slot_s
 crashes=$(adb shell 'logcat -b crash -d 2>/dev/null | grep -c "FATAL EXCEPTION IN SYSTEM PROCESS" || true' | tr -d '\r')
 [ "${crashes:-0}" = 0 ] && echo "system_server: no crashes" || echo "WARNING: $crashes system_server crashes (adb logcat -b crash -d)"
 # Hand-installed updates into /data hide the ROM's newer copy at the same versionCode.
-for upkg in org.froggerpro.chroots com.android.launcher3; do
+for upkg in org.froggerpro.ryuheart com.android.launcher3; do
     if adb shell dumpsys package "$upkg" 2>/dev/null | grep -q UPDATED_SYSTEM_APP; then
         echo "$upkg: removing hand-installed /data update so the ROM copy runs"
         adb shell pm uninstall-system-updates "$upkg" | tr -d '\r'
     fi
 done
-for p in org.froggerpro.chroots com.termux.x11 org.fdroid.fdroid com.offsec.nethunter.store; do
+for p in org.froggerpro.ryuheart com.termux.x11 org.fdroid.fdroid com.offsec.nethunter.store; do
     printf '  %-28s %s\n' "$p" "$(adb shell pm path "$p" 2>/dev/null | tr -d '\r' | head -n 1 | sed 's/^package://')"
 done
 echo "Done."

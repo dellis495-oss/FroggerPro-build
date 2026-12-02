@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 # Live color-coded viewer for unified security alerts (Suricata, Snort, Fail2Ban, USBGuard).
 # Usage:
 #   frogger-build/watch-alerts.sh        # show last 25 alerts and follow live

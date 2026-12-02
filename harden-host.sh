@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 # Harden / stabilize the FroggerPro build host (Athena OS). Written 2026-11-22 from a read-only audit.
 #
 #   frogger-build/harden-host.sh            # asks before every step (default answer: no)
@@ -9,10 +11,20 @@
 # build sandbox needs kernel.unprivileged_userns_clone=1, so it is deliberately left on).
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HOST_CONF="${FROGGER_HOST_CONF:-$SCRIPT_DIR/host.local.conf}"
+if [ ! -f "$HOST_CONF" ] && [ -f /etc/frogger-host.conf ]; then
+    HOST_CONF="/etc/frogger-host.conf"
+fi
+if [ -f "$HOST_CONF" ]; then
+    # shellcheck disable=SC1090
+    source "$HOST_CONF"
+fi
+
 DRY=0; [ "${1:-}" = --dry-run ] && DRY=1
 STAMP=$(date +%Y%m%d-%H%M%S)
-SWAP_UUID=8b7ce415-159e-495f-b78d-1eb3fd9d85a6       # nvme0n1p4, plain (unencrypted) swap
-LUKS_DEV=/dev/nvme0n1p3                              # encrypted root
+SWAP_UUID="${SWAP_UUID:-}"                           # set in host.local.conf or /etc/frogger-host.conf
+LUKS_DEV="${LUKS_DEV:-}"                             # set in host.local.conf or /etc/frogger-host.conf
 SYSCTL_FILE=/etc/sysctl.d/90-frogger-hardening.conf
 
 say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
@@ -21,7 +33,10 @@ ask()  { [ "$DRY" -eq 1 ] && { echo "  (dry run)"; return 0; }; read -r -p "  Do
 skip() { echo "  skipped"; }
 
 # 1 ---------------------------------------------------------------------------------------
-say "1. Retire the unencrypted swap partition (nvme0n1p4)"
+say "1. Retire any unencrypted swap partition"
+if [ -z "$SWAP_UUID" ] || [ "$SWAP_UUID" = "REPLACE_WITH_PLAIN_SWAP_UUID" ]; then
+    echo "  SWAP_UUID is unset (configure SWAP_UUID in $SCRIPT_DIR/host.local.conf or /etc/frogger-host.conf to enable this step)"
+else
 SWAP_DEV=$(blkid -U "$SWAP_UUID" 2>/dev/null || true)
 if [ -z "$SWAP_DEV" ]; then
     echo "  no partition with UUID $SWAP_UUID: already done"
@@ -29,19 +44,19 @@ elif ! grep -qE "^UUID=$SWAP_UUID" /etc/fstab; then
     echo "  $SWAP_DEV is no longer in /etc/fstab: already done"
 else
     echo "  $SWAP_DEV is plain swap next to a LUKS root: RAM pages (keys, passwords) can be"
-    echo "  written to it unencrypted and stay there across reboots. /swapfile (48G, on the"
-    echo "  encrypted root) and zram0 (30G) remain, so total swap stays ~78G."
+    echo "  written to it unencrypted and stay there across reboots."
     echo "  Steps: swapoff, comment it out of /etc/fstab (backup kept), TRIM the partition"
     echo "  so the old swap contents are erased. Only $SWAP_DEV is touched."
     if ask; then
         [ "$(lsblk -no FSTYPE "$SWAP_DEV")" = swap ] || { echo "  $SWAP_DEV is not swap; refusing"; exit 1; }
         run sudo swapoff "$SWAP_DEV" || true
         run sudo cp -a /etc/fstab "/etc/fstab.bak-$STAMP"
-        run sudo sed -i -E "s|^(UUID=$SWAP_UUID[[:space:]].*)$|# disabled $STAMP (unencrypted swap): \1|" /etc/fstab
+        run sudo sed -i -E "s|^(UUID=${SWAP_UUID}[[:space:]].*)$|# disabled $STAMP (unencrypted swap): \1|" /etc/fstab
         run sudo blkdiscard -f "$SWAP_DEV"
         run sudo systemctl daemon-reload
         swapon --show
     else skip; fi
+fi
 fi
 
 # 2 ---------------------------------------------------------------------------------------
@@ -113,15 +128,19 @@ fi
 
 # 6 ---------------------------------------------------------------------------------------
 say "6. Require a PIN for the TPM2 disk unlock (optional, interactive)"
-echo "  Secure Boot is off and $LUKS_DEV unlocks from the TPM2 with no PIN, so anyone with"
-echo "  the PC gets to the login screen with the disk already decrypted."
-echo "  This re-enrolls the TPM2 slot with a PIN you choose. You will be asked for an"
-echo "  EXISTING LUKS passphrase first; do not continue unless you know it."
-if ask; then
-    run sudo cryptsetup luksDump "$LUKS_DEV" | grep -E "^Keyslots:|^  [0-9]+: luks2|systemd-tpm2|Tokens:" || true
-    run sudo systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-with-pin=yes "$LUKS_DEV"
-    echo "  Next boot asks for the PIN. If you lose it, your LUKS passphrase still works."
-else skip; fi
+if [ -z "$LUKS_DEV" ] || [ "$LUKS_DEV" = "/dev/nvme0n1pX" ]; then
+    echo "  LUKS_DEV is unset (configure LUKS_DEV in $SCRIPT_DIR/host.local.conf or /etc/frogger-host.conf to enable this step)"
+else
+    echo "  Secure Boot is off and $LUKS_DEV unlocks from the TPM2 with no PIN, so anyone with"
+    echo "  the PC gets to the login screen with the disk already decrypted."
+    echo "  This re-enrolls the TPM2 slot with a PIN you choose. You will be asked for an"
+    echo "  EXISTING LUKS passphrase first; do not continue unless you know it."
+    if ask; then
+        run sudo cryptsetup luksDump "$LUKS_DEV" | grep -E "^Keyslots:|^  [0-9]+: luks2|systemd-tpm2|Tokens:" || true
+        run sudo systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-with-pin=yes "$LUKS_DEV"
+        echo "  Next boot asks for the PIN. If you lose it, your LUKS passphrase still works."
+    else skip; fi
+fi
 
 # Report only -------------------------------------------------------------------------------
 say "Report: firewall and LAN-facing listeners (no changes)"

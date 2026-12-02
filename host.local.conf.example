@@ -1,0 +1,22 @@
+# Local host configuration for frogger-build/{setup-network-protection.sh,harden-host.sh,netsec-alertd.py}.
+# Copy to frogger-build/host.local.conf (gitignored) or /etc/frogger-host.conf and fill in your values.
+
+# Primary NIC and NetworkManager wired connection name
+# IDS_IFACE="eno1"
+# NM_WIRED_CONN="Wired connection 1"
+
+# Local LAN / VPN CIDRs for Snort/Suricata HOME_NET and Fail2Ban ignoreip
+# IDS_HOME_NET="[192.168.1.0/24,10.2.0.0/16]"
+# F2B_IGNOREIP="127.0.0.1/8 ::1 192.168.1.0/24 10.2.0.0/16"
+
+# Desktop username for notifications / USBGuard IPC
+# DESKTOP_USER="reaps"
+
+# USBGuard hardware allowlist (check via `adb devices` / `ykman list` / `lsusb`)
+# FROGGER_SERIAL="REPLACE_WITH_PHONE_SERIAL"
+# YUBIKEY_SERIAL="REPLACE_WITH_YUBIKEY_SERIAL"
+# USBGUARD_REQUIRED_IDS="1234:5678 1234:5679"
+
+# Disk identifiers for harden-host.sh (check via `lsblk -f` / `blkid`)
+# SWAP_UUID="REPLACE_WITH_PLAIN_SWAP_UUID"
+# LUKS_DEV="/dev/nvme0n1pX"

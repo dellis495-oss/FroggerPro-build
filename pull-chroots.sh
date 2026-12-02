@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 # Back up the chroot images from the phone to the host before a data wipe.
 #
 #   frogger-build/pull-chroots.sh [DEST_DIR]     (default: frogger-build/backup-<date>/chroots)

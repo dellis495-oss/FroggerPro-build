@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Red Team</string>
+    <string name="tab_one">Workbench</string>
+    <string name="tab_two">Scope</string>
+    <string name="tab_three">Log</string>
+</resources>
