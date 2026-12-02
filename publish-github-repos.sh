@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Publish Ryū KaeruOS repositories to GitHub (dellis495-oss) with GPLv2/GPLv3 compliance:
 #   - PUBLIC  (required for GPLv2/GPLv3 binary distribution):
-#       FroggerPro                               (default: ryukaeru-0.1)
+#       RyuKaeruOS-FroggerPro                    (default: ryukaeru-0.1)
 #       android_kernel_msm-6.6_nothing_sm7750    (default: ryukaeru-0.1)
 #       KernelSU-Next                            (default: froggerpro)
 #       rtl8812au                                (default: froggerpro)
@@ -82,7 +82,7 @@ push_repo() { # push_repo <dir> <repo> <branch>
 }
 
 say "1. Setting repository visibility (GPL sources PUBLIC, prebuilts PRIVATE)"
-ensure_repo FroggerPro "PUBLIC" "Ryū KaeruOS device tree, Kaeru apps & security suite for Nothing Phone (4a) Pro (FroggerPro)"
+ensure_repo RyuKaeruOS-FroggerPro "PUBLIC" "Ryū KaeruOS device tree, Kaeru security suite & native apps for Nothing Phone (4a) Pro (FroggerPro)"
 ensure_repo android_kernel_msm-6.6_nothing_sm7750 "PUBLIC" "Linux GKI 6.6 kernel for Nothing Phone (4a) Pro (FroggerPro / Ryū KaeruOS)"
 ensure_repo KernelSU-Next "PUBLIC" "KernelSU-Next with Ryū KaeruOS / FroggerPro manager key"
 ensure_repo rtl8812au "PUBLIC" "rtl8812au Wi-Fi driver for FroggerPro msm-6.6 kernel"
@@ -95,7 +95,7 @@ push_repo "$DT/prebuilts" FroggerPro-prebuilts main
 push_repo "$K/KernelSU-Next" KernelSU-Next froggerpro
 push_repo "$K/drivers/net/wireless/rtl8812au" rtl8812au froggerpro
 push_repo "$K" android_kernel_msm-6.6_nothing_sm7750 ryukaeru-0.1
-push_repo "$DT" FroggerPro ryukaeru-0.1
+push_repo "$DT" RyuKaeruOS-FroggerPro ryukaeru-0.1
 push_repo "$ROOT/patches" FroggerPro-patches main
 push_repo "$ROOT/frogger-build" FroggerPro-build main
 
