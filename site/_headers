@@ -11,22 +11,16 @@
   Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()
 
 /keys/*
-  ! Cross-Origin-Resource-Policy
   Content-Type: application/x-pem-file; charset=utf-8
-  Cross-Origin-Resource-Policy: cross-origin
   Cache-Control: public, max-age=86400
 
 /apps/*.apk
-  ! Cross-Origin-Resource-Policy
   Content-Type: application/vnd.android.package-archive
   Content-Disposition: attachment
-  Cross-Origin-Resource-Policy: cross-origin
   Cache-Control: public, max-age=604800
 
 /apps/*.sha256
-  ! Cross-Origin-Resource-Policy
   Content-Type: text/plain; charset=utf-8
-  Cross-Origin-Resource-Policy: cross-origin
   Cache-Control: public, max-age=604800
 
 /assets/*
