@@ -8,6 +8,7 @@
 # Pinned 2026-11-30 from docker.io/parrotsec/core:latest (arm64 manifest entry).
 set -euo pipefail
 
+# Keep in sync with OciPull.PARROT_MANIFEST_DIGEST in RyuHeart.
 PARROT_DIGEST="sha256:f5f466de9e670eb65ca645b9c33d8340b64fac9abce801884834395819c0ef76"
 SRC="docker://docker.io/parrotsec/core@${PARROT_DIGEST}"
 
