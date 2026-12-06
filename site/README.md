@@ -14,7 +14,7 @@ for $0-egress ROM downloads and direct HTTPS OTA updates.
 ```bash
 npx wrangler login
 npx wrangler pages project create reapingonline --production-branch main
-npx wrangler pages deploy /mnt/frogger/FroggerPro/frogger-build/site --project-name reapingonline
+npx wrangler pages deploy /home/reaper/frogger/android/lineage-24.0/frogger-build/site --project-name reapingonline
 ```
 
 ### Option B: Connect via GitHub (`dellis495-oss/FroggerPro-build`)
@@ -45,10 +45,10 @@ and `_redirects` (`/legal`, `/downloads`, `/ryukaeruos/*`).
 4. Configure `rclone` once (`rclone config` → new remote `r2`, type `s3`, provider `Cloudflare`,
    endpoint `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`):
    ```bash
-   REL=/mnt/frogger/FroggerPro/frogger-build/releases/RyuKaeruOS-0.1-20261201-FroggerPro
+   REL=/home/reaper/frogger/android/lineage-24.0/frogger-build/releases/RyuKaeruOS-1.0-<YYYYMMDD>-FroggerPro
 
    # Upload the ROM zip & verification files FIRST (before the JSON feed)
-   rclone copy -P "$REL/RyuKaeruOS-0.1-20261201-FroggerPro.zip" r2:ryukaeruos-ota/ryukaeruos/FroggerPro/
+   rclone copy -P "$REL/RyuKaeruOS-1.0-<YYYYMMDD>-FroggerPro.zip" r2:ryukaeruos-ota/ryukaeruos/FroggerPro/
    rclone copy -P "$REL/SHA256SUMS" r2:ryukaeruos-ota/ryukaeruos/FroggerPro/
    rclone copy -P "$REL/ryukaeruos-releasekey.x509.pem" r2:ryukaeruos-ota/ryukaeruos/FroggerPro/
    rclone copy -P "$REL/RELEASE_MANIFEST.txt" r2:ryukaeruos-ota/ryukaeruos/FroggerPro/
@@ -59,5 +59,5 @@ and `_redirects` (`/legal`, `/downloads`, `/ryukaeruos/*`).
 5. Verify live HTTPS + Range support (must return `200 OK` / `206 Partial Content` with NO `301`/`302`):
    ```bash
    curl -fsSI https://ota.reapingonline.org/ryukaeruos/FroggerPro.json
-   curl -fsSI -r 0-1023 https://ota.reapingonline.org/ryukaeruos/FroggerPro/RyuKaeruOS-0.1-20261201-FroggerPro.zip
+   curl -fsSI -r 0-1023 https://ota.reapingonline.org/ryukaeruos/FroggerPro/RyuKaeruOS-1.0-<YYYYMMDD>-FroggerPro.zip
    ```

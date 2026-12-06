@@ -1,5 +1,7 @@
+Contact: mailto:security@reapingonline.org
 Contact: mailto:reaper@reapingonline.org
+Contact: https://intake.reapingonline.org/
 Canonical: https://reapingonline.org/.well-known/security.txt
-Policy: https://reapingonline.org/legal.html
+Policy: https://reapingonline.org/legal
 Preferred-Languages: en
 Expires: 2027-12-01T00:00:00.000Z

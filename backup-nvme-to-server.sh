@@ -114,7 +114,8 @@ if [ "$VERIFY_ONLY" -eq 0 ]; then
     # 1. Signing keys (small, highest priority, separate archive for instant recovery)
     archive_group "nvme1n1-signing-keys.tar.zst" "$NVME1_MNT/FroggerPro" \
         vendor/lineage-priv/keys \
-        .android-certs
+        .android-certs \
+        lineage-priv.disabled
 
     # 2. All custom FroggerPro trees, patches, build scripts, releases, and site
     archive_group "nvme1n1-froggerpro-custom.tar.zst" "$NVME1_MNT/FroggerPro" \
@@ -164,7 +165,10 @@ if [ "$VERIFY_ONLY" -eq 0 ]; then
 
     # 5. Mirror /dev/nvme2n1p1 (/mnt/backup, 139 GB of regular archive files — SMB3-safe flags)
     say "Mirroring /dev/nvme2n1p1 ($NVME2_MNT) -> $BACKUP_DIR/ (SMB3-safe rsync)..."
+    # Re-running into an existing --dest must not destroy what it already holds: any file the
+    # mirror would overwrite is moved aside to .replaced-<time>/ first (outside SHA256SUMS).
     rsync -rtv --partial --inplace --info=progress2 --exclude='/lost+found/***' \
+        --backup --backup-dir="$REAL_DEST/.replaced-$(date +%Y%m%d-%H%M%S)" \
         "$NVME2_MNT/" "$BACKUP_DIR/"
 
     # 6. Write complete SHA256SUMS manifest on the NAS
@@ -199,7 +203,9 @@ fi
 echo "  ok  every file on /mnt/backup matches NAS mirror byte-for-byte"
 
 # Cross-check signing keys archive contents match local keys + symlinks count
-KEY_COUNT_LOCAL=$(find "$NVME1_MNT/FroggerPro/vendor/lineage-priv/keys" "$NVME1_MNT/FroggerPro/.android-certs" \( -type f -o -type l \) | wc -l)
+KEY_COUNT_LOCAL=$(find "$NVME1_MNT/FroggerPro/vendor/lineage-priv/keys" "$NVME1_MNT/FroggerPro/.android-certs" \
+    $([ -d "$NVME1_MNT/FroggerPro/lineage-priv.disabled" ] && echo "$NVME1_MNT/FroggerPro/lineage-priv.disabled") \
+    \( -type f -o -type l \) | wc -l)
 KEY_COUNT_ARCH=$(zstd -dc "$ARCHIVE_DIR/nvme1n1-signing-keys.tar.zst" | tar -tf - | grep -vc '/$')
 [ "$KEY_COUNT_LOCAL" -eq "$KEY_COUNT_ARCH" ] \
     || die "Signing key file count mismatch (local=$KEY_COUNT_LOCAL archive=$KEY_COUNT_ARCH)!"

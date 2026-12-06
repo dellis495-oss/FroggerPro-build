@@ -31,7 +31,7 @@ if [ -n "${1:-}" ]; then
     ZIP="$1"
     EXPLICIT_ZIP=1
 else
-    ZIP=$(ls -t "$OUT"/RyuKaeruOS-*.zip 2>/dev/null | head -n 1 || true)
+    ZIP=$(ls "$OUT"/RyuKaeruOS-*-FroggerPro.zip 2>/dev/null | sort -V | tail -n 1 || true)
 fi
 [ -n "$ZIP" ] && [ -f "$ZIP" ] || die "no OTA zip (build first: brunch FroggerPro)"
 unzip -p "$ZIP" META-INF/com/android/metadata 2>/dev/null | grep -qx 'ota-type=AB' \

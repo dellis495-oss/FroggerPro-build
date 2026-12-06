@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# Build, align, sign, and verify ALL 6 standalone Kaeru Suite APKs for any ARM64 Android phone
+# (each with its own `.standalone` package ID and dedicated standalone signing key — never the
+# ROM releasekey and never the public AOSP testkey):
+#
+#   - RyuHeart          (org.froggerpro.ryuheart.standalone)
+#   - KaeruFiles        (org.froggerpro.files.standalone)
+#   - KaeruDolphy       (org.froggerpro.dolphy.standalone)
+#   - KaeruOSINT        (org.froggerpro.osint.standalone)
+#   - KaeruPrivacyAudit (org.froggerpro.privacyaudit.standalone)
+#   - KaeruRecon        (org.froggerpro.recon.standalone)
+#
+# Usage:
+#   frogger-build/build-standalone-apps.sh [version] [--repack] [--variant user|userdebug]
+#
+# Output:
+#   out/standalone/<App>-v<version>-arm64.apk (+ .sha256, SHA256SUMS, latest.json)
+
+set -euo pipefail
+
+ROOT="/home/reaper/frogger/android/lineage-24.0"
+VER="1.0"
+REPACK=0
+VARIANT=""
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --repack) REPACK=1 ;;
+        --variant) VARIANT="${2:?--variant requires user or userdebug}"; shift ;;
+        --variant=*) VARIANT="${1#*=}" ;;
+        *) VER="$1" ;;
+    esac
+    shift
+done
+
+OUT_DIR="$ROOT/out/standalone"
+mkdir -p "$OUT_DIR"
+
+# Preserve existing TARGET_BUILD_VARIANT so AOSP never triggers installclean
+if [ -z "$VARIANT" ]; then
+    PREV_CFG="$ROOT/out/target/product/FroggerPro/previous_build_config.mk"
+    if [ -f "$PREV_CFG" ]; then
+        VARIANT="$(sed -n 's/^PREVIOUS_BUILD_CONFIG[[:space:]]*:=[[:space:]]*lineage_FroggerPro-\([a-z]*\).*/\1/p' "$PREV_CFG" | head -n1)"
+    fi
+    VARIANT="${VARIANT:-user}"
+fi
+
+if [ "$REPACK" -eq 0 ]; then
+    # Verify RyuHeart bundled chroot/security symlinks are intact
+    for f in "$ROOT/device/nothing/FroggerPro/apps/RyuHeart/assets/scripts/"*; do
+        [ -r "$f" ] || { echo "Broken asset link: $f" >&2; exit 1; }
+    done
+
+    echo "== Building all 6 standalone Kaeru Suite APKs (variant: $VARIANT)"
+    (
+        cd "$ROOT"
+        unset -f grep || true
+        if [ -x /usr/bin/ccache ]; then
+            export USE_CCACHE="${USE_CCACHE:-1}"
+            export CCACHE_EXEC="${CCACHE_EXEC:-/usr/bin/ccache}"
+        fi
+        export RELEASE_TYPE="${RELEASE_TYPE:-RELEASE}"
+        export FROGGER_RECOVERY="${FROGGER_RECOVERY:-aera}"
+        export FROGGER_GAPPS="${FROGGER_GAPPS:-sideload}"
+        set +u
+        # shellcheck disable=SC1091
+        source build/envsetup.sh
+        breakfast FroggerPro "$VARIANT"
+        set -u
+        build_cmd=(m
+            RyuHeartStandalone
+            KaeruFilesStandalone
+            KaeruDolphyStandalone
+            KaeruOSINTStandalone
+            KaeruPrivacyAuditStandalone
+            KaeruReconStandalone
+        )
+        if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && systemd-run --user --scope --quiet --collect true 2>/dev/null; then
+            ./frogger-build/mem-limit.sh "${build_cmd[@]}"
+        else
+            "${build_cmd[@]}"
+        fi
+    )
+fi
+
+# 1. Pack & sign RyuHeart (includes JNI libtermux + PRoot/XZ .so injection)
+echo
+echo "== [1/6] Packing & signing RyuHeart v${VER}"
+"$ROOT/frogger-build/build-standalone-ryuheart.sh" "$VER" --repack --variant "$VARIANT"
+
+ZIPALIGN="$(command -v zipalign || echo "$ROOT/out/host/linux-x86/bin/zipalign")"
+APKSIGNER="$(command -v apksigner || echo "$ROOT/out/host/linux-x86/bin/apksigner")"
+AAPT2="$(command -v aapt2 || echo "$ROOT/out/host/linux-x86/bin/aapt2")"
+KEY_PK8="${RYUHEART_KEY_PK8:-$ROOT/.android-certs/ryuheart-standalone.pk8}"
+KEY_PEM="${RYUHEART_KEY_PEM:-$ROOT/.android-certs/ryuheart-standalone.x509.pem}"
+[ -f "$KEY_PK8" ] && [ -f "$KEY_PEM" ] || { echo "ERROR: standalone signing key missing ($KEY_PK8)" >&2; exit 1; }
+
+AOSP_TESTKEY="a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc"
+ROM_KEY="$ROOT/vendor/lineage-priv/keys/releasekey.x509.pem"
+ROM_FP=""
+if [ -f "$ROM_KEY" ]; then
+    ROM_FP=$(openssl x509 -in "$ROM_KEY" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 | tr -d : | tr 'A-F' 'a-f' || true)
+fi
+
+pack_pure_app() {
+    local idx="$1"
+    local mod="$2"
+    local label="$3"
+    local base_pkg="$4"
+    local expected_pkg="${base_pkg}.standalone"
+    # Staged by `m` in system_ext/app; parked under $OUT_DIR/built after packing so the next ROM
+    # image (built from the whole staging dir) does not ship it. --repack uses the parked copy.
+    local staged_dir="$ROOT/out/target/product/FroggerPro/system_ext/app/${mod}"
+    local parked_dir="$OUT_DIR/built/${mod}"
+    local built="$staged_dir/${mod}.apk"
+    [ -f "$built" ] || built="$parked_dir/${mod}.apk"
+    local out_apk="$OUT_DIR/${label}-v${VER}-arm64.apk"
+
+    echo
+    echo "== [${idx}/6] Packing & signing ${label} v${VER} (${expected_pkg})"
+    [ -f "$built" ] || { echo "ERROR: built APK not found at $built" >&2; exit 1; }
+
+    local stage
+    stage="$(mktemp -d)"
+    cp -f "$built" "$stage/unsigned.apk"
+    # Strip ONLY JAR signature files — preserve META-INF/services/* for kotlinx.coroutines
+    zip -q -d "$stage/unsigned.apk" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" "META-INF/MANIFEST.MF" >/dev/null 2>&1 || true
+
+    "$ZIPALIGN" -f -p 4 "$stage/unsigned.apk" "$stage/aligned.apk"
+    "$APKSIGNER" sign --key "$KEY_PK8" --cert "$KEY_PEM" --out "$out_apk" "$stage/aligned.apk"
+    rm -f "${out_apk}.idsig"
+    rm -rf "$stage"
+
+    local pkg cert tree
+    pkg=$("$AAPT2" dump badging "$out_apk" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+    [ "$pkg" = "$expected_pkg" ] || { echo "ERROR: package is '$pkg', expected '$expected_pkg'" >&2; exit 1; }
+
+    cert=$("$APKSIGNER" verify --print-certs "$out_apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr 'A-F' 'a-f')
+    [ -n "$cert" ] && [ "$cert" != "$AOSP_TESTKEY" ] || { echo "ERROR: invalid or AOSP testkey signature on $out_apk" >&2; exit 1; }
+    if [ -n "$ROM_FP" ] && [ "$cert" = "$ROM_FP" ]; then
+        echo "ERROR: $out_apk is signed with the ROM releasekey" >&2
+        exit 1
+    fi
+
+    tree=$("$AAPT2" dump xmltree "$out_apk" --file AndroidManifest.xml 2>/dev/null)
+    if printf '%s\n' "$tree" | grep -qF -e "${base_pkg}.DYNAMIC_RECEIVER" -e "${base_pkg}.androidx-startup" -e "${base_pkg}.provider"; then
+        echo "ERROR: $out_apk still carries system-app ${base_pkg}.* manifest authority/permission" >&2
+        exit 1
+    fi
+
+    (cd "$OUT_DIR" && sha256sum "$(basename "$out_apk")" > "$(basename "$out_apk").sha256")
+    echo "   OK: $pkg -> $(basename "$out_apk") ($(du -h "$out_apk" | cut -f1))"
+    if [ -d "$staged_dir" ]; then
+        rm -rf "$parked_dir" && mkdir -p "${parked_dir%/*}" && mv "$staged_dir" "$parked_dir"
+    fi
+}
+
+pack_pure_app 2 KaeruFilesStandalone        KaeruFiles        org.froggerpro.files
+pack_pure_app 3 KaeruDolphyStandalone       KaeruDolphy       org.froggerpro.dolphy
+pack_pure_app 4 KaeruOSINTStandalone        KaeruOSINT        org.froggerpro.osint
+pack_pure_app 5 KaeruPrivacyAuditStandalone KaeruPrivacyAudit org.froggerpro.privacyaudit
+pack_pure_app 6 KaeruReconStandalone        KaeruRecon        org.froggerpro.recon
+
+# Generate unified SHA256SUMS + Obtainium / F-Droid-R2 latest.json
+python3 - "$OUT_DIR" "$VER" <<'PY'
+import datetime, hashlib, json, os, sys
+
+out_dir, ver = sys.argv[1], sys.argv[2]
+apps_spec = [
+    ("RyuHeart",          "org.froggerpro.ryuheart.standalone",     "Linux chroot manager (Kali, BlackArch, Parrot, Alpine) + embedded terminal + PRoot/XZ"),
+    ("KaeruFiles",        "org.froggerpro.files.standalone",        "Zero-INTERNET hardened file, ZIP/TAR.GZ, APK, SAF cloud & LUKS2 vault manager"),
+    ("KaeruDolphy",       "org.froggerpro.dolphy.standalone",       "Flipper Zero BLE/USB, UART, BLE, IR, NFC/HCE, HID & LAN field toolkit"),
+    ("KaeruOSINT",        "org.froggerpro.osint.standalone",        "Passive OSINT & TLS/RDAP/DoH workbench with true SOCKS5h Tor DNS"),
+    ("KaeruPrivacyAudit", "org.froggerpro.privacyaudit.standalone", "Zero-INTERNET tracker scanner, app permission/posture auditor & Diceware generator"),
+    ("KaeruRecon",        "org.froggerpro.recon.standalone",        "Wi-Fi/BLE tracker radar, cellular 2G detector, GNSS & LAN recon suite"),
+]
+
+sha_lines = []
+entries = []
+for name, pkg, desc in apps_spec:
+    fname = f"{name}-v{ver}-arm64.apk"
+    fpath = os.path.join(out_dir, fname)
+    if not os.path.isfile(fpath):
+        continue
+    h = hashlib.sha256()
+    with open(fpath, "rb") as f:
+        for chunk in iter(lambda: f.read(1048576), b""):
+            h.update(chunk)
+    digest = h.hexdigest()
+    size = os.path.getsize(fpath)
+    sha_lines.append(f"{digest}  {fname}")
+    entries.append({
+        "name": name,
+        "packageName": pkg,
+        "version": ver,
+        "description": desc,
+        "filename": fname,
+        "url": f"https://fdroid.reapingonline.org/repo/{fname}",
+        "otaUrl": f"https://ota.reapingonline.org/ryukaeruos/apps/{fname}",
+        "sha256": digest,
+        "size": size,
+    })
+
+with open(os.path.join(out_dir, "SHA256SUMS"), "w") as f:
+    f.write("\n".join(sha_lines) + "\n")
+
+with open(os.path.join(out_dir, "latest.json"), "w") as f:
+    json.dump({
+        "name": "Ryū KaeruOS Standalone App Suite",
+        "url": "https://fdroid.reapingonline.org",
+        "signingCert": "https://reapingonline.org/keys/ryuheart-standalone.x509.pem",
+        "updated": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "apps": entries,
+    }, f, indent=2)
+    f.write("\n")
+PY
+
+echo
+echo "== All 6 standalone Kaeru Suite APKs ready in $OUT_DIR:"
+ls -lh "$OUT_DIR"/*-v"${VER}"-arm64.apk "$OUT_DIR/SHA256SUMS" "$OUT_DIR/latest.json"
+cat "$OUT_DIR/SHA256SUMS"

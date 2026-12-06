@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# Fake fastboot for frogger-build/tests/stock-kit: a Nothing Phone (4a) Pro as the host sees it,
+# with its state in $FAKE_PHONE:
+#   mode            bootloader | fastbootd | android
+#   slot            current slot (a or b)
+#   part/<name>_<s> sha256 of what each partition holds
+#   fastbootd-ok    lines "<recovery> <boot> <vendor_boot> <dtbo>" (sha256s): the combinations
+#                   whose recovery comes up as fastbootd. Recovery has no kernel of its own: it
+#                   runs on boot's kernel with vendor_boot's modules, so a recovery only starts
+#                   on the kernel set it was built for. Otherwise the phone falls back to the
+#                   bootloader, as stock recovery did on our kernel on 2026-12-05.
+#   log             every command line
+# Also mirrors android-tools fastboot 37 and the phone's bootloader:
+#   - there is no "wait-for-device" command
+#   - --disable-verity/--disable-verification fail with "Failed to find AVB_MAGIC at offset: 0"
+#   - the bootloader has no logical partitions; unsuffixed names go to the current slot
+#   - the bootloader flashes a whole super image ("flash super"): every logical partition in it
+#     (lpunpack) replaces what the phone held, empty ones included
+set -u
+P="${FAKE_PHONE:?set FAKE_PHONE to the fake phone directory}"
+LP_BIN="${FAKE_LP_BIN:-/mnt/frogger/FroggerPro/out/host/linux-x86/bin}"
+echo "fastboot $*" >> "$P/log"
+mode=$(cat "$P/mode")
+slot=$(cat "$P/slot")
+LOGICAL=" system system_ext product vendor odm vendor_dlkm system_dlkm "
+PHYSICAL=" boot init_boot vendor_boot dtbo recovery vbmeta vbmeta_system vbmeta_vendor "
+
+if [ "$mode" = android ]; then
+    echo "< waiting for any device >" >&2
+    echo "fake-fastboot: the phone booted Android; a real fastboot would wait here forever" >&2
+    exit 1
+fi
+
+disable_avb=0
+args=()
+for a in "$@"; do
+    case "$a" in
+        --disable-verity|--disable-verification) disable_avb=1 ;;
+        -*) echo "fastboot: unknown option -- '$a'" >&2; exit 1 ;;
+        *) args+=("$a") ;;
+    esac
+done
+set -- "${args[@]}"
+
+case "${1:-}" in
+devices)
+    printf 'FAKE0001\tfastboot\n'
+    ;;
+getvar)
+    case "${2:-}" in
+        is-userspace) if [ "$mode" = fastbootd ]; then v=yes; else v=no; fi ;;
+        unlocked) v=yes ;;
+        current-slot) v=$slot ;;
+        *) v="" ;;
+    esac
+    printf '%s: %s\nFinished. Total time: 0.001s\n' "${2:-}" "$v" >&2
+    ;;
+flash)
+    part="${2:?}"
+    img="${3:?}"
+    [ -f "$img" ] || { echo "fastboot: error: cannot load '$img': No such file or directory" >&2; exit 1; }
+    if [ "$disable_avb" = 1 ]; then
+        echo "fastboot: error: Failed to find AVB_MAGIC at offset: 0" >&2
+        exit 1
+    fi
+    if [ "$part" = super ]; then
+        [ "$mode" = bootloader ] || { echo "fake-fastboot: super is flashed from the bootloader here" >&2; exit 1; }
+        d=$(mktemp -d "$P/super.XXXX")
+        if [ "$(od -An -tx4 -N4 "$img" | tr -d ' ')" = ed26ff3a ]; then
+            "$LP_BIN/simg2img" "$img" "$d/raw.img" || exit 1
+        else
+            cp "$img" "$d/raw.img"
+        fi
+        mkdir "$d/parts"
+        "$LP_BIN/lpunpack" "$d/raw.img" "$d/parts" > /dev/null || { echo "FAILED (remote: 'invalid super image')" >&2; exit 1; }
+        for f in "$d"/parts/*.img; do
+            sha256sum < "$f" | cut -d' ' -f1 > "$P/part/$(basename "$f" .img)"
+        done
+        rm -rf "$d"
+        printf "Sending sparse 'super' OKAY\nWriting 'super' OKAY\nFinished. Total time: 0.001s\n" >&2
+        exit 0
+    fi
+    base=${part%_[ab]}
+    [ "$base" != "$part" ] || part="${part}_$slot"
+    if [[ "$LOGICAL" == *" $base "* ]]; then
+        [ "$mode" = fastbootd ] || { echo "Sending '$part'  FAILED (remote: 'No such partition')" >&2; exit 1; }
+    elif [[ "$PHYSICAL" != *" $base "* ]]; then
+        echo "Sending '$part'  FAILED (remote: 'No such partition')" >&2
+        exit 1
+    fi
+    sha256sum < "$img" | cut -d' ' -f1 > "$P/part/$part"
+    printf "Sending '%s' OKAY\nWriting '%s' OKAY\nFinished. Total time: 0.001s\n" "$part" "$part" >&2
+    ;;
+reboot)
+    case "${2:-}" in
+        "") echo android > "$P/mode" ;;
+        bootloader) echo bootloader > "$P/mode" ;;
+        fastboot)
+            echo "Rebooting into fastboot OKAY" >&2
+            [ "$mode" = fastbootd ] && exit 0
+            combo=$(cat "$P/part/recovery_$slot" "$P/part/boot_$slot" "$P/part/vendor_boot_$slot" \
+                "$P/part/dtbo_$slot" | tr '\n' ' ')
+            if grep -qxF "${combo% }" "$P/fastbootd-ok"; then
+                echo fastbootd > "$P/mode"
+            else
+                echo bootloader > "$P/mode"
+                echo "< waiting for any device >" >&2
+                echo "fastboot: error: Failed to boot into userspace fastboot; one or more components might be unbootable." >&2
+                exit 1
+            fi
+            ;;
+        *) echo "fastboot: usage: unknown reboot target $2" >&2; exit 1 ;;
+    esac
+    ;;
+*)
+    echo "fastboot: usage: unknown command ${1:-}" >&2
+    exit 1
+    ;;
+esac

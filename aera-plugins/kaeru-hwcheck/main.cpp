@@ -36,7 +36,12 @@ void RenderHome(Client &c, const std::string &net_test = "") {
 
   const std::string batt_cap = Trim(ReadFile("/sys/class/power_supply/battery/capacity"));
   const std::string batt_stat = Trim(ReadFile("/sys/class/power_supply/battery/status"));
-  const std::string cpu_temp = Trim(ReadFile("/sys/class/thermal/thermal_zone17/temp"));
+  // Zone numbers move between kernels (zone17 is sys-therm-0, a board thermistor, on this one):
+  // find the CPU subsystem sensor by type instead.
+  const std::string cpu_temp = Trim(RunShell(
+      "for z in /sys/class/thermal/thermal_zone*; do "
+      "  case \"$(cat \"$z/type\" 2>/dev/null)\" in cpuss-0|cpu-0-0-0|cpu0-*) cat \"$z/temp\"; exit 0 ;; esac; "
+      "done").output);
   std::string temp_str = "n/a";
   if (!cpu_temp.empty()) {
     int mc = std::atoi(cpu_temp.c_str());

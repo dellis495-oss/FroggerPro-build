@@ -14,7 +14,7 @@
 # matching device/nothing/FroggerPro/overlay/FroggerUpdaterOverlay/res/values/strings.xml.
 set -euo pipefail
 
-ROOT="/mnt/frogger/FroggerPro"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="$ROOT/frogger-build/ota"
 BASE_URL="${1:-}"
 ZIP="${2:-}"
@@ -35,7 +35,7 @@ if [[ "$BASE_URL" =~ ^https://(www\.)?github\.com/.*/releases/download(/|$) ]]; 
 fi
 
 if [ -z "$ZIP" ]; then
-    ZIP=$(ls -t "$ROOT/out/target/product/FroggerPro"/RyuKaeruOS-*.zip 2>/dev/null | head -n 1 || true)
+    ZIP=$(ls "$ROOT/out/target/product/FroggerPro"/RyuKaeruOS-*-FroggerPro.zip 2>/dev/null | sort -V | tail -n 1 || true)
 fi
 [ -f "$ZIP" ] || { echo "ERROR: no RyuKaeruOS-*.zip found (pass path as arg 2)" >&2; exit 1; }
 
