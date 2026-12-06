@@ -17,7 +17,7 @@
 #   -h, --help             Show this help
 set -euo pipefail
 
-ROOT="/mnt/frogger/FroggerPro"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DT="$ROOT/device/nothing/FroggerPro"
 KERNEL="$ROOT/device/nothing/FroggerPro-kernel/android_kernel_msm-6.6_nothing_sm7750"
 KEYS_DIR="$ROOT/vendor/lineage-priv/keys"
@@ -97,6 +97,7 @@ if [ "$DO_BUILD" -eq 1 ]; then
         cd "$ROOT"
         export RELEASE_TYPE=RELEASE
         export KAERU_RELEASE_HARDEN=true
+        export BUILD_NUMBER="${BUILD_NUMBER:-kaeru.$(date -u +%Y%m%d%H%M)}"
         set +u
         # shellcheck disable=SC1091
         source build/envsetup.sh
@@ -107,7 +108,18 @@ if [ "$DO_BUILD" -eq 1 ]; then
 fi
 
 if [ -z "$ZIP_PATH" ]; then
-    ZIP_PATH=$(ls -t "$ROOT/out/target/product/FroggerPro"/RyuKaeruOS-*.zip 2>/dev/null | head -n 1 || true)
+    # bacon hardlinks every RyuKaeruOS-*.zip name to lineage_FroggerPro-ota.zip, which is
+    # rewritten in place, so old-dated names share the newest build's inode and mtime and
+    # `ls -t` picks one at random. Pick the name matching this build's ro.lineage.version date.
+    OUT_DIR="$ROOT/out/target/product/FroggerPro"
+    BUILD_DATE=$(awk -F= '$1=="ro.lineage.version"{print $2}' "$OUT_DIR/product/etc/build.prop" 2>/dev/null \
+        | tail -n 1 | cut -d- -f2)
+    if [ -n "$BUILD_DATE" ]; then
+        ZIP_PATH=$(ls "$OUT_DIR"/RyuKaeruOS-*-"$BUILD_DATE"-FroggerPro.zip 2>/dev/null | head -n 1 || true)
+    fi
+    if [ -z "$ZIP_PATH" ]; then
+        ZIP_PATH=$(ls "$OUT_DIR"/RyuKaeruOS-*-FroggerPro.zip 2>/dev/null | sort -V | tail -n 1 || true)
+    fi
 fi
 [ -f "$ZIP_PATH" ] || die "No RyuKaeruOS-*.zip found (pass path or run with --build)"
 
@@ -145,11 +157,11 @@ echo "  lineage ver:    ${LINEAGE_VER:-?}"
 echo "  sdk / patch:    ${SDK_LVL:-?} / ${PATCH_LVL:-?}"
 echo "  fingerprint:    ${POST_BUILD:-?}"
 
-if [ "${ROM_TYPE:-}" != "RELEASE" ] || [[ "${POST_BUILD:-}" != *:user/release-keys ]]; then
+if [ "${ROM_TYPE:-}" != "RELEASE" ] || [[ "${POST_BUILD:-}" != *:user/release-keys ]] || [[ "${POST_BUILD:-}" == */eng.* ]]; then
     if [ "$ALLOW_UNOFFICIAL" -eq 1 ]; then
-        warn "Package is not a RELEASE user/release-keys build (${ROM_TYPE:-UNOFFICIAL} / ${POST_BUILD:-?}); continuing due to --allow-unofficial"
+        warn "Package is not a clean RELEASE user/release-keys build (${ROM_TYPE:-UNOFFICIAL} / ${POST_BUILD:-?}); continuing due to --allow-unofficial"
     else
-        die "Package must be releasetype=RELEASE and :user/release-keys (got '${ROM_TYPE:-UNOFFICIAL}' / '${POST_BUILD:-?}'). Rebuild with --build (or pass --allow-unofficial)."
+        die "Package must be releasetype=RELEASE, :user/release-keys, and non-eng BUILD_NUMBER (got '${ROM_TYPE:-UNOFFICIAL}' / '${POST_BUILD:-?}'). Rebuild with --build (or pass --allow-unofficial)."
     fi
 fi
 
@@ -158,11 +170,49 @@ REL_DIR="$ROOT/frogger-build/releases/$REL_TAG"
 mkdir -p "$REL_DIR"
 
 say "4. Staging release artifacts in $REL_DIR"
-ln -f "$ZIP_PATH" "$REL_DIR/$ZIP_NAME" 2>/dev/null || cp -f "$ZIP_PATH" "$REL_DIR/$ZIP_NAME"
+# Copy, never hardlink: the OTA zip in out/ is rewritten in place by the next build, and a
+# hardlink here would silently swap this release's contents (and break its SHA256SUMS/feed).
+rm -f "$REL_DIR/$ZIP_NAME"
+cp --reflink=auto "$ZIP_PATH" "$REL_DIR/$ZIP_NAME"
+[ "$(sha256sum < "$ZIP_PATH")" = "$(sha256sum < "$REL_DIR/$ZIP_NAME")" ] \
+    || die "Copied $ZIP_NAME does not match $ZIP_PATH"
 cp -f "$KEYS_DIR/releasekey.x509.pem" "$REL_DIR/ryukaeruos-releasekey.x509.pem"
 cp -f "$DT/LICENSE" "$REL_DIR/LICENSE"
 cp -f "$DT/TRADEMARK.md" "$REL_DIR/TRADEMARK.md"
 cp -f "$DT/CREDITS.md" "$REL_DIR/CREDITS.md"
+
+# Fastboot images for people coming from stock: the stock kernel can't load the AERA recovery's
+# modules, so they flash our boot chain first, then reboot to recovery and sideload the zip.
+# Extracted from this zip's payload (out/*.img are unpadded and may be from a later build), and
+# each image's SHA-256 is checked against the payload manifest.
+KIT_PARTS=(boot recovery vendor_boot vbmeta init_boot dtbo)
+KIT_NAME="$REL_TAG-fastboot-images.zip"
+KIT_TMP="$REL_DIR/.fastboot-images"
+rm -rf "$KIT_TMP" "$REL_DIR/$KIT_NAME"
+python3 "$ROOT/frogger-build/extract-payload-images.py" "$REL_DIR/$ZIP_NAME" "$KIT_TMP" "${KIT_PARTS[@]}" \
+    || die "Could not extract fastboot images from $ZIP_NAME"
+cat > "$KIT_TMP/FLASH.txt" <<EOF
+Ryū KaeruOS fastboot images for $ZIP_NAME
+Only needed when coming from stock firmware. The bootloader must be unlocked.
+
+  adb reboot bootloader
+  fastboot flash boot boot.img
+  fastboot flash recovery recovery.img
+  fastboot flash vendor_boot vendor_boot.img
+  fastboot flash vbmeta vbmeta.img
+  fastboot flash init_boot init_boot.img
+  fastboot flash dtbo dtbo.img
+  fastboot reboot recovery
+
+Then in Ryū AERA: Format data, start ADB Sideload, and run
+  adb sideload $ZIP_NAME
+EOF
+(
+    cd "$KIT_TMP"
+    sha256sum "${KIT_PARTS[@]/%/.img}" > SHA256SUMS
+    zip -q -9 -X "../$KIT_NAME" FLASH.txt SHA256SUMS "${KIT_PARTS[@]/%/.img}"
+) || die "Could not pack $KIT_NAME"
+rm -rf "$KIT_TMP"
 
 say "5. Generating LineageOS 24 Updater JSON feed"
 KAERU_ROMTYPE="${ROM_TYPE:-RELEASE}" "$ROOT/frogger-build/generate-ota-feed.sh" "$BASE_URL" "$REL_DIR/$ZIP_NAME"
@@ -198,12 +248,14 @@ Source Commits (GPLv2 / GPLv3 / Apache-2.0 reproducibility):
 OTA Upload Targets (direct HTTPS, no 302 redirects):
   JSON feed: https://ota.reapingonline.org/ryukaeruos/FroggerPro.json
   ROM zip:   $BASE_URL/$ZIP_NAME
+  Fastboot:  $BASE_URL/$KIT_NAME (from stock only: boot recovery vendor_boot vbmeta init_boot dtbo)
 EOF
 
 (
     cd "$REL_DIR"
     sha256sum "$ZIP_NAME" > "$ZIP_NAME.sha256"
-    sha256sum "$ZIP_NAME" FroggerPro.json ryukaeruos-releasekey.x509.pem RELEASE_MANIFEST.txt > SHA256SUMS
+    sha256sum "$KIT_NAME" > "$KIT_NAME.sha256"
+    sha256sum "$ZIP_NAME" "$KIT_NAME" FroggerPro.json ryukaeruos-releasekey.x509.pem RELEASE_MANIFEST.txt > SHA256SUMS
 )
 
 if [ "$GPG_SIGN" -eq 1 ]; then
@@ -220,6 +272,6 @@ ls -lh "$REL_DIR"
 echo
 echo "Next steps to publish:"
 echo "  1. Push tagged public GPL source commits (kernel, KernelSU-Next, rtl8812au, FroggerPro)."
-echo "  2. Upload $REL_DIR/$ZIP_NAME to $BASE_URL/$ZIP_NAME"
+echo "  2. Upload $REL_DIR/$ZIP_NAME and $KIT_NAME to $BASE_URL/"
 echo "  3. Upload $REL_DIR/FroggerPro.json to https://ota.reapingonline.org/ryukaeruos/FroggerPro.json"
 echo "  4. Publish SHA256SUMS (and .asc signatures) on https://reapingonline.org"

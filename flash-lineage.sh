@@ -6,6 +6,8 @@
 #   frogger-build/flash-lineage.sh --check            # preflight only, touches nothing
 #   frogger-build/flash-lineage.sh [--debug] [--wipe] [--with-chroots] # flash
 #
+#   Leaves the phone in fastboot when done (no automatic reboot); run `fastboot reboot`.
+#
 #   --with-chroots  after the phone boots, build the Kali and BlackArch chroot images over adb
 #                   (frogger-build/finish-chroots.sh chroots; existing images are kept)
 #
@@ -112,7 +114,18 @@ ok "modules.load.recovery: $(wc -l < "$RL") modules in stock order (recovery/fas
 # Recovery ramdisk lands on top of vendor_ramdisk, so its lib/modules/*.ko win.
 # Walk every concatenated newc segment as the kernel does; the last copy of a path wins.
 RT=$(mktemp -d); trap 'rm -rf "$RT"' EXIT
-"$ROOT/out/host/linux-x86/bin/unpack_bootimg" --boot_img "$OUT/recovery.img" --out "$RT/u" >/dev/null
+"$ROOT/out/host/linux-x86/bin/unpack_bootimg" --boot_img "$OUT/recovery.img" --out "$RT/u" > "$RT/u.txt"
+"$ROOT/out/host/linux-x86/bin/unpack_bootimg" --boot_img "$OUT/boot.img" --out "$RT/b" > "$RT/b.txt"
+# The bootloader hands KeyMint the boot header's os_version / os_patch_level, before any prop is read.
+hdr() { sed -n "s/^$2: *//p" "$1" | head -n 1; }
+REC_OSV=$(hdr "$RT/u.txt" 'os version'); REC_SPL=$(hdr "$RT/u.txt" 'os patch level')
+BOOT_OSV=$(hdr "$RT/b.txt" 'os version'); BOOT_SPL=$(hdr "$RT/b.txt" 'os patch level')
+[ -n "$REC_OSV" ] && [ -n "$REC_SPL" ] && [ -n "$BOOT_OSV" ] && [ -n "$BOOT_SPL" ] \
+    || fail "could not read os version / patch level from recovery.img or boot.img headers"
+[ "$(printf '%s\n%s\n' "$REC_OSV" "$BOOT_OSV" | sort -V | tail -n 1)" = "$BOOT_OSV" ] \
+    && [ "$(printf '%s\n%s\n' "$REC_SPL" "$BOOT_SPL" | sort | tail -n 1)" = "$BOOT_SPL" ] \
+    || fail "recovery.img header reports os $REC_OSV / $REC_SPL, newer than boot.img $BOOT_OSV / $BOOT_SPL: booting it would break /data encryption keys (bootimg.mk pins these)"
+ok "recovery.img header os $REC_OSV / $REC_SPL <= boot.img $BOOT_OSV / $BOOT_SPL (KeyMint-safe)"
 "$ROOT/out/host/linux-x86/bin/lz4" -dc "$RT/u/ramdisk" > "$RT/rd.cpio" 2>/dev/null || fail "recovery.img ramdisk is not lz4"
 python3 -I - "$RT/rd.cpio" "$RT/ko" <<'PY' || fail "could not parse recovery ramdisk"
 import os, sys
@@ -146,7 +159,7 @@ ok "recovery.img lib/modules: $(ls "$RT/ko" | wc -l) modules, all $KREL"
 # metadata key and Android can never unlock /data again (INVALID_KEY_BLOB -33; 2026-11-20).
 [ -s "$RT/prop.default" ] || fail "no prop.default in recovery.img ramdisk"
 python3 -I - "$RT/prop.default" "$OUT/system/build.prop" "$OUT/vendor/build.prop" <<'PY' \
-    || fail "AERA recovery reports a newer Android version/patch than the ROM: booting it would break /data encryption keys. Fix PLATFORM_VERSION / PLATFORM_SECURITY_PATCH / VENDOR_SECURITY_PATCH in android_device_nothing_froggerpro-AERA/BoardConfig.mk"
+    || fail "AERA recovery reports a newer Android version/patch than the ROM: booting it would break /data encryption keys. Rebuild recovery.img (bootimg.mk pins prebuilt recovery props via recovery/kaeru-recovery-props.py; for a self-built AERA fix PLATFORM_VERSION / *_SECURITY_PATCH in android_device_nothing_froggerpro-AERA/BoardConfig.mk)"
 import re, sys
 def props(p):
     d = {}
@@ -328,27 +341,47 @@ read -r -p "Type FLASH to continue: " ans
 
 VB=vendor_boot.img; [ "$DEBUG" -eq 1 ] && VB=vendor_boot-debug.img
 
-echo "== Bootloader: physical partitions (slot $SLOT)"
-for p in boot init_boot dtbo recovery vbmeta vbmeta_system vbmeta_vendor pvmfw; do
-    "$FB" flash "${p}_$SLOT" "$OUT/$p.img"
-done
-"$FB" flash "vendor_boot_$SLOT" "$OUT/$VB"
-
 # Logical partitions go in as one super.img flashed from the bootloader, so a broken
 # recovery/fastbootd can't block the install. Layout mirrors super_empty.img.
+# Built BEFORE anything is flashed: if lpmake fails, the phone is untouched.
 OTHER=a; [ "$SLOT" = a ] && OTHER=b
 SUPER="$OUT/super-flash-$SLOT.img"
 echo "== Building $SUPER"
+
+# Size of the partition an image fills. Android sparse images (ext4 with FROGGER_GAPPS=sideload,
+# erofs with -s) are smaller on disk than expanded, so read total_blks * blk_sz from the
+# sparse header (magic 0xed26ff3a; blk_sz u32 at offset 12, total_blks u32 at offset 16).
+img_size() {
+    local magic blk blks
+    magic=$(od -An -tx4 -N4 "$1" | tr -d ' ')
+    if [ "$magic" = ed26ff3a ]; then
+        blk=$(od -An -tu4 -j12 -N4 "$1" | tr -d ' ')
+        blks=$(od -An -tu4 -j16 -N4 "$1" | tr -d ' ')
+        echo $(( blk * blks ))
+    else
+        stat -c %s "$1"
+    fi
+}
+
 args=(--metadata-size 65536 --super-name super --metadata-slots 3 --virtual-ab
       --device super:9663676416
       --group "qualcomm_dynamic_partitions_$SLOT:9659482112"
       --group "qualcomm_dynamic_partitions_$OTHER:9659482112")
 for p in "${LOGICAL[@]}"; do
-    args+=(--partition "${p}_$SLOT:readonly:$(stat -c %s "$OUT/$p.img"):qualcomm_dynamic_partitions_$SLOT"
+    sz=$(img_size "$OUT/$p.img")
+    [ "$sz" -gt 0 ] || fail "could not size $p.img"
+    args+=(--partition "${p}_$SLOT:readonly:$sz:qualcomm_dynamic_partitions_$SLOT"
            --image "${p}_$SLOT=$OUT/$p.img"
            --partition "${p}_$OTHER:readonly:0:qualcomm_dynamic_partitions_$OTHER")
 done
-"$ROOT/out/host/linux-x86/bin/lpmake" "${args[@]}" --sparse --output "$SUPER"
+"$ROOT/out/host/linux-x86/bin/lpmake" "${args[@]}" --sparse --output "$SUPER" \
+    || fail "lpmake could not build $SUPER; nothing has been flashed"
+
+echo "== Bootloader: physical partitions (slot $SLOT)"
+for p in boot init_boot dtbo recovery vbmeta vbmeta_system vbmeta_vendor pvmfw; do
+    "$FB" flash "${p}_$SLOT" "$OUT/$p.img"
+done
+"$FB" flash "vendor_boot_$SLOT" "$OUT/$VB"
 
 echo "== Bootloader: super"
 "$FB" flash super "$SUPER"
@@ -359,11 +392,12 @@ if [ "$WIPE" -eq 1 ]; then
     "$FB" -w
     "$FB" erase metadata || true
 fi
-"$FB" reboot
-echo "== Done. First boot can take several minutes."
+# No automatic reboot: the phone stays in fastboot on slot $SLOT so it can be checked first.
+echo "== Done. The phone is still in fastboot (slot $SLOT active)."
+echo "   Reboot it yourself when ready: fastboot reboot   (first boot can take several minutes)"
 if [ "$WITH_CHROOTS" -eq 1 ]; then
     echo
-    echo "== Chroots (Kali + BlackArch) over adb"
+    echo "== Chroots (Kali + BlackArch) over adb: waiting for you to reboot the phone"
     [ "$WIPE" -eq 1 ] && echo "   After the wipe, enable USB debugging on the phone and tap Allow when it asks."
     "$ROOT/frogger-build/finish-chroots.sh" chroots
 fi

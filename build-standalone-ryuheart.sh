@@ -11,10 +11,10 @@
 #   out/standalone/RyuHeart-v<version>-arm64.apk (+ .sha256)
 set -euo pipefail
 
-ROOT=/mnt/frogger/FroggerPro
+ROOT=/home/reaper/frogger/android/lineage-24.0/
 APP_DIR=$ROOT/device/nothing/FroggerPro/apps/RyuHeart
 ASSETS_SCRIPTS=$APP_DIR/assets/scripts
-VER="0.1"
+VER="1.0"
 REPACK=0
 VARIANT=""
 
@@ -64,6 +64,11 @@ fi
 # Separate module (apps/RyuHeart/Android.bp): package org.froggerpro.ryuheart.standalone, so it
 # never shadows the ROM's org.froggerpro.ryuheart system app.
 BUILT_DIR="$ROOT/out/target/product/FroggerPro/system_ext/app/RyuHeartStandalone"
+# `m RyuHeartStandalone` stages it in system_ext/app, and the next ROM build packs the whole
+# staging dir into system_ext.img (the 20261206 ROM shipped it that way). So after packing it is
+# parked under out/standalone/built/; --repack falls back to the parked copy.
+PARKED_DIR="$OUT_DIR/built/RyuHeartStandalone"
+[ -f "$BUILT_DIR/RyuHeartStandalone.apk" ] || BUILT_DIR="$PARKED_DIR"
 BUILT="$BUILT_DIR/RyuHeartStandalone.apk"
 [ -f "$BUILT" ] || { echo "ERROR: built APK not found at $BUILT" >&2; exit 1; }
 
@@ -136,6 +141,9 @@ echo "== $pkg signed by $cert"
 cp -f "$OUT_APK" "$LEGACY_APK"
 
 (cd "$OUT_DIR" && sha256sum "$(basename "$OUT_APK")" > "$(basename "$OUT_APK").sha256" && sha256sum "$(basename "$LEGACY_APK")" > "$(basename "$LEGACY_APK").sha256")
+if [ "$BUILT_DIR" != "$PARKED_DIR" ]; then
+    rm -rf "$PARKED_DIR" && mkdir -p "${PARKED_DIR%/*}" && mv "$BUILT_DIR" "$PARKED_DIR"
+fi
 echo
 echo "== Standalone APK ready (with bundled arm64-v8a JNI + PRoot/XZ):"
 unzip -l "$OUT_APK" | grep 'lib/arm64-v8a/' || true

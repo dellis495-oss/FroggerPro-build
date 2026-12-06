@@ -222,7 +222,9 @@ void DoVerifyIntegrity(Client &c) {
                          : "All checked partitions match trusted /data baseline.")
                   : "Mismatch or error detected!");
   c.BackAction(kActHome);
-  c.Section("Partition Results");
+  c.Section("Partition Results",
+            "After every flash or OTA, save a new baseline: the old one describes the previous "
+            "images (and slot), so it reports MODIFIED or WRONG_SLOT even when nothing was tampered with.");
   c.Metric(1, "Baseline source",
            usingFallback ? ("UNTRUSTED EXTERNAL COPY: " + base) : base,
            usingFallback ? kMetricWarning : kMetricGood);

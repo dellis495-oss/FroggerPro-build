@@ -3,7 +3,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Build, fetch, and install AERA Recovery plugins (official AERA-Plugins + custom Ryū KaeruOS).
 #
-#   frogger-build/aera-plugins.sh build              # compile + pack all 3 Ryū KaeruOS .aerap plugins
+#   frogger-build/aera-plugins.sh build              # compile + pack all 4 Ryū KaeruOS .aerap plugins,
+#                                                    # then stage them as ROM prebuilts (see step_stage)
+#   frogger-build/aera-plugins.sh stage              # re-stage the last build as ROM prebuilts only
 #   frogger-build/aera-plugins.sh fetch [core|all|id...] # download & verify official AERA plugins
 #   frogger-build/aera-plugins.sh install            # push fetched official + built Ryū plugins via ADB
 #   frogger-build/aera-plugins.sh all                # build + fetch core + install (if phone connected)
@@ -12,9 +14,12 @@
 # Custom Ryū KaeruOS plugins are static ARM64 Host API v2 binaries packed in AERAWEB1 runtime.xz.
 set -euo pipefail
 
-ROOT=/mnt/frogger/FroggerPro
+# Repo root = the directory above frogger-build/ (the old fixed /mnt/frogger/FroggerPro path is gone).
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PDIR="$ROOT/frogger-build/aera-plugins"
 DIST="$PDIR/dist"
+# Built plugins are copied here so the ROM ships them in /system_ext/etc/aera-plugins.
+ROM_PREBUILT="$ROOT/device/nothing/FroggerPro/aera-plugins/prebuilt"
 OFFICIAL="$PDIR/official"
 CATALOG_URL="https://raw.githubusercontent.com/AERA-Plugins/registry/main/catalog.json"
 
@@ -44,7 +49,21 @@ find_clangxx() {
         /opt/android-sdk/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++; do
         [ -x "$c" ] && { echo "$c"; return 0; }
     done
-    die "no NDK aarch64-linux-android34-clang++ found"
+    return 1
+}
+
+# Fallback when no NDK is installed: the Android tree's own clang plus its
+# aarch64 musl sysroot. The plugins only use POSIX headers, so a static musl
+# binary runs fine in recovery.
+CXX_TARGET_FLAGS=()
+find_tree_clang() {
+    local tree="$ROOT" clang musl
+    clang=$(ls -d "$tree"/prebuilts/clang/host/linux-x86/clang-r*/bin/clang++ 2>/dev/null | sort -V | tail -1)
+    musl="$tree/prebuilts/build-tools/sysroots/aarch64-unknown-linux-musl"
+    [ -x "$clang" ] && [ -f "$musl/lib/libc.a" ] || return 1
+    CLANGXX="$clang"
+    CXX_TARGET_FLAGS=(--target=aarch64-unknown-linux-musl --sysroot="$musl" -fuse-ld=lld
+        --rtlib=compiler-rt -stdlib=libc++ -L"${clang%/bin/clang++}/lib/aarch64-unknown-linux-musl")
 }
 
 build_one() {
@@ -54,7 +73,7 @@ build_one() {
     mkdir -p "$out_dir"
     local bin="$out_dir/aera-plugin"
     echo "  compiling $id ($src)"
-    "$CLANGXX" -std=c++20 -Os -static -fno-exceptions -fno-rtti -Wall -Wextra -Werror \
+    "$CLANGXX" "${CXX_TARGET_FLAGS[@]}" -std=c++20 -Os -static -fno-exceptions -fno-rtti -Wall -Wextra -Werror \
         -I"$PDIR/common" "$src" -o "$bin"
     "$STRIP" --strip-all "$bin"
 
@@ -125,7 +144,10 @@ PY
 
 step_build() {
     say "Building Ryū KaeruOS AERA Host API 2 plugins"
-    CLANGXX=$(find_clangxx)
+    if ! CLANGXX=$(find_clangxx); then
+        find_tree_clang || die "no NDK aarch64-linux-android34-clang++ and no in-tree clang + musl sysroot found"
+        echo "  no NDK found; using in-tree $(basename "$(dirname "$(dirname "$CLANGXX")")") + musl sysroot"
+    fi
     STRIP="$(dirname "$CLANGXX")/llvm-strip"
     [ -x "$STRIP" ] || STRIP=llvm-strip
     mkdir -p "$DIST"
@@ -133,30 +155,74 @@ step_build() {
     build_one \
         "kaeru-chroots" \
         "Ryū Chroots" \
-        "0.1.0" \
+        "1.0.0" \
         "storage" \
-        "Offline ext4 e2fsck, permission repair, and backup/restore for Kali & BlackArch chroot images."
+        "Offline ext4 e2fsck, permission repair, and backup/restore for Kali, BlackArch, Parrot & Alpine chroot images."
 
     build_one \
         "kaeru-rescue" \
         "Ryū Rescue" \
-        "0.1.0" \
+        "1.0.0" \
         "settings" \
         "Bootloop rescue, KernelSU-Next module Safe Mode toggle, and pstore/lastkmsg log export."
 
     build_one \
         "kaeru-hwcheck" \
         "Ryū Hardware" \
-        "0.1.0" \
+        "1.0.0" \
         "network" \
         "Inspect recovery Wi-Fi, USB peripherals, USB-serial bridges, gadget state, battery, and storage."
 
     build_one \
         "kaeru-security" \
         "Ryū Security" \
-        "0.1.0" \
+        "1.0.0" \
         "settings" \
         "Offline boot/vbmeta SHA-256 integrity verification, LUKS2 vault status, and recovery-side lockdown."
+
+    step_stage
+}
+
+# Copy the built Ryū plugins into the device tree and regenerate their Android.bp. The ROM
+# installs them in /system_ext/etc/aera-plugins, and kaeru-aera-plugins-sync copies them into
+# /sdcard/AERA/plugins (where AERA loads plugins from) after a clean flash or an OTA.
+step_stage() {
+    say "Staging Ryū KaeruOS plugins as ROM prebuilts ($ROM_PREBUILT)"
+    rm -rf "$ROM_PREBUILT"
+    mkdir -p "$ROM_PREBUILT"
+    # One prebuilt_etc per plugin: prebuilt_etc stages each source under its basename, so a
+    # single module with several plugin.json files makes duplicate ninja outputs.
+    local modules="" required="" id d
+    for d in "$DIST"/kaeru-*/; do
+        id=$(basename "$d")
+        [ -f "$d/plugin.json" ] && [ -f "$d/runtime.xz" ] || die "$id is missing plugin.json or runtime.xz"
+        mkdir -p "$ROM_PREBUILT/$id"
+        cp "$d/plugin.json" "$d/runtime.xz" "$ROM_PREBUILT/$id/"
+        modules+="
+prebuilt_etc {
+    name: \"kaeru_aera_plugin_${id#kaeru-}\",
+    system_ext_specific: true,
+    relative_install_path: \"aera-plugins/$id\",
+    srcs: [
+        \"$id/plugin.json\",
+        \"$id/runtime.xz\",
+    ],
+}
+"
+        required+="        \"kaeru_aera_plugin_${id#kaeru-}\",
+"
+        echo "  staged $id"
+    done
+    printf '%s' "// Generated by frogger-build/aera-plugins.sh build; do not edit by hand.
+// SPDX-License-Identifier: Apache-2.0
+// Ryū KaeruOS AERA recovery plugins, installed to /system_ext/etc/aera-plugins/<id>/.
+
+phony {
+    name: \"kaeru_aera_plugins\",
+    required: [
+$required    ],
+}
+$modules" > "$ROM_PREBUILT/Android.bp"
 }
 
 step_fetch() {
@@ -250,8 +316,9 @@ step_install() {
 
 case "${1:-}" in
     build) step_build ;;
+    stage) step_stage ;;
     fetch) step_fetch "$@" ;;
     install) step_install ;;
     all) step_build; step_fetch fetch core; step_install ;;
-    *) sed -n '2,10p' "$0"; exit 2 ;;
+    *) sed -n '2,12p' "$0"; exit 2 ;;
 esac
