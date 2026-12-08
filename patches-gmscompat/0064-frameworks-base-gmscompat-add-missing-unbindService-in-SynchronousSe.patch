@@ -1,0 +1,33 @@
+From 224f31a713fc6b95134a36b2c6ce584d0e04226c Mon Sep 17 00:00:00 2001
+From: Dmitry Muhomor <muhomor.dmitry@gmail.com>
+Date: Thu, 15 Oct 2026 15:19:21 +0000
+Subject: [PATCH 64/89] gmscompat: add missing unbindService() in
+ SynchronousServiceBinding
+
+(cherry picked from commit 1ead428547099c4af83882673f26bd166f3232d2)
+---
+ .../gmscompat/util/SynchronousServiceBinding.java     | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/frameworks/base/core/java/com/android/internal/gmscompat/util/SynchronousServiceBinding.java b/frameworks/base/core/java/com/android/internal/gmscompat/util/SynchronousServiceBinding.java
+index 0373b4e6ecf5..9709bf422456 100644
+--- a/frameworks/base/core/java/com/android/internal/gmscompat/util/SynchronousServiceBinding.java
++++ b/frameworks/base/core/java/com/android/internal/gmscompat/util/SynchronousServiceBinding.java
+@@ -191,8 +191,15 @@ public abstract class SynchronousServiceBinding<T> implements IBinder.DeathRecip
+                 if (isPermanent) {
+                     bindFlags |= Context.BIND_ABOVE_CLIENT;
+                 }
+-                boolean bound = context.bindServiceAsUser(serviceIntent, connection, bindFlags,
+-                        serviceConnectionHandler, context.getUser());
++                boolean bound;
++                try {
++                    bound = context.bindServiceAsUser(serviceIntent, connection, bindFlags,
++                            serviceConnectionHandler, context.getUser());
++                } catch (SecurityException e) {
++                    Log.e(logTag, "", e);
++                    context.unbindService(connection);
++                    throw e;
++                }
+                 if (!bound) {
+                     Log.e(logTag, "bindService() failed");
+                     context.unbindService(connection);

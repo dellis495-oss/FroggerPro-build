@@ -1,0 +1,33 @@
+From c1cd708d8709d73d1d6211914e19bd4914b80daf Mon Sep 17 00:00:00 2001
+From: Reaps <reaper@reapingonline.org>
+Date: Tue, 8 Dec 2026 01:26:36 -0500
+Subject: [PATCH 78/89] =?UTF-8?q?Ry=C5=AB=20KaeruOS:=20drop=20@Protected?=
+ =?UTF-8?q?=20from=20ALLOW=5FDISABLING=5FHARDENING=5FVIA=5FAPP=5FCOMPAT=5F?=
+ =?UTF-8?q?CONFIG?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+@Protected and KnownSystemPackage come from GrapheneOS e87c93a265e3
+(SettingsProvider access restriction), which isn't ported. App compat
+config is stubbed on KaeruOS (AppCompatConf), so the setting is unused
+and stays an ordinary Settings.Global key.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I404af787de8b9fe74549fb0dc30cf5a802b681fb
+---
+ core/java/android/provider/Settings.java | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/frameworks/base/core/java/android/provider/Settings.java b/frameworks/base/core/java/android/provider/Settings.java
+index ff96e4bb4118..653a4abe1ebc 100644
+--- a/frameworks/base/core/java/android/provider/Settings.java
++++ b/frameworks/base/core/java/android/provider/Settings.java
+@@ -14397,7 +14397,6 @@ public final class Settings {
+         // ExtSettings BEGIN
+ 
+         /** @hide */
+-        @Protected(restrictReads = false, readWrite = KnownSystemPackage.SETTINGS)
+         public static final String ALLOW_DISABLING_HARDENING_VIA_APP_COMPAT_CONFIG =
+                 "allow_automatic_pkg_hardening_config"; // historical name
+ 

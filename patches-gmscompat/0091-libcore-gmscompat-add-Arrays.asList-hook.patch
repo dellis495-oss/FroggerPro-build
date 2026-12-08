@@ -1,0 +1,48 @@
+From 6a27691bbff92dcfeaf750e5586522a0457890f3 Mon Sep 17 00:00:00 2001
+From: Dmitry Muhomor <muhomor.dmitry@gmail.com>
+Date: Mon, 31 Mar 2025 10:21:03 +0300
+Subject: [PATCH 91/93] gmscompat: add Arrays.asList() hook
+
+(cherry picked from commit cf133d4436e05ba1740763c5923e1190dc1550e1)
+---
+ api/module-lib-current.txt                 | 4 ++++
+ ojluni/src/main/java/java/util/Arrays.java | 8 ++++++++
+ 2 files changed, 12 insertions(+)
+
+diff --git a/libcore/api/module-lib-current.txt b/libcore/api/module-lib-current.txt
+index d58dae45c67..f5292d681be 100644
+--- a/libcore/api/module-lib-current.txt
++++ b/libcore/api/module-lib-current.txt
+@@ -567,6 +567,10 @@ package java.text {
+ 
+ package java.util {
+ 
++  public final class Arrays {
++    field public static java.util.function.UnaryOperator<Object[]> asListHook;
++  }
++
+   public class LinkedHashMap<K, V> extends java.util.HashMap<K, V> implements java.util.Map<K, V> java.util.SequencedMap<K, V> {
+     method public java.util.Map.Entry<K, V> eldest();
+   }
+diff --git a/libcore/ojluni/src/main/java/java/util/Arrays.java b/libcore/ojluni/src/main/java/java/util/Arrays.java
+index aec04497f91..9e8df518d06 100644
+--- a/libcore/ojluni/src/main/java/java/util/Arrays.java
++++ b/libcore/ojluni/src/main/java/java/util/Arrays.java
+@@ -4962,9 +4962,17 @@ public final class Arrays {
+     @SafeVarargs
+     @SuppressWarnings("varargs")
+     public static <T> List<T> asList(T... a) {
++        java.util.function.UnaryOperator<Object[]> hook = asListHook;
++        if (hook != null) {
++            a = (T[]) hook.apply(a);
++        }
+         return new ArrayList<>(a);
+     }
+ 
++    /** @hide */
++    @android.annotation.SystemApi(client = android.annotation.SystemApi.Client.MODULE_LIBRARIES)
++    public static java.util.function.UnaryOperator<Object[]> asListHook;
++
+     /**
+      * Since Android 15 Arrays.asList(...).toArray()'s component type is {@link Object},
+      * not the underlying array's elements type. So the following code will throw

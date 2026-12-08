@@ -1,0 +1,31 @@
+From 14a1d09722960febb1cfad49381e1201cfc992db Mon Sep 17 00:00:00 2001
+From: Dmitry Muhomor <muhomor.dmitry@gmail.com>
+Date: Mon, 7 Oct 2024 14:54:03 +0300
+Subject: [PATCH 76/89] add Bundle.toStringDeep()
+
+(cherry picked from commit e8593514a6e35a3008ef6eb6918407876b411597)
+---
+ core/java/android/os/Bundle.java | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/frameworks/base/core/java/android/os/Bundle.java b/frameworks/base/core/java/android/os/Bundle.java
+index a2bb4a02a9ee..db27dd5f41fa 100644
+--- a/frameworks/base/core/java/android/os/Bundle.java
++++ b/frameworks/base/core/java/android/os/Bundle.java
+@@ -1586,6 +1586,16 @@ public final class Bundle extends BaseBundle implements Cloneable, Parcelable {
+         return "Bundle[" + mMap.toString() + "]";
+     }
+ 
++    /**
++     * Same as {@link #toString()}, but unparcels the internal map if it isn't unparcelled already,
++     * which ensures that the internal map contents are included in the result.
++     * @hide
++     */
++    public String toStringDeep() {
++        unparcel((mFlags & FLAG_DEFUSABLE) != 0);
++        return toString();
++    }
++
+     /**
+      * @hide
+      */

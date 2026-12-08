@@ -1,0 +1,64 @@
+From 502c7da4529530f3851680dd90a74bd361158f20 Mon Sep 17 00:00:00 2001
+From: Reaps <reaper@reapingonline.org>
+Date: Tue, 8 Dec 2026 01:19:13 -0500
+Subject: [PATCH 75/89] zygote: let the build exempt packages from strict DCL
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+persist.kaeru.restrict_dcl (Ryū KaeruOS patch 0026) sets
+ONLY_USE_SYSTEM_OAT_FILES, which makes GmsCore, Play Store and their
+Dynamite modules run uncompiled. Add persist.kaeru.dcl_exempt_pkgs, a
+comma-separated package list (system_prop, like the other persist.kaeru.*
+props zygote reads) that keeps stock OAT behaviour. Empty by default, so
+builds that don't set it behave as before; the sandboxed GApps mode sets
+its default for the GMS packages.
+
+Change-Id: Ia48f6bb50900b15ed5d9b2fa4bd2c7b2b72915bb
+---
+ core/java/com/android/internal/os/Zygote.java | 25 ++++++++++++++++++-
+ 1 file changed, 24 insertions(+), 1 deletion(-)
+
+diff --git a/frameworks/base/core/java/com/android/internal/os/Zygote.java b/frameworks/base/core/java/com/android/internal/os/Zygote.java
+index 8b8edf6630b1..ea60aeb8b54b 100644
+--- a/frameworks/base/core/java/com/android/internal/os/Zygote.java
++++ b/frameworks/base/core/java/com/android/internal/os/Zygote.java
+@@ -1095,7 +1095,7 @@ public final class Zygote {
+ 
+         boolean disableJit = SystemProperties.getBoolean("persist.kaeru.disable_jit", false);
+         boolean restrictDcl = SystemProperties.getBoolean("persist.kaeru.restrict_dcl", false)
+-                && !isKaeruTrusted;
++                && !isKaeruTrusted && !isDclExemptPackage(pkg);
+ 
+         // Per-package overrides in /data/system/kaeru_exploit_prot.list:
+         //   <package> [jit=on|off] [dcl=strict|normal]
+@@ -1145,6 +1145,29 @@ public final class Zygote {
+         }
+     }
+ 
++    /**
++     * Ryū KaeruOS: packages exempt from persist.kaeru.restrict_dcl, from the comma-separated
++     * property persist.kaeru.dcl_exempt_pkgs (default set by the build, e.g. for sandboxed Google
++     * Play). Unset means no exemptions. A per-package "dcl=strict" override still wins.
++     * Matching is by package name only: an exempt name just regains the stock (non-strict) OAT
++     * behaviour, it gets no extra privilege.
++     */
++    private static boolean isDclExemptPackage(String pkg) {
++        if (pkg.isEmpty()) {
++            return false;
++        }
++        final String list = SystemProperties.get("persist.kaeru.dcl_exempt_pkgs", "");
++        if (list.isEmpty()) {
++            return false;
++        }
++        for (String p : list.split(",")) {
++            if (pkg.equals(p.trim())) {
++                return true;
++            }
++        }
++        return false;
++    }
++
+     /**
+      * Applies zygote security policy.
+      * Based on the credentials of the process issuing a zygote command:

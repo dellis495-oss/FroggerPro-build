@@ -1,0 +1,197 @@
+From 1a8420594c635971348f57c53aadb98191712cde Mon Sep 17 00:00:00 2001
+From: Dmitry Muhomor <muhomor.dmitry@gmail.com>
+Date: Mon, 18 Dec 2023 14:53:20 +0200
+Subject: [PATCH 81/89] aauto: define a restricted version of the MANAGE_USB
+ permission
+
+(cherry picked from commit 32d6f90a8ea129ecb66bea6e79d7e34747acf1ea)
+---
+ .../android/hardware/usb/IUsbManager.aidl     |  8 ++--
+ core/res/AndroidManifest.xml                  |  4 ++
+ .../com/android/server/usb/UsbService.java    | 45 ++++++++++++++++---
+ .../server/usb/UsbUserPermissionManager.java  | 13 ++++++
+ 4 files changed, 59 insertions(+), 11 deletions(-)
+
+diff --git a/frameworks/base/core/java/android/hardware/usb/IUsbManager.aidl b/frameworks/base/core/java/android/hardware/usb/IUsbManager.aidl
+index 31c4bb9a846b..8c6997a3f7a5 100644
+--- a/frameworks/base/core/java/android/hardware/usb/IUsbManager.aidl
++++ b/frameworks/base/core/java/android/hardware/usb/IUsbManager.aidl
+@@ -163,14 +163,14 @@ interface IUsbManager
+     boolean isUvcGadgetSupportEnabled();
+ 
+     /* Sets the current USB function. */
+-    @EnforcePermission("MANAGE_USB")
++    @EnforcePermission(anyOf={"MANAGE_USB", "MANAGE_USB_ANDROID_AUTO"})
+     void setCurrentFunctions(long functions, int operationId);
+ 
+     /* Compatibility version of setCurrentFunctions(long). */
+     void setCurrentFunction(String function, boolean usbDataUnlocked, int operationId);
+ 
+     /* Gets the current USB functions. */
+-    @EnforcePermission("MANAGE_USB")
++    @EnforcePermission(anyOf={"MANAGE_USB", "MANAGE_USB_ANDROID_AUTO"})
+     long getCurrentFunctions();
+ 
+     /* Gets the current USB Speed. */
+@@ -192,7 +192,7 @@ interface IUsbManager
+     long getScreenUnlockedFunctions();
+ 
+     /* Resets the USB gadget. */
+-    @EnforcePermission("MANAGE_USB")
++    @EnforcePermission(anyOf={"MANAGE_USB", "MANAGE_USB_ANDROID_AUTO"})
+     void resetUsbGadget();
+ 
+     /* Resets the USB port. */
+@@ -216,7 +216,7 @@ interface IUsbManager
+     ParcelFileDescriptor getControlFd(long function);
+ 
+     /* Gets the list of USB ports. */
+-    @EnforcePermission("MANAGE_USB")
++    @EnforcePermission(anyOf={"MANAGE_USB", "MANAGE_USB_ANDROID_AUTO"})
+     List<ParcelableUsbPort> getPorts();
+ 
+     /* Gets the status of the specified USB port. */
+diff --git a/frameworks/base/core/res/AndroidManifest.xml b/frameworks/base/core/res/AndroidManifest.xml
+index 2e91a0c8f79f..7fb784699361 100644
+--- a/frameworks/base/core/res/AndroidManifest.xml
++++ b/frameworks/base/core/res/AndroidManifest.xml
+@@ -3262,6 +3262,10 @@
+     <permission android:name="android.permission.MANAGE_USB"
+         android:protectionLevel="signature|privileged" />
+ 
++    <!--- @hide -->
++    <permission android:name="android.permission.MANAGE_USB_ANDROID_AUTO"
++        android:protectionLevel="internal" />
++
+     <!-- Allows an application to manage app accesses for peripheral serial ports
+          @hide -->
+     <permission android:name="android.permission.MANAGE_SERIAL_PORTS"
+diff --git a/frameworks/base/services/usb/java/com/android/server/usb/UsbService.java b/frameworks/base/services/usb/java/com/android/server/usb/UsbService.java
+index ce7ae67f7508..bdf9838ecf13 100644
+--- a/frameworks/base/services/usb/java/com/android/server/usb/UsbService.java
++++ b/frameworks/base/services/usb/java/com/android/server/usb/UsbService.java
+@@ -443,6 +443,19 @@ public class UsbService extends IUsbManager.Stub {
+         }
+     }
+ 
++    private void enforceCallingOrSelfManageUsbOrAndroidAuto(String message) {
++        try {
++            mContext.enforceCallingOrSelfPermission(android.Manifest.permission.MANAGE_USB, message);
++        } catch (SecurityException se) {
++            String aautoPerm = android.Manifest.permission.MANAGE_USB_ANDROID_AUTO;
++            if (mContext.checkCallingPermission(aautoPerm) == PackageManager.PERMISSION_GRANTED) {
++                return;
++            }
++
++            throw se;
++        }
++    }
++
+     /* Returns a list of all currently attached USB devices (host mdoe) */
+     @Override
+     public void getDeviceList(Bundle devices) {
+@@ -940,7 +953,11 @@ public class UsbService extends IUsbManager.Stub {
+         }
+     }
+ 
+-    @android.annotation.EnforcePermission(android.Manifest.permission.MANAGE_USB)
++    @android.annotation.EnforcePermission(anyOf = {
++            android.Manifest.permission.MANAGE_USB,
++            /** @see android.hardware.usb.UsbManager#setCurrentFunctions # */
++            android.Manifest.permission.MANAGE_USB_ANDROID_AUTO,
++    })
+     @Override
+     public void setCurrentFunctions(long functions, int operationId) {
+         setCurrentFunctions_enforcePermission();
+@@ -964,7 +981,11 @@ public class UsbService extends IUsbManager.Stub {
+         return SystemProperties.getBoolean("ro.usb.uvc.enabled", false);
+     }
+ 
+-    @android.annotation.EnforcePermission(android.Manifest.permission.MANAGE_USB)
++    @android.annotation.EnforcePermission(anyOf = {
++            android.Manifest.permission.MANAGE_USB,
++            /** @see android.hardware.usb.UsbManager#getCurrentFunctions */
++            android.Manifest.permission.MANAGE_USB_ANDROID_AUTO,
++    })
+     @Override
+     public long getCurrentFunctions() {
+         getCurrentFunctions_enforcePermission();
+@@ -1018,7 +1039,11 @@ public class UsbService extends IUsbManager.Stub {
+         }
+     }
+ 
+-    @android.annotation.EnforcePermission(android.Manifest.permission.MANAGE_USB)
++    @android.annotation.EnforcePermission(anyOf = {
++            android.Manifest.permission.MANAGE_USB,
++            /** @see android.hardware.usb.UsbManager#resetUsbGadget */
++            android.Manifest.permission.MANAGE_USB_ANDROID_AUTO,
++    })
+     @Override
+     public void resetUsbGadget() {
+         resetUsbGadget_enforcePermission();
+@@ -1039,7 +1064,8 @@ public class UsbService extends IUsbManager.Stub {
+                 + operationId);
+         Objects.requireNonNull(callback, "resetUsbPort: callback must not be null. opId:"
+                 + operationId);
+-        mContext.enforceCallingOrSelfPermission(android.Manifest.permission.MANAGE_USB, null);
++        /** @see android.hardware.usb.UsbManager#resetUsbPort */
++        enforceCallingOrSelfManageUsbOrAndroidAuto(null);
+ 
+         final long ident = Binder.clearCallingIdentity();
+ 
+@@ -1058,7 +1084,10 @@ public class UsbService extends IUsbManager.Stub {
+         }
+     }
+ 
+-    @android.annotation.EnforcePermission(android.Manifest.permission.MANAGE_USB)
++    @android.annotation.EnforcePermission(anyOf = {
++            android.Manifest.permission.MANAGE_USB,
++            android.Manifest.permission.MANAGE_USB_ANDROID_AUTO,
++    })
+     @Override
+     public List<ParcelableUsbPort> getPorts() {
+         getPorts_enforcePermission();
+@@ -1087,7 +1116,8 @@ public class UsbService extends IUsbManager.Stub {
+     @Override
+     public UsbPortStatus getPortStatus(String portId) {
+         Objects.requireNonNull(portId, "portId must not be null");
+-        mContext.enforceCallingOrSelfPermission(android.Manifest.permission.MANAGE_USB, null);
++        /** @see android.hardware.usb.UsbManager#getPortStatus  */
++        enforceCallingOrSelfManageUsbOrAndroidAuto(null);
+ 
+         final long ident = Binder.clearCallingIdentity();
+         try {
+@@ -1115,7 +1145,8 @@ public class UsbService extends IUsbManager.Stub {
+     public void setPortRoles(String portId, int powerRole, int dataRole) {
+         Objects.requireNonNull(portId, "portId must not be null");
+         UsbPort.checkRoles(powerRole, dataRole);
+-        mContext.enforceCallingOrSelfPermission(android.Manifest.permission.MANAGE_USB, null);
++        /** @see android.hardware.usb.UsbManager#setPortRoles */
++        enforceCallingOrSelfManageUsbOrAndroidAuto(null);
+ 
+         final long ident = Binder.clearCallingIdentity();
+         try {
+diff --git a/frameworks/base/services/usb/java/com/android/server/usb/UsbUserPermissionManager.java b/frameworks/base/services/usb/java/com/android/server/usb/UsbUserPermissionManager.java
+index 8ff80c07e15e..6c88b5164814 100644
+--- a/frameworks/base/services/usb/java/com/android/server/usb/UsbUserPermissionManager.java
++++ b/frameworks/base/services/usb/java/com/android/server/usb/UsbUserPermissionManager.java
+@@ -512,6 +512,19 @@ class UsbUserPermissionManager {
+      * @return {@code true} if caller has permssion
+      */
+     boolean hasPermission(@NonNull UsbAccessory accessory, String packageName, int pid, int uid) {
++        // keep in sync with res/xml/car_usb_accessory_filter.xml inside Android Auto
++        if ("Android".equals(accessory.getManufacturer())) {
++            switch (accessory.getModel()) {
++                case "Android", "Android Auto", "Android Open Automotive Protocol" -> {
++                    String perm = android.Manifest.permission.MANAGE_USB_ANDROID_AUTO;
++                    if (mContext.checkPermission(perm, pid, uid) == PackageManager.PERMISSION_GRANTED) {
++                        Slog.d(TAG, "allowed Android Auto access to " + accessory);
++                        return true;
++                    }
++                }
++            }
++        }
++
+         if (android.hardware.usb.flags.Flags.enablePersistentUsbDevicePermissions()) {
+             return hasPermissionInternal(accessory, packageName, pid, uid);
+         } else {

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Ryū KaeruOS: GmsCompat for FROGGER_GAPPS=sandboxed.
+     Use this INSTEAD of place-gmscompat.sh once the kaeru-17 branch of
+     /home/reaper/frogger/gmscompat-port/GmsCompat has been pushed to a fork.
+     Copy to .repo/local_manifests/gmscompat.xml, fill in the fork, then
+     `repo sync packages/apps/GmsCompat`.
+     Remove a place-gmscompat.sh clone first (place-gmscompat.sh --remove). -->
+<manifest>
+  <remote name="kaeru-gmscompat"
+          fetch="https://github.com/FORK_OWNER" />
+
+  <project path="packages/apps/GmsCompat"
+           name="FORK_REPO_NAME"
+           remote="kaeru-gmscompat"
+           revision="kaeru-17" />
+</manifest>

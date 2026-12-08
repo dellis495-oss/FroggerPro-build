@@ -1,0 +1,124 @@
+From f7c9659ed1cbfbb3b8b7b208ce8dd6d53272f34c Mon Sep 17 00:00:00 2001
+From: Reaps <reaper@reapingonline.org>
+Date: Tue, 8 Dec 2026 01:19:12 -0500
+Subject: [PATCH 74/89] gmscompat: don't crash when GmsCompatLib isn't
+ installed
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Ryū KaeruOS builds without the GmsCompat apps (FROGGER_GAPPS=none or
+sideload) still carry the framework side of gmscompat. Upstream calls
+GmsCompatLib.init() in every app that has the Play services client library
+metadata, and init() throws when app.grapheneos.gmscompat.lib is missing.
+
+Add GmsCompatLib.isInstalled() and tryInit(). Client apps skip client
+compat when the lib is absent; GMS packages leave GmsCompat off and run as
+on stock LineageOS. Behaviour is unchanged when the lib is installed.
+
+Change-Id: Iaa3e04f508ae66844c37deffa97a2d3aeea55c1e
+---
+ .../android/app/compat/gms/GmsCompat.java     | 10 +++++-
+ .../internal/gmscompat/GmsCompatLib.java      | 36 +++++++++++++++++--
+ 2 files changed, 43 insertions(+), 3 deletions(-)
+
+diff --git a/frameworks/base/core/java/android/app/compat/gms/GmsCompat.java b/frameworks/base/core/java/android/app/compat/gms/GmsCompat.java
+index 24788c02c0e5..fe1486920c44 100644
+--- a/frameworks/base/core/java/android/app/compat/gms/GmsCompat.java
++++ b/frameworks/base/core/java/android/app/compat/gms/GmsCompat.java
+@@ -125,6 +125,10 @@ public final class GmsCompat {
+             String processName = Application.getProcessName();
+             if (isGmsCompatProcess(processName)) {
+                 isInGmsCompatProcess = true;
++            } else if (!GmsCompatLib.isInstalled(appCtx)) {
++                // Ryū KaeruOS: this build doesn't ship the GmsCompat apps (FROGGER_GAPPS is not
++                // "sandboxed"). Leave GmsCompat off; the package runs as on stock LineageOS.
++                Log.e(TAG, "GmsCompatLib is missing, not enabling GmsCompat for " + processName);
+             } else {
+                 isGmsCompatEnabled = true;
+                 GmsHooks.init(appCtx, appInfo.packageName, processName);
+@@ -135,7 +139,11 @@ public final class GmsCompat {
+                 appInfoExt.hasFlag(AppInfoExtFlag.HAS_GMSCORE_CLIENT_LIBRARY);
+ 
+         if (isEligibleForClientCompat && GmsCompatLib.get() == null) {
+-            GmsCompatLib.init(appCtx, Application.getProcessName());
++            // Ryū KaeruOS: tryInit() instead of init(): don't crash every app that bundles the
++            // Play services client library when GmsCompatLib isn't part of this build.
++            if (!GmsCompatLib.tryInit(appCtx, Application.getProcessName())) {
++                isEligibleForClientCompat = false;
++            }
+         }
+ 
+         if (GmsCompat.isClientOfGmsCore()) {
+diff --git a/frameworks/base/core/java/com/android/internal/gmscompat/GmsCompatLib.java b/frameworks/base/core/java/com/android/internal/gmscompat/GmsCompatLib.java
+index 78f60cba5dd4..96622633652c 100644
+--- a/frameworks/base/core/java/com/android/internal/gmscompat/GmsCompatLib.java
++++ b/frameworks/base/core/java/com/android/internal/gmscompat/GmsCompatLib.java
+@@ -2,17 +2,47 @@ package com.android.internal.gmscompat;
+ 
+ import android.content.Context;
+ import android.content.pm.PackageManager;
++import android.util.Log;
+ 
+ import com.android.internal.util.Preconditions;
+ 
+ public class GmsCompatLib {
++    private static final String TAG = "GmsCompatLib";
++    /** @hide */
++    public static final String PACKAGE_NAME = "app.grapheneos.gmscompat.lib";
++
+     private static IGmsCompatLib instance;
+ 
+     public static IGmsCompatLib get() {
+         return instance;
+     }
+ 
++    /**
++     * Ryū KaeruOS: whether the GmsCompatLib package is installed on the system image. Builds
++     * without the GmsCompat apps (e.g. FROGGER_GAPPS=none/sideload) must not crash in
++     * {@link #init}.
++     */
++    public static boolean isInstalled(Context ctx) {
++        try {
++            ctx.getPackageManager().getApplicationInfo(PACKAGE_NAME,
++                    PackageManager.ApplicationInfoFlags.of(PackageManager.MATCH_SYSTEM_ONLY));
++            return true;
++        } catch (PackageManager.NameNotFoundException e) {
++            return false;
++        }
++    }
++
+     public static void init(Context appContext, String processName) {
++        if (!tryInit(appContext, processName)) {
++            throw new IllegalStateException(PACKAGE_NAME + " is not installed");
++        }
++    }
++
++    /**
++     * Ryū KaeruOS: like {@link #init}, but returns false instead of throwing when the
++     * GmsCompatLib package is not installed.
++     */
++    public static boolean tryInit(Context appContext, String processName) {
+         Preconditions.checkState(instance == null);
+ 
+         Context libCtx;
+@@ -20,9 +50,10 @@ public class GmsCompatLib {
+             int flags = Context.CONTEXT_INCLUDE_CODE
+                     // GmsCompatLib is part of system image
+                     | Context.CONTEXT_IGNORE_SECURITY;
+-            libCtx = appContext.createPackageContext("app.grapheneos.gmscompat.lib", flags);
++            libCtx = appContext.createPackageContext(PACKAGE_NAME, flags);
+         } catch (PackageManager.NameNotFoundException e) {
+-            throw new IllegalStateException(e);
++            Log.w(TAG, PACKAGE_NAME + " is not installed, GmsCompat client compat is disabled");
++            return false;
+         }
+ 
+         IGmsCompatLib lib;
+@@ -34,5 +65,6 @@ public class GmsCompatLib {
+         }
+         instance = lib;
+         lib.init(appContext, libCtx, processName);
++        return true;
+     }
+ }

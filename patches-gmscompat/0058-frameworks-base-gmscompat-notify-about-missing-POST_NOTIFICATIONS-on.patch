@@ -1,0 +1,26 @@
+From 4be369c137f108e07e7639f6e336f2b3ec0c8a65 Mon Sep 17 00:00:00 2001
+From: Dmitry Muhomor <muhomor.dmitry@gmail.com>
+Date: Tue, 4 Aug 2026 08:22:20 +0000
+Subject: [PATCH 58/89] gmscompat: notify about missing POST_NOTIFICATIONS only
+ for GmsCore
+
+Other GMS components (e.g. Play Store) handle lack of POST_NOTIFICATIONS themselves.
+
+(cherry picked from commit 53ccd09f4c9c5ddf1181c18a728b1ed93f370cf0)
+---
+ core/java/android/app/NotificationManager.java | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/frameworks/base/core/java/android/app/NotificationManager.java b/frameworks/base/core/java/android/app/NotificationManager.java
+index 30e6cf239d0b..2556da6f6486 100644
+--- a/frameworks/base/core/java/android/app/NotificationManager.java
++++ b/frameworks/base/core/java/android/app/NotificationManager.java
+@@ -923,7 +923,7 @@ public class NotificationManager {
+             @CanBeALL @CanBeCURRENT UserHandle user)
+     {
+         if (GmsCompat.isEnabled()) {
+-            if (!GmsCompat.hasPermission(Manifest.permission.POST_NOTIFICATIONS)) {
++            if (GmsCompat.isGmsCore() && !GmsCompat.hasPermission(Manifest.permission.POST_NOTIFICATIONS)) {
+                 String pkg = GmsCompat.appContext().getPackageName();
+                 try {
+                     GmsCompatApp.iGms2Gca().showMissingPostNotifsPermissionNotification(pkg);

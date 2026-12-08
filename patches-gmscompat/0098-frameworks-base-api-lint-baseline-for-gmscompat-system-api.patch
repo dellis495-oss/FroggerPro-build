@@ -1,0 +1,764 @@
+--- a/frameworks/base/core/api/system-lint-baseline.txt
++++ b/frameworks/base/core/api/system-lint-baseline.txt
+@@ -2395,3 +2395,723 @@
+ 
+ UserHandle: android.telecom.TelecomManager#isInSelfManagedCall(String, android.os.UserHandle):
+     When a method overload is needed to target a specific UserHandle, callers should be directed to use Context.createPackageContextAsUser() and re-obtain the relevant Manager, and no new API should be added
++
++
++UnflaggedApi: android.Manifest.permission#BLUETOOTH_PRIVILEGED_ANDROID_AUTO:
++    New API must be flagged with @FlaggedApi: field android.Manifest.permission.BLUETOOTH_PRIVILEGED_ANDROID_AUTO
++
++
++UnflaggedApi: android.Manifest.permission#READ_PRIVILEGED_PHONE_STATE_ANDROID_AUTO:
++    New API must be flagged with @FlaggedApi: field android.Manifest.permission.READ_PRIVILEGED_PHONE_STATE_ANDROID_AUTO
++
++
++UnflaggedApi: android.Manifest.permission#WIFI_PRIVILEGED_ANDROID_AUTO:
++    New API must be flagged with @FlaggedApi: field android.Manifest.permission.WIFI_PRIVILEGED_ANDROID_AUTO
++
++
++UnflaggedApi: android.app.compat.gms.AndroidAutoPackageFlag:
++    New API must be flagged with @FlaggedApi: class android.app.compat.gms.AndroidAutoPackageFlag
++
++
++UnflaggedApi: android.app.compat.gms.AndroidAutoPackageFlag#GRANT_AUDIO_ROUTING_PERM:
++    New API must be flagged with @FlaggedApi: field android.app.compat.gms.AndroidAutoPackageFlag.GRANT_AUDIO_ROUTING_PERM
++
++
++UnflaggedApi: android.app.compat.gms.AndroidAutoPackageFlag#GRANT_PERMS_FOR_ANDROID_AUTO_PHONE_CALLS:
++    New API must be flagged with @FlaggedApi: field android.app.compat.gms.AndroidAutoPackageFlag.GRANT_PERMS_FOR_ANDROID_AUTO_PHONE_CALLS
++
++
++UnflaggedApi: android.app.compat.gms.AndroidAutoPackageFlag#GRANT_PERMS_FOR_WIRED_ANDROID_AUTO:
++    New API must be flagged with @FlaggedApi: field android.app.compat.gms.AndroidAutoPackageFlag.GRANT_PERMS_FOR_WIRED_ANDROID_AUTO
++
++
++UnflaggedApi: android.app.compat.gms.AndroidAutoPackageFlag#GRANT_PERMS_FOR_WIRELESS_ANDROID_AUTO:
++    New API must be flagged with @FlaggedApi: field android.app.compat.gms.AndroidAutoPackageFlag.GRANT_PERMS_FOR_WIRELESS_ANDROID_AUTO
++
++
++UnflaggedApi: android.app.compat.gms.GmsCompat:
++    New API must be flagged with @FlaggedApi: class android.app.compat.gms.GmsCompat
++
++
++UnflaggedApi: android.app.compat.gms.GmsCompat#catchOrRethrow(SecurityException):
++    New API must be flagged with @FlaggedApi: method android.app.compat.gms.GmsCompat.catchOrRethrow(SecurityException)
++
++
++UnflaggedApi: android.app.compat.gms.GmsCompat#hasPermission(String):
++    New API must be flagged with @FlaggedApi: method android.app.compat.gms.GmsCompat.hasPermission(String)
++
++
++UnflaggedApi: android.app.compat.gms.GmsCompat#isAndroidAuto():
++    New API must be flagged with @FlaggedApi: method android.app.compat.gms.GmsCompat.isAndroidAuto()
++
++
++UnflaggedApi: android.app.compat.gms.GmsCompat#isEnabled():
++    New API must be flagged with @FlaggedApi: method android.app.compat.gms.GmsCompat.isEnabled()
++
++
++UnflaggedApi: android.app.compat.gms.GmsCompat#isEnabledFor(String, int):
++    New API must be flagged with @FlaggedApi: method android.app.compat.gms.GmsCompat.isEnabledFor(String,int)
++
++
++UnflaggedApi: android.app.compat.gms.GmsCompat#isEnabledFor(android.content.pm.ApplicationInfo):
++    New API must be flagged with @FlaggedApi: method android.app.compat.gms.GmsCompat.isEnabledFor(android.content.pm.ApplicationInfo)
++
++
++UnflaggedApi: android.app.compat.gms.GmsUtils:
++    New API must be flagged with @FlaggedApi: class android.app.compat.gms.GmsUtils
++
++
++UnflaggedApi: android.app.compat.gms.GmsUtils#createAppPlayStoreIntent(String):
++    New API must be flagged with @FlaggedApi: method android.app.compat.gms.GmsUtils.createAppPlayStoreIntent(String)
++
++
++UnflaggedApi: android.content.Context#getUser():
++    New API must be flagged with @FlaggedApi: method android.content.Context.getUser()
++
++
++UnflaggedApi: android.content.pm.AppPermissionUtils:
++    New API must be flagged with @FlaggedApi: class android.content.pm.AppPermissionUtils
++
++
++UnflaggedApi: android.content.pm.AppPermissionUtils#shouldSkipPermissionRequestDialog(android.content.pm.GosPackageState, String):
++    New API must be flagged with @FlaggedApi: method android.content.pm.AppPermissionUtils.shouldSkipPermissionRequestDialog(android.content.pm.GosPackageState,String)
++
++
++UnflaggedApi: android.content.pm.AppPermissionUtils#shouldSpoofPermissionRequestResult(android.content.pm.GosPackageState, String):
++    New API must be flagged with @FlaggedApi: method android.content.pm.AppPermissionUtils.shouldSpoofPermissionRequestResult(android.content.pm.GosPackageState,String)
++
++
++UnflaggedApi: android.content.pm.ApplicationInfo#ext():
++    New API must be flagged with @FlaggedApi: method android.content.pm.ApplicationInfo.ext()
++
++
++UnflaggedApi: android.content.pm.GosPackageState:
++    New API must be flagged with @FlaggedApi: class android.content.pm.GosPackageState
++
++
++UnflaggedApi: android.content.pm.GosPackageState#CREATOR:
++    New API must be flagged with @FlaggedApi: field android.content.pm.GosPackageState.CREATOR
++
++
++UnflaggedApi: android.content.pm.GosPackageState#contactScopes:
++    New API must be flagged with @FlaggedApi: field android.content.pm.GosPackageState.contactScopes
++
++
++UnflaggedApi: android.content.pm.GosPackageState#createEditor(String, android.os.UserHandle):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.createEditor(String,android.os.UserHandle)
++
++
++UnflaggedApi: android.content.pm.GosPackageState#createEditor(String, int):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.createEditor(String,int)
++
++
++UnflaggedApi: android.content.pm.GosPackageState#describeContents():
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.describeContents()
++
++
++UnflaggedApi: android.content.pm.GosPackageState#edit(String, android.os.UserHandle):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.edit(String,android.os.UserHandle)
++
++
++UnflaggedApi: android.content.pm.GosPackageState#edit(String, int):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.edit(String,int)
++
++
++UnflaggedApi: android.content.pm.GosPackageState#get(String, android.os.UserHandle):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.get(String,android.os.UserHandle)
++
++
++UnflaggedApi: android.content.pm.GosPackageState#get(String, int):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.get(String,int)
++
++
++UnflaggedApi: android.content.pm.GosPackageState#getForSelf(android.content.Context):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.getForSelf(android.content.Context)
++
++
++UnflaggedApi: android.content.pm.GosPackageState#hasDerivedFlag(int):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.hasDerivedFlag(int)
++
++
++UnflaggedApi: android.content.pm.GosPackageState#hasDerivedFlags(int):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.hasDerivedFlags(int)
++
++
++UnflaggedApi: android.content.pm.GosPackageState#hasFlag(int):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.hasFlag(int)
++
++
++UnflaggedApi: android.content.pm.GosPackageState#hasPackageFlag(int):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.hasPackageFlag(int)
++
++
++UnflaggedApi: android.content.pm.GosPackageState#isNone():
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.isNone()
++
++
++UnflaggedApi: android.content.pm.GosPackageState#storageScopes:
++    New API must be flagged with @FlaggedApi: field android.content.pm.GosPackageState.storageScopes
++
++
++UnflaggedApi: android.content.pm.GosPackageState#writeToParcel(android.os.Parcel, int):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.writeToParcel(android.os.Parcel,int)
++
++
++UnflaggedApi: android.content.pm.GosPackageState.Editor:
++    New API must be flagged with @FlaggedApi: class android.content.pm.GosPackageState.Editor
++
++
++UnflaggedApi: android.content.pm.GosPackageState.Editor#addFlag(int):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.Editor.addFlag(int)
++
++
++UnflaggedApi: android.content.pm.GosPackageState.Editor#addPackageFlag(int):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.Editor.addPackageFlag(int)
++
++
++UnflaggedApi: android.content.pm.GosPackageState.Editor#apply():
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.Editor.apply()
++
++
++UnflaggedApi: android.content.pm.GosPackageState.Editor#clearFlag(int):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.Editor.clearFlag(int)
++
++
++UnflaggedApi: android.content.pm.GosPackageState.Editor#clearPackageFlag(int):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.Editor.clearPackageFlag(int)
++
++
++UnflaggedApi: android.content.pm.GosPackageState.Editor#killUidAfterApply():
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.Editor.killUidAfterApply()
++
++
++UnflaggedApi: android.content.pm.GosPackageState.Editor#setContactScopes(byte[]):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.Editor.setContactScopes(byte[])
++
++
++UnflaggedApi: android.content.pm.GosPackageState.Editor#setFlagState(int, boolean):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.Editor.setFlagState(int,boolean)
++
++
++UnflaggedApi: android.content.pm.GosPackageState.Editor#setKillUidAfterApply(boolean):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.Editor.setKillUidAfterApply(boolean)
++
++
++UnflaggedApi: android.content.pm.GosPackageState.Editor#setNotifyUidAfterApply(boolean):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.Editor.setNotifyUidAfterApply(boolean)
++
++
++UnflaggedApi: android.content.pm.GosPackageState.Editor#setPackageFlagState(int, boolean):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.Editor.setPackageFlagState(int,boolean)
++
++
++UnflaggedApi: android.content.pm.GosPackageState.Editor#setStorageScopes(byte[]):
++    New API must be flagged with @FlaggedApi: method android.content.pm.GosPackageState.Editor.setStorageScopes(byte[])
++
++
++UnflaggedApi: android.content.pm.GosPackageStateFlag:
++    New API must be flagged with @FlaggedApi: class android.content.pm.GosPackageStateFlag
++
++
++UnflaggedApi: android.content.pm.GosPackageStateFlag#CONTACT_SCOPES_ENABLED:
++    New API must be flagged with @FlaggedApi: field android.content.pm.GosPackageStateFlag.CONTACT_SCOPES_ENABLED
++
++
++UnflaggedApi: android.content.pm.GosPackageStateFlag#STORAGE_SCOPES_ENABLED:
++    New API must be flagged with @FlaggedApi: field android.content.pm.GosPackageStateFlag.STORAGE_SCOPES_ENABLED
++
++
++UnflaggedApi: android.content.pm.SpecialRuntimePermAppUtils:
++    New API must be flagged with @FlaggedApi: class android.content.pm.SpecialRuntimePermAppUtils
++
++
++UnflaggedApi: android.ext.AppInfoExt:
++    New API must be flagged with @FlaggedApi: class android.ext.AppInfoExt
++
++
++UnflaggedApi: android.ext.AppInfoExt#AppInfoExt(int, int, long):
++    New API must be flagged with @FlaggedApi: constructor android.ext.AppInfoExt(int,int,long)
++
++
++UnflaggedApi: android.ext.AppInfoExt#CREATOR:
++    New API must be flagged with @FlaggedApi: field android.ext.AppInfoExt.CREATOR
++
++
++UnflaggedApi: android.ext.AppInfoExt#describeContents():
++    New API must be flagged with @FlaggedApi: method android.ext.AppInfoExt.describeContents()
++
++
++UnflaggedApi: android.ext.AppInfoExt#getInitialPackageId():
++    New API must be flagged with @FlaggedApi: method android.ext.AppInfoExt.getInitialPackageId()
++
++
++UnflaggedApi: android.ext.AppInfoExt#getPackageId():
++    New API must be flagged with @FlaggedApi: method android.ext.AppInfoExt.getPackageId()
++
++
++UnflaggedApi: android.ext.AppInfoExt#hasCompatChange(int):
++    New API must be flagged with @FlaggedApi: method android.ext.AppInfoExt.hasCompatChange(int)
++
++
++UnflaggedApi: android.ext.AppInfoExt#hasCompatConfig():
++    New API must be flagged with @FlaggedApi: method android.ext.AppInfoExt.hasCompatConfig()
++
++
++UnflaggedApi: android.ext.AppInfoExt#hasFlag(int):
++    New API must be flagged with @FlaggedApi: method android.ext.AppInfoExt.hasFlag(int)
++
++
++UnflaggedApi: android.ext.AppInfoExt#writeToParcel(android.os.Parcel, int):
++    New API must be flagged with @FlaggedApi: method android.ext.AppInfoExt.writeToParcel(android.os.Parcel,int)
++
++
++UnflaggedApi: android.ext.AppInfoExtFlag:
++    New API must be flagged with @FlaggedApi: class android.ext.AppInfoExtFlag
++
++
++UnflaggedApi: android.ext.AppInfoExtFlag#HAS_GMSCORE_CLIENT_LIBRARY:
++    New API must be flagged with @FlaggedApi: field android.ext.AppInfoExtFlag.HAS_GMSCORE_CLIENT_LIBRARY
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag:
++    New API must be flagged with @FlaggedApi: class android.ext.DerivedPackageFlag
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#DFLAGS_SET:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.DFLAGS_SET
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#EXPECTS_ACCESS_TO_MEDIA_FILES_ONLY:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.EXPECTS_ACCESS_TO_MEDIA_FILES_ONLY
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#EXPECTS_ALL_FILES_ACCESS:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.EXPECTS_ALL_FILES_ACCESS
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#EXPECTS_LEGACY_EXTERNAL_STORAGE:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.EXPECTS_LEGACY_EXTERNAL_STORAGE
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#EXPECTS_STORAGE_WRITE_ACCESS:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.EXPECTS_STORAGE_WRITE_ACCESS
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#HAS_ACCESS_MEDIA_LOCATION_DECLARATION:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.HAS_ACCESS_MEDIA_LOCATION_DECLARATION
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#HAS_GET_ACCOUNTS_DECLARATION:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.HAS_GET_ACCOUNTS_DECLARATION
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#HAS_MANAGE_EXTERNAL_STORAGE_DECLARATION:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.HAS_MANAGE_EXTERNAL_STORAGE_DECLARATION
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#HAS_MANAGE_MEDIA_DECLARATION:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.HAS_MANAGE_MEDIA_DECLARATION
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#HAS_READ_CONTACTS_DECLARATION:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.HAS_READ_CONTACTS_DECLARATION
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#HAS_READ_EXTERNAL_STORAGE_DECLARATION:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.HAS_READ_EXTERNAL_STORAGE_DECLARATION
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#HAS_READ_MEDIA_AUDIO_DECLARATION:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.HAS_READ_MEDIA_AUDIO_DECLARATION
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#HAS_READ_MEDIA_IMAGES_DECLARATION:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.HAS_READ_MEDIA_IMAGES_DECLARATION
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#HAS_READ_MEDIA_VIDEO_DECLARATION:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.HAS_READ_MEDIA_VIDEO_DECLARATION
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#HAS_READ_MEDIA_VISUAL_USER_SELECTED_DECLARATION:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.HAS_READ_MEDIA_VISUAL_USER_SELECTED_DECLARATION
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#HAS_WRITE_CONTACTS_DECLARATION:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.HAS_WRITE_CONTACTS_DECLARATION
++
++
++UnflaggedApi: android.ext.DerivedPackageFlag#HAS_WRITE_EXTERNAL_STORAGE_DECLARATION:
++    New API must be flagged with @FlaggedApi: field android.ext.DerivedPackageFlag.HAS_WRITE_EXTERNAL_STORAGE_DECLARATION
++
++
++UnflaggedApi: android.ext.KnownSystemPackage:
++    New API must be flagged with @FlaggedApi: class android.ext.KnownSystemPackage
++
++
++UnflaggedApi: android.ext.KnownSystemPackage#SETTINGS:
++    New API must be flagged with @FlaggedApi: field android.ext.KnownSystemPackage.SETTINGS
++
++
++UnflaggedApi: android.ext.KnownSystemPackage#SETUP_WIZARD:
++    New API must be flagged with @FlaggedApi: field android.ext.KnownSystemPackage.SETUP_WIZARD
++
++
++UnflaggedApi: android.ext.KnownSystemPackage#SHELL:
++    New API must be flagged with @FlaggedApi: field android.ext.KnownSystemPackage.SHELL
++
++
++UnflaggedApi: android.ext.KnownSystemPackage#SYSTEM_UI:
++    New API must be flagged with @FlaggedApi: field android.ext.KnownSystemPackage.SYSTEM_UI
++
++
++UnflaggedApi: android.ext.KnownSystemPackages:
++    New API must be flagged with @FlaggedApi: class android.ext.KnownSystemPackages
++
++
++UnflaggedApi: android.ext.KnownSystemPackages#contactsProvider:
++    New API must be flagged with @FlaggedApi: field android.ext.KnownSystemPackages.contactsProvider
++
++
++UnflaggedApi: android.ext.KnownSystemPackages#get(android.content.Context):
++    New API must be flagged with @FlaggedApi: method android.ext.KnownSystemPackages.get(android.content.Context)
++
++
++UnflaggedApi: android.ext.KnownSystemPackages#getById(int):
++    New API must be flagged with @FlaggedApi: method android.ext.KnownSystemPackages.getById(int)
++
++
++UnflaggedApi: android.ext.KnownSystemPackages#launcher:
++    New API must be flagged with @FlaggedApi: field android.ext.KnownSystemPackages.launcher
++
++
++UnflaggedApi: android.ext.KnownSystemPackages#mediaProvider:
++    New API must be flagged with @FlaggedApi: field android.ext.KnownSystemPackages.mediaProvider
++
++
++UnflaggedApi: android.ext.KnownSystemPackages#permissionController:
++    New API must be flagged with @FlaggedApi: field android.ext.KnownSystemPackages.permissionController
++
++
++UnflaggedApi: android.ext.KnownSystemPackages#settings:
++    New API must be flagged with @FlaggedApi: field android.ext.KnownSystemPackages.settings
++
++
++UnflaggedApi: android.ext.KnownSystemPackages#setupWizard:
++    New API must be flagged with @FlaggedApi: field android.ext.KnownSystemPackages.setupWizard
++
++
++UnflaggedApi: android.ext.KnownSystemPackages#shell:
++    New API must be flagged with @FlaggedApi: field android.ext.KnownSystemPackages.shell
++
++
++UnflaggedApi: android.ext.KnownSystemPackages#systemUi:
++    New API must be flagged with @FlaggedApi: field android.ext.KnownSystemPackages.systemUi
++
++
++UnflaggedApi: android.ext.PackageId:
++    New API must be flagged with @FlaggedApi: class android.ext.PackageId
++
++
++UnflaggedApi: android.ext.PackageId#ANDROID_AUTO:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.ANDROID_AUTO
++
++
++UnflaggedApi: android.ext.PackageId#ANDROID_AUTO_NAME:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.ANDROID_AUTO_NAME
++
++
++UnflaggedApi: android.ext.PackageId#EUICC_SUPPORT_PIXEL:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.EUICC_SUPPORT_PIXEL
++
++
++UnflaggedApi: android.ext.PackageId#EUICC_SUPPORT_PIXEL_NAME:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.EUICC_SUPPORT_PIXEL_NAME
++
++
++UnflaggedApi: android.ext.PackageId#GMS_CORE:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.GMS_CORE
++
++
++UnflaggedApi: android.ext.PackageId#GMS_CORE_NAME:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.GMS_CORE_NAME
++
++
++UnflaggedApi: android.ext.PackageId#GSF_NAME:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.GSF_NAME
++
++
++UnflaggedApi: android.ext.PackageId#G_CAMERA:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.G_CAMERA
++
++
++UnflaggedApi: android.ext.PackageId#G_CAMERA_NAME:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.G_CAMERA_NAME
++
++
++UnflaggedApi: android.ext.PackageId#G_CARRIER_SETTINGS:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.G_CARRIER_SETTINGS
++
++
++UnflaggedApi: android.ext.PackageId#G_CARRIER_SETTINGS_NAME:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.G_CARRIER_SETTINGS_NAME
++
++
++UnflaggedApi: android.ext.PackageId#G_EUICC_LPA:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.G_EUICC_LPA
++
++
++UnflaggedApi: android.ext.PackageId#G_EUICC_LPA_NAME:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.G_EUICC_LPA_NAME
++
++
++UnflaggedApi: android.ext.PackageId#G_SEARCH_APP:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.G_SEARCH_APP
++
++
++UnflaggedApi: android.ext.PackageId#G_SEARCH_APP_NAME:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.G_SEARCH_APP_NAME
++
++
++UnflaggedApi: android.ext.PackageId#PIXEL_CAMERA_SERVICES:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.PIXEL_CAMERA_SERVICES
++
++
++UnflaggedApi: android.ext.PackageId#PIXEL_CAMERA_SERVICES_NAME:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.PIXEL_CAMERA_SERVICES_NAME
++
++
++UnflaggedApi: android.ext.PackageId#PIXEL_HEALTH:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.PIXEL_HEALTH
++
++
++UnflaggedApi: android.ext.PackageId#PIXEL_HEALTH_NAME:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.PIXEL_HEALTH_NAME
++
++
++UnflaggedApi: android.ext.PackageId#PLAY_STORE:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.PLAY_STORE
++
++
++UnflaggedApi: android.ext.PackageId#PLAY_STORE_NAME:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.PLAY_STORE_NAME
++
++
++UnflaggedApi: android.ext.PackageId#TYCHO:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.TYCHO
++
++
++UnflaggedApi: android.ext.PackageId#TYCHO_NAME:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.TYCHO_NAME
++
++
++UnflaggedApi: android.ext.PackageId#UNKNOWN:
++    New API must be flagged with @FlaggedApi: field android.ext.PackageId.UNKNOWN
++
++
++UnflaggedApi: android.ext.settings.BoolSetting:
++    New API must be flagged with @FlaggedApi: class android.ext.settings.BoolSetting
++
++
++UnflaggedApi: android.ext.settings.BoolSetting#BoolSetting(android.ext.settings.Setting.Scope, String, boolean):
++    New API must be flagged with @FlaggedApi: constructor android.ext.settings.BoolSetting(android.ext.settings.Setting.Scope,String,boolean)
++
++
++UnflaggedApi: android.ext.settings.BoolSetting#BoolSetting(android.ext.settings.Setting.Scope, String, java.util.function.Function<android.content.Context,java.lang.Boolean>):
++    New API must be flagged with @FlaggedApi: constructor android.ext.settings.BoolSetting(android.ext.settings.Setting.Scope,String,java.util.function.Function<android.content.Context,java.lang.Boolean>)
++
++
++UnflaggedApi: android.ext.settings.BoolSetting#get(android.content.Context):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.BoolSetting.get(android.content.Context)
++
++
++UnflaggedApi: android.ext.settings.BoolSetting#get(android.content.Context, int):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.BoolSetting.get(android.content.Context,int)
++
++
++UnflaggedApi: android.ext.settings.BoolSetting#put(android.content.Context, boolean):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.BoolSetting.put(android.content.Context,boolean)
++
++
++UnflaggedApi: android.ext.settings.BoolSysProperty:
++    New API must be flagged with @FlaggedApi: class android.ext.settings.BoolSysProperty
++
++
++UnflaggedApi: android.ext.settings.BoolSysProperty#BoolSysProperty(String, boolean):
++    New API must be flagged with @FlaggedApi: constructor android.ext.settings.BoolSysProperty(String,boolean)
++
++
++UnflaggedApi: android.ext.settings.BoolSysProperty#BoolSysProperty(String, java.util.function.Function<android.content.Context,java.lang.Boolean>):
++    New API must be flagged with @FlaggedApi: constructor android.ext.settings.BoolSysProperty(String,java.util.function.Function<android.content.Context,java.lang.Boolean>)
++
++
++UnflaggedApi: android.ext.settings.BoolSysProperty#get():
++    New API must be flagged with @FlaggedApi: method android.ext.settings.BoolSysProperty.get()
++
++
++UnflaggedApi: android.ext.settings.BoolSysProperty#put(boolean):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.BoolSysProperty.put(boolean)
++
++
++UnflaggedApi: android.ext.settings.IntSetting:
++    New API must be flagged with @FlaggedApi: class android.ext.settings.IntSetting
++
++
++UnflaggedApi: android.ext.settings.IntSetting#IntSetting(android.ext.settings.Setting.Scope, String, int):
++    New API must be flagged with @FlaggedApi: constructor android.ext.settings.IntSetting(android.ext.settings.Setting.Scope,String,int)
++
++
++UnflaggedApi: android.ext.settings.IntSetting#IntSetting(android.ext.settings.Setting.Scope, String, int, int...):
++    New API must be flagged with @FlaggedApi: constructor android.ext.settings.IntSetting(android.ext.settings.Setting.Scope,String,int,int...)
++
++
++UnflaggedApi: android.ext.settings.IntSetting#IntSetting(android.ext.settings.Setting.Scope, String, java.util.function.ToIntFunction<android.content.Context>):
++    New API must be flagged with @FlaggedApi: constructor android.ext.settings.IntSetting(android.ext.settings.Setting.Scope,String,java.util.function.ToIntFunction<android.content.Context>)
++
++
++UnflaggedApi: android.ext.settings.IntSetting#IntSetting(android.ext.settings.Setting.Scope, String, java.util.function.ToIntFunction<android.content.Context>, int...):
++    New API must be flagged with @FlaggedApi: constructor android.ext.settings.IntSetting(android.ext.settings.Setting.Scope,String,java.util.function.ToIntFunction<android.content.Context>,int...)
++
++
++UnflaggedApi: android.ext.settings.IntSetting#get(android.content.Context):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.IntSetting.get(android.content.Context)
++
++
++UnflaggedApi: android.ext.settings.IntSetting#get(android.content.Context, int):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.IntSetting.get(android.content.Context,int)
++
++
++UnflaggedApi: android.ext.settings.IntSetting#put(android.content.Context, int):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.IntSetting.put(android.content.Context,int)
++
++
++UnflaggedApi: android.ext.settings.IntSetting#validateValue(int):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.IntSetting.validateValue(int)
++
++
++UnflaggedApi: android.ext.settings.IntSysProperty:
++    New API must be flagged with @FlaggedApi: class android.ext.settings.IntSysProperty
++
++
++UnflaggedApi: android.ext.settings.IntSysProperty#IntSysProperty(String, int):
++    New API must be flagged with @FlaggedApi: constructor android.ext.settings.IntSysProperty(String,int)
++
++
++UnflaggedApi: android.ext.settings.IntSysProperty#IntSysProperty(String, int, int...):
++    New API must be flagged with @FlaggedApi: constructor android.ext.settings.IntSysProperty(String,int,int...)
++
++
++UnflaggedApi: android.ext.settings.IntSysProperty#IntSysProperty(String, java.util.function.ToIntFunction<android.content.Context>):
++    New API must be flagged with @FlaggedApi: constructor android.ext.settings.IntSysProperty(String,java.util.function.ToIntFunction<android.content.Context>)
++
++
++UnflaggedApi: android.ext.settings.IntSysProperty#IntSysProperty(String, java.util.function.ToIntFunction<android.content.Context>, int...):
++    New API must be flagged with @FlaggedApi: constructor android.ext.settings.IntSysProperty(String,java.util.function.ToIntFunction<android.content.Context>,int...)
++
++
++UnflaggedApi: android.ext.settings.IntSysProperty#get():
++    New API must be flagged with @FlaggedApi: method android.ext.settings.IntSysProperty.get()
++
++
++UnflaggedApi: android.ext.settings.IntSysProperty#put(int):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.IntSysProperty.put(int)
++
++
++UnflaggedApi: android.ext.settings.Setting:
++    New API must be flagged with @FlaggedApi: class android.ext.settings.Setting
++
++
++UnflaggedApi: android.ext.settings.Setting#canObserveState():
++    New API must be flagged with @FlaggedApi: method android.ext.settings.Setting.canObserveState()
++
++
++UnflaggedApi: android.ext.settings.Setting#getKey():
++    New API must be flagged with @FlaggedApi: method android.ext.settings.Setting.getKey()
++
++
++UnflaggedApi: android.ext.settings.Setting#getScope():
++    New API must be flagged with @FlaggedApi: method android.ext.settings.Setting.getScope()
++
++
++UnflaggedApi: android.ext.settings.Setting#registerObserver(android.content.Context, android.os.Handler, java.util.function.Consumer<SelfType>):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.Setting.registerObserver(android.content.Context,android.os.Handler,java.util.function.Consumer<SelfType>)
++
++
++UnflaggedApi: android.ext.settings.Setting#registerObserver(android.content.Context, int, android.os.Handler, java.util.function.Consumer<SelfType>):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.Setting.registerObserver(android.content.Context,int,android.os.Handler,java.util.function.Consumer<SelfType>)
++
++
++UnflaggedApi: android.ext.settings.Setting#unregisterObserver(android.content.Context, Object):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.Setting.unregisterObserver(android.content.Context,Object)
++
++
++UnflaggedApi: android.ext.settings.Setting.Scope:
++    New API must be flagged with @FlaggedApi: class android.ext.settings.Setting.Scope
++
++
++UnflaggedApi: android.ext.settings.Setting.Scope#GLOBAL:
++    New API must be flagged with @FlaggedApi: enum constant android.ext.settings.Setting.Scope.GLOBAL
++
++
++UnflaggedApi: android.ext.settings.Setting.Scope#PER_USER:
++    New API must be flagged with @FlaggedApi: enum constant android.ext.settings.Setting.Scope.PER_USER
++
++
++UnflaggedApi: android.ext.settings.Setting.Scope#SYSTEM_PROPERTY:
++    New API must be flagged with @FlaggedApi: enum constant android.ext.settings.Setting.Scope.SYSTEM_PROPERTY
++
++
++UnflaggedApi: android.ext.settings.StringSetting:
++    New API must be flagged with @FlaggedApi: class android.ext.settings.StringSetting
++
++
++UnflaggedApi: android.ext.settings.StringSetting#StringSetting(android.ext.settings.Setting.Scope, String, String):
++    New API must be flagged with @FlaggedApi: constructor android.ext.settings.StringSetting(android.ext.settings.Setting.Scope,String,String)
++
++
++UnflaggedApi: android.ext.settings.StringSetting#StringSetting(android.ext.settings.Setting.Scope, String, java.util.function.Function<android.content.Context,java.lang.String>):
++    New API must be flagged with @FlaggedApi: constructor android.ext.settings.StringSetting(android.ext.settings.Setting.Scope,String,java.util.function.Function<android.content.Context,java.lang.String>)
++
++
++UnflaggedApi: android.ext.settings.StringSetting#get(android.content.Context):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.StringSetting.get(android.content.Context)
++
++
++UnflaggedApi: android.ext.settings.StringSetting#get(android.content.Context, int):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.StringSetting.get(android.content.Context,int)
++
++
++UnflaggedApi: android.ext.settings.StringSetting#put(android.content.Context, String):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.StringSetting.put(android.content.Context,String)
++
++
++UnflaggedApi: android.ext.settings.StringSetting#validateValue(String):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.StringSetting.validateValue(String)
++
++
++UnflaggedApi: android.ext.settings.StringSysProperty:
++    New API must be flagged with @FlaggedApi: class android.ext.settings.StringSysProperty
++
++
++UnflaggedApi: android.ext.settings.StringSysProperty#StringSysProperty(String, String):
++    New API must be flagged with @FlaggedApi: constructor android.ext.settings.StringSysProperty(String,String)
++
++
++UnflaggedApi: android.ext.settings.StringSysProperty#StringSysProperty(String, java.util.function.Function<android.content.Context,java.lang.String>):
++    New API must be flagged with @FlaggedApi: constructor android.ext.settings.StringSysProperty(String,java.util.function.Function<android.content.Context,java.lang.String>)
++
++
++UnflaggedApi: android.ext.settings.StringSysProperty#get():
++    New API must be flagged with @FlaggedApi: method android.ext.settings.StringSysProperty.get()
++
++
++UnflaggedApi: android.ext.settings.StringSysProperty#put(String):
++    New API must be flagged with @FlaggedApi: method android.ext.settings.StringSysProperty.put(String)
++
++
++UnflaggedApi: android.os.BaseBundle#getBoolean2(String):
++    New API must be flagged with @FlaggedApi: method android.os.BaseBundle.getBoolean2(String)
++
++
++UnflaggedApi: android.os.BaseBundle#getNumber(String):
++    New API must be flagged with @FlaggedApi: method android.os.BaseBundle.getNumber(String)
+--- a/frameworks/base/core/api/module-lib-lint-baseline.txt
++++ b/frameworks/base/core/api/module-lib-lint-baseline.txt
+@@ -1787,3 +1787,35 @@
+     New API must be flagged with @FlaggedApi: field android.os.IpcDataCache.MODULE_TELEPHONY
+ UnflaggedApi: android.provider.Settings.Config#getAllStrings():
+     New API must be flagged with @FlaggedApi: method android.provider.Settings.Config.getAllStrings()
++
++
++UnflaggedApi: android.app.compat.gms.GmsModuleHooks:
++    New API must be flagged with @FlaggedApi: class android.app.compat.gms.GmsModuleHooks
++
++
++UnflaggedApi: android.app.compat.gms.GmsModuleHooks#deviceConfigGetProperty(String, String):
++    New API must be flagged with @FlaggedApi: method android.app.compat.gms.GmsModuleHooks.deviceConfigGetProperty(String,String)
++
++
++UnflaggedApi: android.app.compat.gms.GmsModuleHooks#deviceConfigSetProperties(android.provider.DeviceConfig.Properties):
++    New API must be flagged with @FlaggedApi: method android.app.compat.gms.GmsModuleHooks.deviceConfigSetProperties(android.provider.DeviceConfig.Properties)
++
++
++UnflaggedApi: android.app.compat.gms.GmsModuleHooks#deviceConfigSetProperty(String, String, String):
++    New API must be flagged with @FlaggedApi: method android.app.compat.gms.GmsModuleHooks.deviceConfigSetProperty(String,String,String)
++
++
++UnflaggedApi: android.app.compat.gms.GmsModuleHooks#enableBluetoothAdapter():
++    New API must be flagged with @FlaggedApi: method android.app.compat.gms.GmsModuleHooks.enableBluetoothAdapter()
++
++
++UnflaggedApi: android.app.compat.gms.GmsModuleHooks#enableNfc():
++    New API must be flagged with @FlaggedApi: method android.app.compat.gms.GmsModuleHooks.enableNfc()
++
++
++UnflaggedApi: android.app.compat.gms.GmsModuleHooks#interceptSynchronousResultReceiverException(RuntimeException):
++    New API must be flagged with @FlaggedApi: method android.app.compat.gms.GmsModuleHooks.interceptSynchronousResultReceiverException(RuntimeException)
++
++
++UnflaggedApi: android.app.compat.gms.GmsModuleHooks#makeBluetoothAdapterDiscoverable():
++    New API must be flagged with @FlaggedApi: method android.app.compat.gms.GmsModuleHooks.makeBluetoothAdapterDiscoverable()
