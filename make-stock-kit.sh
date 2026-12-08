@@ -164,7 +164,7 @@ for a in "${APPS[@]}"; do
     [ -f "$src" ] || die "missing $src"
     cp "$src" "$KIT/apps/$a.apk"
 done
-RYU=$(ls "$ROOT"/out/standalone/RyuHeart-v*-arm64.apk 2>/dev/null | sort -V | tail -n 1)
+RYU=$(ls "${STANDALONE_OUT_DIR:-$ROOT/out-standalone}"/RyuHeart-v*-arm64.apk "$ROOT"/out/standalone/RyuHeart-v*-arm64.apk 2>/dev/null | sort -V | tail -n 1)
 [ -n "$RYU" ] || die "no standalone RyuHeart APK; run frogger-build/build-standalone-ryuheart.sh"
 cp "$RYU" "$KIT/apps/RyuHeart.apk"
 for apk in "$KIT"/apps/*.apk; do

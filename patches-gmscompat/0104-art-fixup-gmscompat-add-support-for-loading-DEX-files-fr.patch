@@ -1,0 +1,35 @@
+From 6a459adafb78451393b2bfb45e805934df2a3d6b Mon Sep 17 00:00:00 2001
+From: Daniel Micay <daniel.micay@grapheneos.org>
+Date: Tue, 22 Sep 2026 22:39:17 -0400
+Subject: [PATCH] fixup! gmscompat: add support for loading DEX files from a
+ file descriptor
+
+Adds CLOEXEC to the file descriptors from dup.
+---
+ runtime/oat/oat_file_manager.cc | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/art/runtime/oat/oat_file_manager.cc b/art/runtime/oat/oat_file_manager.cc
+index f4bc1b9e1c..2121356f8f 100644
+--- a/art/runtime/oat/oat_file_manager.cc
++++ b/art/runtime/oat/oat_file_manager.cc
+@@ -16,6 +16,7 @@
+ 
+ #include "oat_file_manager.h"
+ 
++#include <fcntl.h>
+ #include <stdlib.h>
+ #include <sys/stat.h>
+ 
+@@ -557,7 +558,7 @@ std::vector<std::unique_ptr<const DexFile>> OatFileManager::OpenDexFilesFromOat(
+     int fd;
+     if (!strncmp("/gmscompat_fd_", dex_location, strlen("/gmscompat_fd_")) &&
+           sscanf(dex_location, "/gmscompat_fd_%d", &fd) == 1) {
+-      fd = dup(fd);
++      fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+       struct stat fd_stat;
+       if (fstat(fd, &fd_stat) != 0) {
+           LOG(FATAL) << "fstat of " << dex_location << " failed: " << strerror(errno);
+-- 
+2.56.1
+

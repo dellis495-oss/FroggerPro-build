@@ -1,0 +1,114 @@
+From: Ryū KaeruOS <noreply@localhost>
+Subject: [PATCH] StatsManager: throw StatsUnavailableException when service is null
+
+When an unprivileged app (such as sandboxed com.google.android.gms) calls
+StatsManager methods like setBroadcastSubscriber(), getIStatsManagerServiceLocked()
+returns null because statsmanager is inaccessible. Only removeConfig() checked
+for null; the other methods threw an unchecked NullPointerException, crashing
+GMS AnomalyConfigIntentOperation on every boot before Phenotype flag overrides
+take effect.
+
+Check for null and throw the documented StatsUnavailableException instead.
+---
+diff --git a/packages/modules/StatsD/framework/java/android/app/StatsManager.java b/packages/modules/StatsD/framework/java/android/app/StatsManager.java
+index 691e3681..d31f4632 100644
+--- a/packages/modules/StatsD/framework/java/android/app/StatsManager.java
++++ b/packages/modules/StatsD/framework/java/android/app/StatsManager.java
+@@ -170,7 +170,7 @@ public final class StatsManager {
+     public void addConfig(long configKey, byte[] config) throws StatsUnavailableException {
+         synchronized (sLock) {
+             try {
+-                IStatsManagerService service = getIStatsManagerServiceLocked();
++                IStatsManagerService service = getIStatsManagerServiceOrThrowLocked();
+                 if (Flags.addConfigFd() && config.length >= ADD_CONFIG_FD_THRESHOLD_BYTES) {
+                     addConfigurationWithFd(service, configKey, config, mContext.getOpPackageName());
+                 } else {
+@@ -285,7 +285,7 @@ public final class StatsManager {
+             throws StatsUnavailableException {
+         synchronized (sLock) {
+             try {
+-                IStatsManagerService service = getIStatsManagerServiceLocked();
++                IStatsManagerService service = getIStatsManagerServiceOrThrowLocked();
+                 if (pendingIntent != null) {
+                     service.setBroadcastSubscriber(configKey, subscriberId, pendingIntent,
+                             mContext.getOpPackageName());
+@@ -339,7 +339,7 @@ public final class StatsManager {
+             throws StatsUnavailableException {
+         synchronized (sLock) {
+             try {
+-                IStatsManagerService service = getIStatsManagerServiceLocked();
++                IStatsManagerService service = getIStatsManagerServiceOrThrowLocked();
+                 if (pendingIntent == null) {
+                     service.removeDataFetchOperation(configKey, mContext.getOpPackageName());
+                 } else {
+@@ -376,7 +376,7 @@ public final class StatsManager {
+             throws StatsUnavailableException {
+         synchronized (sLock) {
+             try {
+-                IStatsManagerService service = getIStatsManagerServiceLocked();
++                IStatsManagerService service = getIStatsManagerServiceOrThrowLocked();
+                 if (pendingIntent == null) {
+                     service.removeActiveConfigsChangedOperation(mContext.getOpPackageName());
+                     return new long[0];
+@@ -424,7 +424,7 @@ public final class StatsManager {
+             throws StatsUnavailableException {
+         synchronized (sLock) {
+             try {
+-                IStatsManagerService service = getIStatsManagerServiceLocked();
++                IStatsManagerService service = getIStatsManagerServiceOrThrowLocked();
+                 if (pendingIntent == null) {
+                     service.removeRestrictedMetricsChangedOperation(configKey, configPackage);
+                     return new long[0];
+@@ -493,7 +493,7 @@ public final class StatsManager {
+                 new StatsQueryCallbackInternal(outcomeReceiver, executor);
+         synchronized (sLock) {
+             try {
+-                IStatsManagerService service = getIStatsManagerServiceLocked();
++                IStatsManagerService service = getIStatsManagerServiceOrThrowLocked();
+                 service.querySql(query.getRawSql(), query.getMinSqlClientVersion(),
+                         query.getPolicyConfig(), callbackInternal, configKey,
+                         configPackage);
+@@ -532,7 +532,7 @@ public final class StatsManager {
+     public byte[] getReports(long configKey) throws StatsUnavailableException {
+         synchronized (sLock) {
+             try {
+-                IStatsManagerService service = getIStatsManagerServiceLocked();
++                IStatsManagerService service = getIStatsManagerServiceOrThrowLocked();
+                 if (getUseFileDescriptor()) {
+                     return getDataWithFd(service, configKey, mContext.getOpPackageName());
+                 } else {
+@@ -577,7 +577,7 @@ public final class StatsManager {
+     public byte[] getStatsMetadata() throws StatsUnavailableException {
+         synchronized (sLock) {
+             try {
+-                IStatsManagerService service = getIStatsManagerServiceLocked();
++                IStatsManagerService service = getIStatsManagerServiceOrThrowLocked();
+                 return service.getMetadata(mContext.getOpPackageName());
+             } catch (RemoteException e) {
+                 Log.e(TAG, "Failed to connect to statsmanager when getting metadata");
+@@ -617,7 +617,7 @@ public final class StatsManager {
+             throws StatsUnavailableException {
+         synchronized (sLock) {
+             try {
+-                IStatsManagerService service = getIStatsManagerServiceLocked();
++                IStatsManagerService service = getIStatsManagerServiceOrThrowLocked();
+                 return service.getRegisteredExperimentIds();
+             } catch (RemoteException e) {
+                 if (DEBUG) {
+@@ -853,6 +853,16 @@ public final class StatsManager {
+         int onPullAtom(int atomTag, @NonNull List<StatsEvent> data);
+     }
+ 
++    @GuardedBy("sLock")
++    private IStatsManagerService getIStatsManagerServiceOrThrowLocked()
++            throws StatsUnavailableException {
++        IStatsManagerService service = getIStatsManagerServiceLocked();
++        if (service == null) {
++            throw new StatsUnavailableException("could not connect");
++        }
++        return service;
++    }
++
+     @GuardedBy("sLock")
+     private IStatsManagerService getIStatsManagerServiceLocked() {
+         if (mStatsManagerService != null) {

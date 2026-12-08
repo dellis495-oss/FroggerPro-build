@@ -631,3 +631,20 @@ export USE_CCACHE=1 && export CCACHE_EXEC=/usr/bin/ccache && export RELEASE=RELE
 - First `m` loop: about 0.5–1 day. The javac/kotlinc check removed the symbol errors, but `aapt2`, `update-api` and lint are still unchecked.
 - Connectivity and Permission picks: about 0.5 day.
 - Phase 5 device bring-up and test: about 3–5 days.
+
+## 10. First device boot (2026-12-08, sandboxed build of 02:47)
+
+- Booted fine. GmsCompat, GmsCompatLib (signed `gmscompat_lib`) and GmsCompatConfig are installed in `/system/app`. No Google apps are preinstalled; SELinux is enforcing.
+- **Bug found:** `com.google.android.euicc` crash-looped every 30 s with `NoSuchMethodError: ActivityManager.clearCachedService()`. ART blocks hidden-API calls from GmsCompatLib's code, which runs inside the client app's process, so **every app that uses Play libraries** would crash the same way at start.
+- **Cause:** the §1 inventory missed GrapheneOS's `platform_art`.
+- **Fix:** patches 0103–0105 add three GrapheneOS ART commits:
+  - `131dd0fe4e` treats `/system/app/GmsCompatLib/GmsCompatLib.apk` as platform domain for hidden APIs.
+  - `55a4cbfd1c` plus fixup `6a459adafb` load DEX files from a file descriptor, which the ported libcore Dynamite code needs.
+- **Other GrapheneOS repos with gmscompat commits, not ported:**
+  - `frameworks/opt/telephony`: SMS OTP broadcasts to GmsCore.
+  - `packages/modules/Bluetooth`: shims and stubs.
+  - `packages/modules/ConfigInfrastructure`: DeviceConfig hooks.
+  - `packages/modules/Connectivity`.
+  - `frameworks/native`: a `doDump` error string.
+
+  These are module→framework hook calls (`GmsModuleHooks`). The GmsCompat app and lib don't call them, so their absence means `SecurityException` rough edges in specific GMS features, not startup crashes. Port them after testing on the device shows which ones matter.

@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Build, align, sign, and verify ALL 6 standalone Kaeru Suite APKs for any ARM64 Android phone
+# Build, align, sign, and verify ALL 7 standalone Kaeru Suite APKs for any ARM64 Android phone
 # (each with its own `.standalone` package ID and dedicated standalone signing key — never the
 # ROM releasekey and never the public AOSP testkey):
 #
@@ -12,12 +12,13 @@
 #   - KaeruOSINT        (org.froggerpro.osint.standalone)
 #   - KaeruPrivacyAudit (org.froggerpro.privacyaudit.standalone)
 #   - KaeruRecon        (org.froggerpro.recon.standalone)
+#   - KaeruKeyboard     (org.froggerpro.keyboard.standalone)
 #
 # Usage:
-#   frogger-build/build-standalone-apps.sh [version] [--repack] [--variant user|userdebug]
+#   frogger-build/build-standalone-apps.sh [version] [--repack] [--variant user|userdebug] [--out-dir DIR]
 #
-# Output:
-#   out/standalone/<App>-v<version>-arm64.apk (+ .sha256, SHA256SUMS, latest.json)
+# Output (kept outside AOSP out/ so ROM cleans never wipe standalone APKs, while reusing out/ Soong cache):
+#   out-standalone/<App>-v<version>-arm64.apk (+ .sha256, SHA256SUMS, latest.json)
 
 set -euo pipefail
 
@@ -25,19 +26,21 @@ ROOT="/home/reaper/frogger/android/lineage-24.0"
 VER="1.0"
 REPACK=0
 VARIANT=""
+APK_OUT_DIR="${STANDALONE_OUT_DIR:-$ROOT/out-standalone}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --repack) REPACK=1 ;;
         --variant) VARIANT="${2:?--variant requires user or userdebug}"; shift ;;
         --variant=*) VARIANT="${1#*=}" ;;
+        --out-dir) APK_OUT_DIR="${2:?--out-dir requires a path}"; shift ;;
+        --out-dir=*) APK_OUT_DIR="${1#*=}" ;;
         *) VER="$1" ;;
     esac
     shift
 done
 
-OUT_DIR="$ROOT/out/standalone"
-mkdir -p "$OUT_DIR"
+mkdir -p "$APK_OUT_DIR"
 
 # Preserve existing TARGET_BUILD_VARIANT so AOSP never triggers installclean
 if [ -z "$VARIANT" ]; then
@@ -54,7 +57,7 @@ if [ "$REPACK" -eq 0 ]; then
         [ -r "$f" ] || { echo "Broken asset link: $f" >&2; exit 1; }
     done
 
-    echo "== Building all 6 standalone Kaeru Suite APKs (variant: $VARIANT)"
+    echo "== Building all 7 standalone Kaeru Suite APKs (variant: $VARIANT, out: $APK_OUT_DIR)"
     (
         cd "$ROOT"
         unset -f grep || true
@@ -64,7 +67,7 @@ if [ "$REPACK" -eq 0 ]; then
         fi
         export RELEASE_TYPE="${RELEASE_TYPE:-RELEASE}"
         export FROGGER_RECOVERY="${FROGGER_RECOVERY:-aera}"
-        export FROGGER_GAPPS="${FROGGER_GAPPS:-sideload}"
+        export FROGGER_GAPPS="${FROGGER_GAPPS:-sandboxed}"
         set +u
         # shellcheck disable=SC1091
         source build/envsetup.sh
@@ -77,6 +80,7 @@ if [ "$REPACK" -eq 0 ]; then
             KaeruOSINTStandalone
             KaeruPrivacyAuditStandalone
             KaeruReconStandalone
+            KaeruKeyboardStandalone
         )
         if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && systemd-run --user --scope --quiet --collect true 2>/dev/null; then
             ./frogger-build/mem-limit.sh "${build_cmd[@]}"
@@ -86,10 +90,12 @@ if [ "$REPACK" -eq 0 ]; then
     )
 fi
 
+TOTAL_APPS=7
+
 # 1. Pack & sign RyuHeart (includes JNI libtermux + PRoot/XZ .so injection)
 echo
-echo "== [1/6] Packing & signing RyuHeart v${VER}"
-"$ROOT/frogger-build/build-standalone-ryuheart.sh" "$VER" --repack --variant "$VARIANT"
+echo "== [1/${TOTAL_APPS}] Packing & signing RyuHeart v${VER}"
+"$ROOT/frogger-build/build-standalone-ryuheart.sh" "$VER" --repack --variant "$VARIANT" --out-dir "$APK_OUT_DIR"
 
 ZIPALIGN="$(command -v zipalign || echo "$ROOT/out/host/linux-x86/bin/zipalign")"
 APKSIGNER="$(command -v apksigner || echo "$ROOT/out/host/linux-x86/bin/apksigner")"
@@ -110,23 +116,25 @@ pack_pure_app() {
     local mod="$2"
     local label="$3"
     local base_pkg="$4"
+    local req_so="${5:-}"
     local expected_pkg="${base_pkg}.standalone"
-    # Staged by `m` in system_ext/app; parked under $OUT_DIR/built after packing so the next ROM
+    # Staged by `m` in system_ext/app; parked under $APK_OUT_DIR/built after packing so the next ROM
     # image (built from the whole staging dir) does not ship it. --repack uses the parked copy.
     local staged_dir="$ROOT/out/target/product/FroggerPro/system_ext/app/${mod}"
-    local parked_dir="$OUT_DIR/built/${mod}"
+    local parked_dir="$APK_OUT_DIR/built/${mod}"
     local built="$staged_dir/${mod}.apk"
     [ -f "$built" ] || built="$parked_dir/${mod}.apk"
-    local out_apk="$OUT_DIR/${label}-v${VER}-arm64.apk"
+    local out_apk="$APK_OUT_DIR/${label}-v${VER}-arm64.apk"
 
     echo
-    echo "== [${idx}/6] Packing & signing ${label} v${VER} (${expected_pkg})"
+    echo "== [${idx}/${TOTAL_APPS}] Packing & signing ${label} v${VER} (${expected_pkg})"
     [ -f "$built" ] || { echo "ERROR: built APK not found at $built" >&2; exit 1; }
 
     local stage
     stage="$(mktemp -d)"
     cp -f "$built" "$stage/unsigned.apk"
     # Strip ONLY JAR signature files — preserve META-INF/services/* for kotlinx.coroutines
+    # and keep stored uncompressed entries (.dict, embedded lib/arm64-v8a/*.so) intact.
     zip -q -d "$stage/unsigned.apk" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" "META-INF/MANIFEST.MF" >/dev/null 2>&1 || true
 
     "$ZIPALIGN" -f -p 4 "$stage/unsigned.apk" "$stage/aligned.apk"
@@ -146,12 +154,19 @@ pack_pure_app() {
     fi
 
     tree=$("$AAPT2" dump xmltree "$out_apk" --file AndroidManifest.xml 2>/dev/null)
-    if printf '%s\n' "$tree" | grep -qF -e "${base_pkg}.DYNAMIC_RECEIVER" -e "${base_pkg}.androidx-startup" -e "${base_pkg}.provider"; then
+    if printf '%s\n' "$tree" | grep -qF -e "${base_pkg}.DYNAMIC_RECEIVER" -e "${base_pkg}.androidx-startup" -e "${base_pkg}.provider" -e "${base_pkg}.dictionarypack\""; then
         echo "ERROR: $out_apk still carries system-app ${base_pkg}.* manifest authority/permission" >&2
         exit 1
     fi
 
-    (cd "$OUT_DIR" && sha256sum "$(basename "$out_apk")" > "$(basename "$out_apk").sha256")
+    if [ -n "$req_so" ]; then
+        if ! unzip -l "$out_apk" | grep -qF "lib/arm64-v8a/${req_so}"; then
+            echo "ERROR: $out_apk is missing embedded lib/arm64-v8a/${req_so}" >&2
+            exit 1
+        fi
+    fi
+
+    (cd "$APK_OUT_DIR" && sha256sum "$(basename "$out_apk")" > "$(basename "$out_apk").sha256")
     echo "   OK: $pkg -> $(basename "$out_apk") ($(du -h "$out_apk" | cut -f1))"
     if [ -d "$staged_dir" ]; then
         rm -rf "$parked_dir" && mkdir -p "${parked_dir%/*}" && mv "$staged_dir" "$parked_dir"
@@ -163,9 +178,10 @@ pack_pure_app 3 KaeruDolphyStandalone       KaeruDolphy       org.froggerpro.dol
 pack_pure_app 4 KaeruOSINTStandalone        KaeruOSINT        org.froggerpro.osint
 pack_pure_app 5 KaeruPrivacyAuditStandalone KaeruPrivacyAudit org.froggerpro.privacyaudit
 pack_pure_app 6 KaeruReconStandalone        KaeruRecon        org.froggerpro.recon
+pack_pure_app 7 KaeruKeyboardStandalone     KaeruKeyboard     org.froggerpro.keyboard libjni_latinime.so
 
 # Generate unified SHA256SUMS + Obtainium / F-Droid-R2 latest.json
-python3 - "$OUT_DIR" "$VER" <<'PY'
+python3 - "$APK_OUT_DIR" "$VER" <<'PY'
 import datetime, hashlib, json, os, sys
 
 out_dir, ver = sys.argv[1], sys.argv[2]
@@ -176,6 +192,7 @@ apps_spec = [
     ("KaeruOSINT",        "org.froggerpro.osint.standalone",        "Passive OSINT & TLS/RDAP/DoH workbench with true SOCKS5h Tor DNS"),
     ("KaeruPrivacyAudit", "org.froggerpro.privacyaudit.standalone", "Zero-INTERNET tracker scanner, app permission/posture auditor & Diceware generator"),
     ("KaeruRecon",        "org.froggerpro.recon.standalone",        "Wi-Fi/BLE tracker radar, cellular 2G detector, GNSS & LAN recon suite"),
+    ("KaeruKeyboard",     "org.froggerpro.keyboard.standalone",     "Privacy-hardened Obsidian+Emerald keyboard with terminal key row & Kaeru Suite drawer"),
 ]
 
 sha_lines = []
@@ -219,6 +236,6 @@ with open(os.path.join(out_dir, "latest.json"), "w") as f:
 PY
 
 echo
-echo "== All 6 standalone Kaeru Suite APKs ready in $OUT_DIR:"
-ls -lh "$OUT_DIR"/*-v"${VER}"-arm64.apk "$OUT_DIR/SHA256SUMS" "$OUT_DIR/latest.json"
-cat "$OUT_DIR/SHA256SUMS"
+echo "== All ${TOTAL_APPS} standalone Kaeru Suite APKs ready in $APK_OUT_DIR:"
+ls -lh "$APK_OUT_DIR"/*-v"${VER}"-arm64.apk "$APK_OUT_DIR/SHA256SUMS" "$APK_OUT_DIR/latest.json"
+cat "$APK_OUT_DIR/SHA256SUMS"
