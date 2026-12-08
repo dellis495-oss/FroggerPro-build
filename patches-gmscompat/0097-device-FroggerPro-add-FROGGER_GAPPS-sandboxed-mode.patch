@@ -1,0 +1,62 @@
+From: Reaps <reaper@reapingonline.org>
+Subject: [PATCH] device: add FROGGER_GAPPS=sandboxed mode (sandboxed Google Play)
+
+Adds the sandboxed value to the GApps selector. Every functional line sits inside
+ifeq ($(FROGGER_GAPPS),sandboxed); none/sideload/gms builds are unchanged.
+Made against the device/nothing/FroggerPro working tree of 2026-12-09.
+---
+diff -u a/device/nothing/FroggerPro/BoardConfig.mk b/device/nothing/FroggerPro/BoardConfig.mk
+--- a/device/nothing/FroggerPro/BoardConfig.mk
++++ b/device/nothing/FroggerPro/BoardConfig.mk
+@@ -300,9 +300,12 @@
+ #                        sideloaded in recovery (vendor/odm/*_dlkm stay EROFS to fit in super)
+ #   gms                - bake GApps at build time via vendor/partner_gms (WITH_GMS=true in
+ #                        lineage_FroggerPro.mk); keeps EROFS and full AVB intact
++#   sandboxed          - GrapheneOS-style sandboxed Google Play: ships the GmsCompat apps
++#                        (device.mk); Play services/Store are installed by the user as ordinary
++#                        apps. Keeps EROFS and full AVB (same partition setup as none).
+ FROGGER_GAPPS ?= none
+-$(if $(filter-out none sideload gms,$(FROGGER_GAPPS)),\
+-    $(error Invalid FROGGER_GAPPS='$(FROGGER_GAPPS)'; expected none, sideload, or gms))
++$(if $(filter-out none sideload gms sandboxed,$(FROGGER_GAPPS)),\
++    $(error Invalid FROGGER_GAPPS='$(FROGGER_GAPPS)'; expected none, sideload, gms, or sandboxed))
+ 
+ # Missing Images & Partitions Filesystems
+ BOARD_ODMIMAGE_FILE_SYSTEM_TYPE := erofs
+diff -u a/device/nothing/FroggerPro/device.mk b/device/nothing/FroggerPro/device.mk
+--- a/device/nothing/FroggerPro/device.mk
++++ b/device/nothing/FroggerPro/device.mk
+@@ -444,6 +444,21 @@
+ # doesn't crash posting it (overlay/FroggerSafetyCenterOverlay).
+ PRODUCT_PACKAGES += FroggerSafetyCenterOverlay
+ 
++# Sandboxed Google Play (FROGGER_GAPPS=sandboxed): GrapheneOS-derived GmsCompat layer. Play
++# services and the Play Store are installed by the user as ordinary, unprivileged apps.
++# Needs frogger-build/patches-gmscompat/ applied and packages/apps/GmsCompat in place.
++ifeq ($(FROGGER_GAPPS),sandboxed)
++PRODUCT_PACKAGES += \
++    GmsCompat \
++    GmsCompatLib \
++    GmsCompatConfig
++# Keep compiled (OAT) code for the GMS packages when persist.kaeru.restrict_dcl is on
++# (frameworks/base Zygote, patch 0026 + gmscompat DCL exemption). Default only; a
++# "dcl=strict" line in /data/system/kaeru_exploit_prot.list still wins.
++PRODUCT_SYSTEM_PROPERTIES += \
++    persist.kaeru.dcl_exempt_pkgs=com.google.android.gms,com.android.vending,com.google.android.gsf
++endif
++
+ # KeyMint 3.0 feature (android.hardware.hardware_keystore version 300), as stock declares it.
+ # AOSP's module, not a copied blob: a PRODUCT_COPY_FILES copy collides with the
+ # android.hardware.hardware_keystore.xml module's install path (that one says 500).
+diff -u a/device/nothing/FroggerPro/lineage_FroggerPro.mk b/device/nothing/FroggerPro/lineage_FroggerPro.mk
+--- a/device/nothing/FroggerPro/lineage_FroggerPro.mk
++++ b/device/nothing/FroggerPro/lineage_FroggerPro.mk
+@@ -19,7 +19,7 @@
+ # 24.0-<date>-UNOFFICIAL-RyuKaeruOS-FroggerPro
+ TARGET_UNOFFICIAL_BUILD_ID := RyuKaeruOS
+ 
+-# GApps build selector (shared with BoardConfig.mk): none | sideload | gms.
++# GApps build selector (shared with BoardConfig.mk): none | sideload | gms | sandboxed.
+ # Must run before common_full_phone.mk so vendor/lineage/config/partner_gms.mk sees WITH_GMS.
+ FROGGER_GAPPS ?= none
+ ifeq ($(FROGGER_GAPPS),gms)

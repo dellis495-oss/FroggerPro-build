@@ -1,0 +1,56 @@
+From c342fa0e08f574d01f5707bb2caf20dadf2122f5 Mon Sep 17 00:00:00 2001
+From: Dmitry Muhomor <muhomor.dmitry@gmail.com>
+Date: Wed, 3 Jan 2024 15:26:50 +0200
+Subject: [PATCH 40/89] define package name of first-party app source
+
+(cherry picked from commit 927469654d1c151d5207fa6512213f7e515d0e53)
+Change-Id: Ib7edb894746c0e4e6754cb8cd15a488483fabbf4
+---
+ core/java/android/util/PackageUtils.java | 5 +++++
+ core/res/res/values/config_ext.xml       | 2 ++
+ core/res/res/values/public-ext.xml       | 2 ++
+ 3 files changed, 9 insertions(+)
+
+diff --git a/frameworks/base/core/java/android/util/PackageUtils.java b/frameworks/base/core/java/android/util/PackageUtils.java
+index c1ed19fef032..019d7da2675d 100644
+--- a/frameworks/base/core/java/android/util/PackageUtils.java
++++ b/frameworks/base/core/java/android/util/PackageUtils.java
+@@ -19,6 +19,7 @@ package android.util;
+ import android.annotation.NonNull;
+ import android.annotation.Nullable;
+ import android.app.ActivityManager;
++import android.content.Context;
+ import android.content.pm.Signature;
+ import android.text.TextUtils;
+ 
+@@ -246,4 +247,8 @@ public final class PackageUtils {
+         }
+         return TextUtils.join(separator, pieces);
+     }
++
++    public static String getFirstPartyAppSourcePackageName(Context ctx) {
++        return ctx.getString(com.android.internal.R.string.config_first_party_app_source_package_name);
++    }
+ }
+diff --git a/frameworks/base/core/res/res/values/config_ext.xml b/frameworks/base/core/res/res/values/config_ext.xml
+index 045e125f3d8d..5e0b997d6283 100644
+--- a/frameworks/base/core/res/res/values/config_ext.xml
++++ b/frameworks/base/core/res/res/values/config_ext.xml
+@@ -1,3 +1,5 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
++    <string name="config_first_party_app_source_package_name">app.grapheneos.apps</string>
++    <java-symbol type="string" name="config_first_party_app_source_package_name" />
+ </resources>
+diff --git a/frameworks/base/core/res/res/values/public-ext.xml b/frameworks/base/core/res/res/values/public-ext.xml
+index 06f313da7d6f..eefc949c3da5 100644
+--- a/frameworks/base/core/res/res/values/public-ext.xml
++++ b/frameworks/base/core/res/res/values/public-ext.xml
+@@ -13,5 +13,7 @@
+     </staging-public-group>
+ 
+     <staging-public-group type="string" first-id="0x0198f000">
++        <!-- @hide -->
++        <public name="config_first_party_app_source_package_name"/>
+     </staging-public-group>
+ </resources>

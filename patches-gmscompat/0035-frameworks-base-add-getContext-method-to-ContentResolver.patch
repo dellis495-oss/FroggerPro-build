@@ -1,0 +1,26 @@
+From 1c3a91397a5517c193c69b1f9aa6d75b3d263e4b Mon Sep 17 00:00:00 2001
+From: Dmitry Muhomor <muhomor.dmitry@gmail.com>
+Date: Sat, 18 Feb 2023 07:44:06 +0200
+Subject: [PATCH 35/89] add getContext() method to ContentResolver
+
+(cherry picked from commit 6d7b15abad4f2dddb5572283e5141e754b5387fc)
+---
+ core/java/android/content/ContentResolver.java | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/frameworks/base/core/java/android/content/ContentResolver.java b/frameworks/base/core/java/android/content/ContentResolver.java
+index 93900e24a390..8e4a795521db 100644
+--- a/frameworks/base/core/java/android/content/ContentResolver.java
++++ b/frameworks/base/core/java/android/content/ContentResolver.java
+@@ -4049,6 +4049,11 @@ public abstract class ContentResolver implements ContentInterface {
+     @UnsupportedAppUsage
+     private final Context mContext;
+ 
++    /** @hide */
++    public Context getContext() {
++        return mContext;
++    }
++
+     @Deprecated
+     @UnsupportedAppUsage
+     final String mPackageName;

@@ -1,0 +1,280 @@
+From e1ceb3193dc27cef68c5a3e06905fa64dec24b5e Mon Sep 17 00:00:00 2001
+From: Reaps <reaper@reapingonline.org>
+Date: Tue, 8 Dec 2026 01:04:26 -0500
+Subject: [PATCH 72/89] ext: stub AppCompatConf (no per-app compat config)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The GrapheneOS AppCompatConfig project (app_compat_config_proto-src and the
+AppCompatConfig config-holder package) is not part of the Ryū KaeruOS tree.
+Keep the AppCompatConf API but report no per-app config, and drop the
+build references to the missing proto source and module.
+
+Change-Id: I00ee4c7dcfe6f5350a3e9cf6950079a60703b5a5
+---
+ proto/Android.bp                              |   1 -
+ services/Android.bp                           |   1 -
+ .../com/android/server/ext/AppCompatConf.java | 189 ++----------------
+ .../com/android/server/pm/ext/PackageExt.java |   3 +-
+ 4 files changed, 15 insertions(+), 179 deletions(-)
+
+diff --git a/frameworks/base/proto/Android.bp b/frameworks/base/proto/Android.bp
+index 5ae00a9d569f..3242a26a3eff 100644
+--- a/frameworks/base/proto/Android.bp
++++ b/frameworks/base/proto/Android.bp
+@@ -15,7 +15,6 @@ java_library_static {
+     },
+     srcs: [
+         "src/**/*.proto",
+-        ":app_compat_config_proto-src",
+     ],
+     sdk_version: "9",
+     // Pin java_version until jarjar is certified to support later versions. http://b/72703434
+diff --git a/frameworks/base/services/Android.bp b/frameworks/base/services/Android.bp
+index de10b5bbd89a..a34e4906f94b 100644
+--- a/frameworks/base/services/Android.bp
++++ b/frameworks/base/services/Android.bp
+@@ -443,7 +443,6 @@ system_java_library {
+     },
+ 
+     required: [
+-        "AppCompatConfig",
+         "libukey2_jni_shared",
+         "submerge_java_shared",
+         "libtrust_token_jni",
+diff --git a/frameworks/base/services/core/java/com/android/server/ext/AppCompatConf.java b/frameworks/base/services/core/java/com/android/server/ext/AppCompatConf.java
+index eb8e196b1b78..9676ab70690b 100644
+--- a/frameworks/base/services/core/java/com/android/server/ext/AppCompatConf.java
++++ b/frameworks/base/services/core/java/com/android/server/ext/AppCompatConf.java
+@@ -1,195 +1,34 @@
+ package com.android.server.ext;
+ 
+ import android.annotation.Nullable;
+-import android.content.BroadcastReceiver;
+ import android.content.Context;
+-import android.content.Intent;
+-import android.content.IntentFilter;
+-import android.content.pm.PackageManagerInternal;
+-import android.content.pm.SigningDetails;
+-import android.os.PatternMatcher;
+-import android.util.ArrayMap;
+ import android.util.Slog;
+ 
+-import com.android.internal.os.BackgroundThread;
+ import com.android.internal.pm.parsing.pkg.PackageImpl;
+-import com.android.server.LocalServices;
+-import com.android.server.os.nano.AppCompatProtos;
+-import com.android.server.os.nano.AppCompatProtos.AppCompatConfig;
+-import com.android.server.os.nano.AppCompatProtos.CompatConfig;
+-import com.android.server.pm.pkg.AndroidPackage;
+-
+-import java.util.zip.ZipEntry;
+-import java.util.zip.ZipFile;
+ 
++/**
++ * Ryū KaeruOS stub of GrapheneOS's per-app compatibility config.
++ *
++ * Upstream parses a protobuf config shipped in the separately-built, GrapheneOS-signed
++ * "app.grapheneos.AppCompatConfig" package (proto: app_compat_config_proto-src). That project
++ * is not part of this tree, so this stub keeps the API and always reports "no per-app config":
++ * {@link #get(PackageImpl)} returns null, so PackageExt never sets AppInfoExt compat changes.
++ * Replace with the upstream implementation if the AppCompatConfig project is ever added.
++ */
+ public class AppCompatConf {
+     private static final String TAG = AppCompatConf.class.getSimpleName();
+ 
+-    private static final String CONFIG_HOLDER_PKG_NAME = "app.grapheneos.AppCompatConfig";
+-
+-    public static class Configs {
+-        public final long versionCode;
+-        public final ArrayMap<String, AppCompatConfig> map;
+-
+-        Configs(long versionCode, ArrayMap<String, AppCompatConfig> map) {
+-            this.versionCode = versionCode;
+-            this.map = map;
+-        }
+-    }
+-
+-    private static volatile Configs configs;
+-
+-    public static Configs getParsedConfigs() {
+-        return configs;
+-    }
+-
+-    @Nullable
+-    private static AndroidPackage getConfigHolderPackage() {
+-        var pm = LocalServices.getService(PackageManagerInternal.class);
+-        AndroidPackage pkg = pm.getPackage(CONFIG_HOLDER_PKG_NAME);
+-        if (pkg == null) {
+-            Slog.w(TAG, "missing " + CONFIG_HOLDER_PKG_NAME);
+-            return null;
+-        }
+-        return pkg;
++    /** Stand-in for AppCompatProtos.CompatConfig: only the field the framework reads. */
++    public static final class CompatConfig {
++        public long compatChanges;
+     }
+ 
+     static void init(Context ctx) {
+-        AndroidPackage pkg = getConfigHolderPackage();
+-        if (pkg == null) {
+-            Slog.w(TAG, "missing " + CONFIG_HOLDER_PKG_NAME);
+-            // don't register listener
+-            return;
+-        }
+-
+-        update(pkg);
+-
+-        var filter = new IntentFilter(Intent.ACTION_PACKAGE_REPLACED);
+-        filter.addDataScheme("package");
+-        filter.addDataPath(new PatternMatcher(CONFIG_HOLDER_PKG_NAME, PatternMatcher.PATTERN_LITERAL));
+-        ctx.registerReceiver(new BroadcastReceiver() {
+-            @Override
+-            public void onReceive(Context context, Intent intent) {
+-                Slog.d(TAG, "received " + intent);
+-                AndroidPackage updatedPkg = getConfigHolderPackage();
+-                if (updatedPkg == null) {
+-                    Slog.e(TAG, "missing config package after update");
+-                } else {
+-                    update(updatedPkg);
+-                }
+-            }
+-        }, filter, null, BackgroundThread.getHandler());
+-    }
+-
+-    private static void update(AndroidPackage pkg) {
+-        String apkPath = pkg.getSplits().get(0).getPath();
+-        // thread-safe: "configs" field is volatile and map itself is immutable after parsing
+-        configs = parseFromApk(pkg.getLongVersionCode(), apkPath);
+-        Slog.d(TAG, "updated from " + apkPath);
++        Slog.d(TAG, "per-app compat config not available (stub)");
+     }
+ 
+     @Nullable
+-    public static CompatConfig get(Configs configs, PackageImpl pkg) {
+-        ArrayMap<String, AppCompatConfig> map = configs.map;
+-
+-        String pkgName = pkg.getPackageName();
+-
+-        AppCompatConfig acc = map.get(pkgName);
+-
+-        if (acc == null) {
+-            return null;
+-        }
+-
+-        AppCompatProtos.PackageSpec pkgSpec = acc.packageSpec;
+-
+-        SigningDetails signingDetails = pkg.getSigningDetails();
+-
+-        if (signingDetails == SigningDetails.UNKNOWN) {
+-            Slog.w(TAG, "SigningDetails.UNKNOWN for " + pkgName);
+-            return null;
+-        }
+-
+-        boolean validCert = false;
+-
+-        for (byte[] cert : pkgSpec.certsSha256) {
+-            if (signingDetails.hasSha256Certificate(cert)) {
+-                validCert = true;
+-                break;
+-            }
+-        }
+-
+-        if (!validCert) {
+-            Slog.d(TAG, "invalid cert for " + pkgName);
+-            return null;
+-        }
+-
+-        long version = pkg.getLongVersionCode();
+-
+-        for (CompatConfig c : acc.configs) {
+-            long min = c.minVersion;
+-            if (min != 0 && version < min) {
+-                continue;
+-            }
+-            long max = c.maxVersion;
+-            if (max != 0 && version > max) {
+-                continue;
+-            }
+-            return c;
+-        }
+-
+-        Slog.d(TAG, "unknown version " + version + " of " + pkgName);
++    public static CompatConfig get(PackageImpl pkg) {
+         return null;
+     }
+-
+-    @Nullable
+-    private static Configs parseFromApk(long versionCode, String apkPath) {
+-        try {
+-            byte[] configBytes;
+-
+-            try (var f = new ZipFile(apkPath)) {
+-                ZipEntry e = f.getEntry("app_compat_configs.pb");
+-                try (var s = f.getInputStream(e)) {
+-                    configBytes = s.readAllBytes();
+-                }
+-            }
+-
+-            var configsWrapper = AppCompatProtos.AppCompatConfigs.parseFrom(configBytes);
+-
+-            AppCompatConfig[] configs = configsWrapper.configs;
+-
+-            var map = new ArrayMap<String, AppCompatConfig>(configs.length);
+-            for (var e : configs) {
+-                map.put(e.packageSpec.pkgName, e);
+-            }
+-
+-            return new Configs(versionCode, map);
+-        } catch (Exception e) {
+-            Slog.e(TAG, "", e);
+-            return null;
+-        }
+-    }
+-
+-    @Nullable
+-    public static AppCompatProtos.CompatConfig get(PackageImpl pkg) {
+-        Configs configs = getParsedConfigs();
+-
+-        if (configs == null) {
+-            return null;
+-        }
+-
+-        synchronized (pkg) {
+-            if (configs.versionCode == pkg.cachedCompatConfigVersionCode) {
+-                return (AppCompatProtos.CompatConfig) pkg.cachedCompatConfig;
+-            }
+-        }
+-
+-        var config = get(configs, pkg);
+-
+-        synchronized (pkg) {
+-            pkg.cachedCompatConfigVersionCode = configs.versionCode;
+-            pkg.cachedCompatConfig = config;
+-        }
+-
+-        return config;
+-    }
+ }
+diff --git a/frameworks/base/services/core/java/com/android/server/pm/ext/PackageExt.java b/frameworks/base/services/core/java/com/android/server/pm/ext/PackageExt.java
+index 9795d23e26e2..7a0d085ceea0 100644
+--- a/frameworks/base/services/core/java/com/android/server/pm/ext/PackageExt.java
++++ b/frameworks/base/services/core/java/com/android/server/pm/ext/PackageExt.java
+@@ -7,7 +7,6 @@ import android.os.Parcel;
+ import com.android.internal.pm.parsing.pkg.PackageExtIface;
+ import com.android.internal.pm.parsing.pkg.PackageImpl;
+ import com.android.server.ext.AppCompatConf;
+-import com.android.server.os.nano.AppCompatProtos;
+ import com.android.server.pm.pkg.AndroidPackage;
+ import com.android.server.pm.pkg.PackageState;
+ 
+@@ -50,7 +49,7 @@ public class PackageExt implements PackageExtIface {
+     }
+ 
+     public AppInfoExt toAppInfoExt(PackageImpl pkg) {
+-        AppCompatProtos.CompatConfig compatConfig = AppCompatConf.get(pkg);
++        AppCompatConf.CompatConfig compatConfig = AppCompatConf.get(pkg);
+ 
+         if (this == DEFAULT && compatConfig == null) {
+             return AppInfoExt.DEFAULT;

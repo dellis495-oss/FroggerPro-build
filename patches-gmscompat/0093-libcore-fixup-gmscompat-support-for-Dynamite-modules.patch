@@ -1,0 +1,25 @@
+From c548fa2f0f267f989a683a66985653bc1557c727 Mon Sep 17 00:00:00 2001
+From: Daniel Micay <daniel.micay@grapheneos.org>
+Date: Tue, 22 Sep 2026 22:37:44 -0400
+Subject: [PATCH 93/93] fixup! gmscompat: support for Dynamite modules
+
+Adds CLOEXEC to the file descriptors from dup.
+
+(cherry picked from commit ffe148abedb69214b5affa5820229d12a8227b62)
+---
+ luni/src/main/native/libcore_io_Linux.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/libcore/luni/src/main/native/libcore_io_Linux.cpp b/libcore/luni/src/main/native/libcore_io_Linux.cpp
+index f8abc1f5ba1..a744ef4c611 100644
+--- a/libcore/luni/src/main/native/libcore_io_Linux.cpp
++++ b/libcore/luni/src/main/native/libcore_io_Linux.cpp
+@@ -2025,7 +2025,7 @@ static jobject Linux_open(JNIEnv* env, jobject, jstring javaPath, jint flags, ji
+     int gmscompat_fd;
+     if (strncmp("/gmscompat_fd_", path.c_str(), strlen("/gmscompat_fd_")) == 0
+             && sscanf(path.c_str(), "/gmscompat_fd_%d", &gmscompat_fd) == 1) {
+-        ret = dup(gmscompat_fd);
++        ret = fcntl(gmscompat_fd, F_DUPFD_CLOEXEC, 0);
+     } else {
+         ret = open(path.c_str(), flags, mode);
+     }

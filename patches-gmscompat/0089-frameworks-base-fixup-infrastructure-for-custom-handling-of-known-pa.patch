@@ -1,0 +1,96 @@
+From 49520feb02e31190c06ef0387e36fccf29883313 Mon Sep 17 00:00:00 2001
+From: Dmitry Muhomor <muhomor.dmitry@gmail.com>
+Date: Tue, 20 Oct 2026 03:07:13 +0000
+Subject: [PATCH 89/89] fixup! infrastructure for custom handling of known
+ packages
+
+(cherry picked from commit c6e63c32c803f147003920d90ba73959b9212b06)
+---
+ .../pm/pkg/component/ParsedProcessUtils.java  | 30 +++++++++++++++++--
+ .../pm/pkg/parsing/PackageParsingHooks.java   |  7 +++++
+ 2 files changed, 34 insertions(+), 3 deletions(-)
+
+diff --git a/frameworks/base/core/java/com/android/internal/pm/pkg/component/ParsedProcessUtils.java b/frameworks/base/core/java/com/android/internal/pm/pkg/component/ParsedProcessUtils.java
+index dd58815fdc5e..05eacacb3dd6 100644
+--- a/frameworks/base/core/java/com/android/internal/pm/pkg/component/ParsedProcessUtils.java
++++ b/frameworks/base/core/java/com/android/internal/pm/pkg/component/ParsedProcessUtils.java
+@@ -37,6 +37,7 @@ import org.xmlpull.v1.XmlPullParser;
+ import org.xmlpull.v1.XmlPullParserException;
+ 
+ import java.io.IOException;
++import java.util.List;
+ import java.util.Set;
+ 
+ /** @hide */
+@@ -205,9 +206,9 @@ public class ParsedProcessUtils {
+                     result = processResult;
+                     if (processResult.isSuccess()) {
+                         ParsedProcess process = processResult.getResult();
+-                        if (processes.put(process.getName(), process) != null) {
+-                            result = input.error(
+-                                    "<process> specified existing name '" + process.getName() + "'");
++                        ParseResult<?> error = addProcess(process, processes, input);
++                        if (error != null) {
++                            result = error;
+                         }
+                     }
+                     break;
+@@ -222,6 +223,29 @@ public class ParsedProcessUtils {
+ 
+         }
+ 
++        // <processes> tag is required to enumerate all processes. Partial <processes> tag breaks
++        // package installation.
++        if (!processes.isEmpty()) {
++            List<ParsedProcess> extraProcesses = pkg.getPackageParsingHooks().addProcesses(pkg);
++            if (extraProcesses != null) {
++                for (ParsedProcess process : extraProcesses) {
++                    ParseResult<?> error = addProcess(process, processes, input);
++                    if (error != null) {
++                        return input.error(error);
++                    }
++                }
++            }
++        }
++
+         return input.success(processes);
+     }
++
++    private static ParseResult<?> addProcess(ParsedProcess process, ArrayMap<String,
++            ParsedProcess> processes, ParseInput input) {
++        if (processes.put(process.getName(), process) != null) {
++            return input.error(
++                    "<process> specified existing name '" + process.getName() + "'");
++        }
++        return null;
++    }
+ }
+diff --git a/frameworks/base/core/java/com/android/internal/pm/pkg/parsing/PackageParsingHooks.java b/frameworks/base/core/java/com/android/internal/pm/pkg/parsing/PackageParsingHooks.java
+index 750fb0ff3a56..deb7abc47c7b 100644
+--- a/frameworks/base/core/java/com/android/internal/pm/pkg/parsing/PackageParsingHooks.java
++++ b/frameworks/base/core/java/com/android/internal/pm/pkg/parsing/PackageParsingHooks.java
+@@ -4,6 +4,7 @@ import android.annotation.Nullable;
+ import android.content.pm.PackageManager;
+ 
+ import com.android.internal.pm.pkg.component.ParsedPermission;
++import com.android.internal.pm.pkg.component.ParsedProcess;
+ import com.android.internal.pm.pkg.component.ParsedProvider;
+ import com.android.internal.pm.pkg.component.ParsedService;
+ import com.android.internal.pm.pkg.component.ParsedServiceImpl;
+@@ -47,10 +48,16 @@ public class PackageParsingHooks {
+ 
+     }
+ 
++    @Nullable
+     public List<ParsedService> addServices(ParsingPackage pkg) {
+         return null;
+     }
+ 
++    @Nullable
++    public List<ParsedProcess> addProcesses(ParsingPackage pkg) {
++        return null;
++    }
++
+     // supported return values:
+     // PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+     // PackageManager.COMPONENT_ENABLED_STATE_ENABLED

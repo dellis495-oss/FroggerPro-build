@@ -1,0 +1,26 @@
+From d166571de8f0f9f46dc81fed654ee143e55ec1d3 Mon Sep 17 00:00:00 2001
+From: Dmitry Muhomor <muhomor.dmitry@gmail.com>
+Date: Mon, 3 Aug 2026 14:14:30 +0000
+Subject: [PATCH 55/89] gmscompat: mark all FIDO activities as opaque
+
+(cherry picked from commit ff5058b735b5f68942077e0124dc04c2c70f2d38)
+---
+ core/java/com/android/internal/gmscompat/GmsHooks.java | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/frameworks/base/core/java/com/android/internal/gmscompat/GmsHooks.java b/frameworks/base/core/java/com/android/internal/gmscompat/GmsHooks.java
+index 3fce37b1116c..e268a3f6bcfc 100644
+--- a/frameworks/base/core/java/com/android/internal/gmscompat/GmsHooks.java
++++ b/frameworks/base/core/java/com/android/internal/gmscompat/GmsHooks.java
+@@ -469,7 +469,10 @@ public final class GmsHooks {
+ 
+     // Activity#onCreate(Bundle)
+     public static void activityOnCreate(Activity activity) {
+-
++        if (GmsCompat.isGmsCore() && activity.getClass().getName().contains(".fido.")) {
++            Log.i(TAG, "calling setTranslucent(false) for " + activity.getClass().getName());
++            activity.setTranslucent(false);
++        }
+     }
+ 
+     // ContentResolver#insert(Uri, ContentValues, Bundle)
