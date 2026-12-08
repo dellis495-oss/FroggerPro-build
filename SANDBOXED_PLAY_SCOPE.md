@@ -576,7 +576,7 @@ cd /home/reaper/frogger/android/lineage-24.0 && for p in frogger-build/patches-g
 cd /home/reaper/frogger/android/lineage-24.0 && patch -p1 --forward < frogger-build/patches-gmscompat/0097-device-FroggerPro-add-FROGGER_GAPPS-sandboxed-mode.patch
 ```
 
-3. Snapshot the API files, regenerate them, and save the difference as **0099** (0098 is the lint baseline). These are the same steps as §8e 2–5, with the new number:
+3. Snapshot the API files, regenerate them, and save any difference as the next free patch number (on 2026-12-08 it was empty: no API changes beyond the patches). These are the same steps as §8e 2–5, with the new number:
 
 ```bash
 cd /home/reaper/frogger/android/lineage-24.0 && rm -rf /tmp/api-before && mkdir -p /tmp/api-before && cp -a --parents frameworks/base/core/api libcore/api /tmp/api-before/
