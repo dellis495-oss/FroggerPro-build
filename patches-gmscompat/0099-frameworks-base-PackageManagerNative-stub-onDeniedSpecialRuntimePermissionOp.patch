@@ -1,0 +1,17 @@
+--- a/frameworks/base/services/core/java/com/android/server/pm/PackageManagerNative.java
++++ b/frameworks/base/services/core/java/com/android/server/pm/PackageManagerNative.java
+@@ -252,4 +252,14 @@
+         return mPm.mInstallerService.getStagingManager().getStagedApexInfos().toArray(
+                 new StagedApexInfo[0]);
+     }
++
++    // Ryū KaeruOS: declared by the GrapheneOS special-runtime-permission AIDL. GrapheneOS shows
++    // a notification here (814d776c8bb3, OTHER_SENSORS denial); that feature and its native
++    // caller are not ported, so keep the caller check and do nothing.
++    @Override
++    public void onDeniedSpecialRuntimePermissionOp(String permissionName, int uid, String packageName) {
++        if (Binder.getCallingUid() != android.os.Process.SYSTEM_UID) {
++            throw new SecurityException();
++        }
++    }
+ }

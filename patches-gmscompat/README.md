@@ -1,4 +1,4 @@
-# Sandboxed Google Play (gmscompat) port: patches 0034–0098
+# Sandboxed Google Play (gmscompat) port: patches 0034–0102
 
 **Status:** phases 0–4 of `../SANDBOXED_PLAY_SCOPE.md` (§8 and §9 there).
 **Java and Kotlin compile-checked with `javac`/`kotlinc` against the last
@@ -34,6 +34,10 @@ kept out of `patches/`, so `patches/apply-patches.sh` does not pick them up.
 | 0096 | packages/modules/AppSearch | SafeParcel sources and processor visible to the GmsCompat app (GrapheneOS `4a8ffaab44`) |
 | 0097 | device/nothing/FroggerPro | `FROGGER_GAPPS=sandboxed` mode |
 | 0098 | frameworks/base | Lint baselines: UnflaggedApi entries for the GrapheneOS APIs (system 180, module-lib 8). If `m update-api` hits more, run `python3 -I frogger-build/patches-gmscompat/baseline-unflagged-api.py` from the tree root and re-export 0098. |
+| 0099 | frameworks/base | `PackageManagerNative.onDeniedSpecialRuntimePermissionOp` no-op (AIDL method from the ported special-runtime-permission commit; GrapheneOS notification `814d776c8bb3` not ported). `m update-api` produced no further API changes. |
+| 0100 | system/tools/aidl | Java transaction-code constants `public` (GrapheneOS `95b6587a`) |
+| 0101 | system/tools/aidl | `Stub.Proxy` classes `public`, non-final, protected ctor/`mRemote` so GmsCompatLib can subclass them (GrapheneOS `6e43dfbf`) |
+| 0102 | frameworks/base | `LocationRequest`/`LastLocationRequest.Builder.setCoarse()` and coarsening in `LocationProviderManager`, used by the GmsCompat location service (GrapheneOS `138e17945358`, `@hide`) |
 
 The order matters inside each project. The projects are independent of each other.
 
