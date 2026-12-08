@@ -5,32 +5,34 @@
 # (KernelSU / KernelSU-Next / Magisk / APatch — no Ryū KaeruOS ROM required).
 #
 # Usage:
-#   frogger-build/build-standalone-ryuheart.sh [version] [--repack] [--variant user|userdebug]
+#   frogger-build/build-standalone-ryuheart.sh [version] [--repack] [--variant user|userdebug] [--out-dir DIR]
 #
 # Output:
-#   out/standalone/RyuHeart-v<version>-arm64.apk (+ .sha256)
+#   out-standalone/RyuHeart-v<version>-arm64.apk (+ .sha256)
 set -euo pipefail
 
-ROOT=/home/reaper/frogger/android/lineage-24.0/
+ROOT=/home/reaper/frogger/android/lineage-24.0
 APP_DIR=$ROOT/device/nothing/FroggerPro/apps/RyuHeart
 ASSETS_SCRIPTS=$APP_DIR/assets/scripts
 VER="1.0"
 REPACK=0
 VARIANT=""
+APK_OUT_DIR="${STANDALONE_OUT_DIR:-$ROOT/out-standalone}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --repack) REPACK=1 ;;
         --variant) VARIANT="${2:?--variant requires user or userdebug}"; shift ;;
         --variant=*) VARIANT="${1#*=}" ;;
+        --out-dir) APK_OUT_DIR="${2:?--out-dir requires a path}"; shift ;;
+        --out-dir=*) APK_OUT_DIR="${1#*=}" ;;
         *) VER="$1" ;;
     esac
     shift
 done
 
-OUT_DIR=$ROOT/out/standalone
-OUT_APK="$OUT_DIR/RyuHeart-v${VER}-arm64.apk"
-LEGACY_APK="$OUT_DIR/KaeruChroots-v${VER}-arm64.apk"
+OUT_APK="$APK_OUT_DIR/RyuHeart-v${VER}-arm64.apk"
+LEGACY_APK="$APK_OUT_DIR/KaeruChroots-v${VER}-arm64.apk"
 
 # Never silently flip TARGET_BUILD_VARIANT (which triggers AOSP installclean and
 # wipes an existing user or userdebug out/target/product/FroggerPro/).
@@ -42,7 +44,7 @@ if [ -z "$VARIANT" ]; then
     VARIANT="${VARIANT:-user}"
 fi
 
-mkdir -p "$OUT_DIR"
+mkdir -p "$APK_OUT_DIR"
 
 if [ "$REPACK" -eq 0 ]; then
     # assets/scripts/ holds relative symlinks to chroots/ and security-modes/ (one source of
@@ -66,8 +68,8 @@ fi
 BUILT_DIR="$ROOT/out/target/product/FroggerPro/system_ext/app/RyuHeartStandalone"
 # `m RyuHeartStandalone` stages it in system_ext/app, and the next ROM build packs the whole
 # staging dir into system_ext.img (the 20261206 ROM shipped it that way). So after packing it is
-# parked under out/standalone/built/; --repack falls back to the parked copy.
-PARKED_DIR="$OUT_DIR/built/RyuHeartStandalone"
+# parked under out-standalone/built/; --repack falls back to the parked copy.
+PARKED_DIR="$APK_OUT_DIR/built/RyuHeartStandalone"
 [ -f "$BUILT_DIR/RyuHeartStandalone.apk" ] || BUILT_DIR="$PARKED_DIR"
 BUILT="$BUILT_DIR/RyuHeartStandalone.apk"
 [ -f "$BUILT" ] || { echo "ERROR: built APK not found at $BUILT" >&2; exit 1; }
@@ -140,7 +142,7 @@ fi
 echo "== $pkg signed by $cert"
 cp -f "$OUT_APK" "$LEGACY_APK"
 
-(cd "$OUT_DIR" && sha256sum "$(basename "$OUT_APK")" > "$(basename "$OUT_APK").sha256" && sha256sum "$(basename "$LEGACY_APK")" > "$(basename "$LEGACY_APK").sha256")
+(cd "$APK_OUT_DIR" && sha256sum "$(basename "$OUT_APK")" > "$(basename "$OUT_APK").sha256" && sha256sum "$(basename "$LEGACY_APK")" > "$(basename "$LEGACY_APK").sha256")
 if [ "$BUILT_DIR" != "$PARKED_DIR" ]; then
     rm -rf "$PARKED_DIR" && mkdir -p "${PARKED_DIR%/*}" && mv "$BUILT_DIR" "$PARKED_DIR"
 fi

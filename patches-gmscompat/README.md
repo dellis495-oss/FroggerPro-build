@@ -1,4 +1,4 @@
-# Sandboxed Google Play (gmscompat) port: patches 0034–0102
+# Sandboxed Google Play (gmscompat) port: patches 0034–0106
 
 **Status:** phases 0–4 of `../SANDBOXED_PLAY_SCOPE.md` (§8 and §9 there).
 **Java and Kotlin compile-checked with `javac`/`kotlinc` against the last
@@ -38,6 +38,11 @@ kept out of `patches/`, so `patches/apply-patches.sh` does not pick them up.
 | 0100 | system/tools/aidl | Java transaction-code constants `public` (GrapheneOS `95b6587a`) |
 | 0101 | system/tools/aidl | `Stub.Proxy` classes `public`, non-final, protected ctor/`mRemote` so GmsCompatLib can subclass them (GrapheneOS `6e43dfbf`) |
 | 0102 | frameworks/base | `LocationRequest`/`LastLocationRequest.Builder.setCoarse()` and coarsening in `LocationProviderManager`, used by the GmsCompat location service (GrapheneOS `138e17945358`, `@hide`) |
+| 0103 | art | Load DEX files from a file descriptor, for GMS Dynamite modules (GrapheneOS `55a4cbfd1c`) |
+| 0104 | art | fixup of 0103 (GrapheneOS `6a459adafb`) |
+| 0105 | art | Treat code from `/system/app/GmsCompatLib/` as platform domain for hidden APIs (GrapheneOS `131dd0fe4e`). Without it every app using Play libraries crashes at start with `NoSuchMethodError` (seen first on `com.google.android.euicc`). |
+| 0106 | frameworks/base | Fix to 0074: `GmsCompatLib.isInstalled()` queries `IPackageManager` directly. Using `ctx.getPackageManager()` cached a plain `ApplicationPackageManager` on the app context before GmsCompat was enabled, so GMS apps never got `GmcPackageManager`. The Play Store crashed with `MATCH_ANY_USER flag requires INTERACT_ACROSS_USERS`. |
+| 0107 | packages/modules/StatsD | Null-check `getIStatsManagerServiceLocked()` in `StatsManager` and throw `StatsUnavailableException` (matching `removeConfig()`) instead of an uncaught `NullPointerException`. Stops `com.google.android.gms` `AnomalyConfigIntentOperation` from crashing on every boot before Phenotype overrides take effect. |
 
 The order matters inside each project. The projects are independent of each other.
 

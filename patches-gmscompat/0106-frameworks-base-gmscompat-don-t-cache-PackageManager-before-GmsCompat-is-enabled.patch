@@ -1,0 +1,44 @@
+From: Ryū KaeruOS <noreply@localhost>
+Subject: [PATCH] gmscompat: don't cache PackageManager before GmsCompat is enabled
+
+GmsCompatLib.isInstalled() (patch 0074) used ctx.getPackageManager() on the
+app context. It runs in GmsCompat.maybeEnable() before isGmsCompatEnabled is
+set, so the context cached a plain ApplicationPackageManager instead of
+GmcPackageManager. The Play Store then crashed on
+getSharedLibraries(MATCH_ANY_USER) with a SecurityException.
+
+Query IPackageManager directly so nothing is cached.
+---
+--- a/frameworks/base/core/java/com/android/internal/gmscompat/GmsCompatLib.java
++++ b/frameworks/base/core/java/com/android/internal/gmscompat/GmsCompatLib.java
+@@ -1,7 +1,9 @@
+ package com.android.internal.gmscompat;
+ 
++import android.app.ActivityThread;
+ import android.content.Context;
+ import android.content.pm.PackageManager;
++import android.os.RemoteException;
+ import android.util.Log;
+ 
+ import com.android.internal.util.Preconditions;
+@@ -23,12 +25,15 @@
+      * {@link #init}.
+      */
+     public static boolean isInstalled(Context ctx) {
++        // Query IPackageManager directly. ctx.getPackageManager() would create and cache an
++        // ApplicationPackageManager on the app context before GmsCompat.maybeEnable() sets
++        // isGmsCompatEnabled, so GMS processes would never get GmcPackageManager and would
++        // crash on its filtered calls (e.g. Play Store's getSharedLibraries(MATCH_ANY_USER)).
+         try {
+-            ctx.getPackageManager().getApplicationInfo(PACKAGE_NAME,
+-                    PackageManager.ApplicationInfoFlags.of(PackageManager.MATCH_SYSTEM_ONLY));
+-            return true;
+-        } catch (PackageManager.NameNotFoundException e) {
+-            return false;
++            return ActivityThread.getPackageManager().getApplicationInfo(PACKAGE_NAME,
++                    PackageManager.MATCH_SYSTEM_ONLY, ctx.getUserId()) != null;
++        } catch (RemoteException e) {
++            throw e.rethrowFromSystemServer();
+         }
+     }
+ 

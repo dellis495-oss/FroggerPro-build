@@ -7,11 +7,14 @@
 # `ryukaeruos-ota` (https://ota.reapingonline.org/ryukaeruos/apps/) via AWS CLI v2.
 #
 # Usage:
-#   ./publish-fdroid-r2.sh [/path/to/out/standalone] [--version 1.0]
+#   ./publish-fdroid-r2.sh [/path/to/out-standalone] [--version 1.0]
 
 set -euo pipefail
 
-SRC_DIR="${1:-/home/reaper/frogger/android/lineage-24.0/out/standalone}"
+SRC_DIR="${1:-${STANDALONE_OUT_DIR:-/home/reaper/frogger/android/lineage-24.0/out-standalone}}"
+if [[ ! -d "$SRC_DIR" && -d "/home/reaper/frogger/android/lineage-24.0/out/standalone" ]]; then
+  SRC_DIR="/home/reaper/frogger/android/lineage-24.0/out/standalone"
+fi
 ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID:-2fc505ec562f5ee29f24a9b720476391}"
 ENDPOINT="https://${ACCOUNT_ID}.r2.cloudflarestorage.com"
 PROFILE="${AWS_PROFILE:-cf-r2}"
