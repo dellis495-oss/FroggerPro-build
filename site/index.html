@@ -8,7 +8,7 @@
   <title>Ryū KaeruOS™ — Hardened Android 17 Security OS | reapingonline.org</title>
   <meta name="description" content="Ryū KaeruOS is a hardened Android 17 security, privacy, and authorized field-diagnostics operating system built for Nothing Phone (4a) Pro (FroggerPro).">
   <meta property="og:title" content="Ryū KaeruOS™ — Steady Reaping Inc (SRI) | reapingonline.org">
-  <meta property="og:description" content="Hardened Android 17 security OS &amp; standalone RyuHeart™ app by Steady Reaping Inc (ReapinOnline).">
+  <meta property="og:description" content="Hardened Android 17 security OS &amp; 7 standalone Kaeru Suite apps (RyuHeart™, KaeruKeyboard, KaeruDolphy, KaeruFiles, KaeruRecon, KaeruOSINT, KaeruPrivacyAudit) by Steady Reaping Inc (ReapinOnline).">
   <meta property="og:image" content="https://reapingonline.org/assets/sri-banner.jpg">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="canonical" href="https://reapingonline.org/">
@@ -50,13 +50,14 @@
         </p>
         <div class="actions">
           <a class="btn btn-primary" href="/downloads">Download ROM</a>
-          <a class="btn" href="/downloads#ryuheart">RyuHeart™ App (.apk)</a>
+          <a class="btn" href="/downloads#ryuheart">Kaeru Suite Apps (.apk)</a>
           <a class="btn" href="/legal#source">GPL Source</a>
           <a class="btn" href="/keys/ryukaeruos-releasekey.x509.pem">Signing Cert</a>
         </div>
         <div class="badges">
           <span class="badge">hardened_malloc (39-bit VA)</span>
           <span class="badge">Vanadium WebView</span>
+          <span class="badge">Sandboxed Play (GmsCompat)</span>
           <span class="badge">SELinux Enforcing</span>
           <span class="badge">Direct HTTPS OTA</span>
         </div>
@@ -78,11 +79,13 @@
         </p>
       </div>
       <div class="card card-accent">
-        <h3>Exploit Protections (Tier 2 &amp; 3)</h3>
+        <h3>Exploit Protections &amp; Sandboxed Play</h3>
         <p>
           Pthread guard pages &amp; secondary stack randomization, GrapheneOS Vanadium WebView,
-          native heap zero-initialization, <code>PR_SET_DUMPABLE=0</code> ptrace lockdown, plus
-          global and per-app Zygote overrides for ART JIT disable and strict Dynamic Code Loading.
+          <strong>Sandboxed Google Play (GmsCompat)</strong> running as unprivileged user apps,
+          native heap zero-initialization, <code>PR_SET_DUMPABLE=0</code> ptrace lockdown,
+          disabled Qualcomm GNSS XTRA telemetry, Cloudflare NTP, plus global &amp; per-app Zygote
+          overrides for ART JIT disable and strict Dynamic Code Loading.
         </p>
       </div>
       <div class="card card-accent">
@@ -106,13 +109,14 @@
       <div class="card">
         <h3>Native Kaeru Suite (Kotlin / Compose)</h3>
         <p>
-          First-party, zero-tracker system apps: <code>RyuHeart</code> (native Settings Security
-          Center, privacy/telemetry controls &amp; Kali / BlackArch / Alpine / Parrot chroots),
-          <code>KaeruFiles</code> (offline file, ZIP/TAR.GZ, APK, SAF cloud &amp; LUKS2 vault
-          manager), <code>KaeruPrivacyAudit</code> (tracker scanner + per-app iptables/appops
-          sandbox), <code>KaeruDolphy</code> (Flipper/UART/BLE/IR/NFC/HCE/HID/LAN toolkit),
-          <code>KaeruRecon</code>, <code>KaeruOSINT</code> (true SOCKS5h Tor DNS), and
-          <code>KaeruGlyph</code>.
+          Eight first-party, zero-tracker system apps unified in Obsidian Midnight-Blue &amp; Emerald
+          (7 also shipped as <a href="/downloads#ryuheart">standalone APKs</a> for any ARM64 Android):
+          <code>RyuHeart</code> (Settings Security Center, Mobile ADB / Fastboot OTG workbench &amp;
+          Kali / BlackArch / Alpine / Parrot chroots), <code>KaeruKeyboard</code> (zero-INTERNET
+          hardened keyboard with terminal key row &amp; Suite drawer), <code>KaeruFiles</code>
+          (ZIP/TAR.GZ, APK, SAF cloud &amp; LUKS2 vaults), <code>KaeruPrivacyAudit</code>,
+          <code>KaeruDolphy</code> (Flipper/UART/BLE/IR/NFC/HCE/HID/LAN), <code>KaeruRecon</code>,
+          <code>KaeruOSINT</code> (true SOCKS5h Tor DNS), and <code>KaeruGlyph</code>.
         </p>
       </div>
       <div class="card">

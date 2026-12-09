@@ -21,9 +21,6 @@ if [ "$(adb get-state 2>/dev/null || true)" != "device" ]; then
     echo "ERROR: No Android device in 'device' state on adb." >&2
     exit 1
 fi
-adb root >/dev/null 2>&1 || true
-sleep 1
-
 say "1. Core OS, Kernel, SELinux & Stability"
 boot=$(sh_adb getprop sys.boot_completed)
 slot=$(sh_adb getprop ro.boot.slot_suffix)
@@ -33,18 +30,25 @@ selinux=$(sh_adb getenforce)
 [ "$boot" = "1" ] && ok "Boot completed (slot=$slot, build=$bdate)" || fail "sys.boot_completed=$boot"
 echo "         kernel: $kver"
 [ "$selinux" = "Enforcing" ] && ok "SELinux: Enforcing" || warn "SELinux: $selinux"
-crashes=$(sh_adb 'logcat -b crash -d | grep -c "FATAL EXCEPTION IN SYSTEM PROCESS" || true')
-[ "${crashes:-0}" = "0" ] && ok "system_server crashes: 0" || fail "system_server crashes: $crashes"
-lcrashes=$(sh_adb 'logcat -b crash -d | grep -c "Process: com.android.launcher3" || true')
-[ "${lcrashes:-0}" = "0" ] && ok "Launcher3 crashes: 0" || fail "Launcher3 crashes: $lcrashes"
-avc_ps=$(sh_adb 'dmesg 2>/dev/null | grep -cE "avc:.*(power_stats|hal_charge|qcom_stats)" || true')
-[ "${avc_ps:-0}" = "0" ] && ok "Power/charger SELinux AVCs: 0" || warn "Power/charger AVCs in dmesg: $avc_ps"
+if crash_log=$(sh_adb 'logcat -b crash -d'); then
+    crashes=$(grep -c 'FATAL EXCEPTION IN SYSTEM PROCESS' <<< "$crash_log" || true)
+    [ "$crashes" = "0" ] && ok "system_server crashes: 0" || fail "system_server crashes: $crashes"
+    lcrashes=$(grep -cE 'Process: (org[.]froggerpro[.]launcher|com[.]android[.]launcher3)(:[^,]+)?,' <<< "$crash_log" || true)
+    [ "$lcrashes" = "0" ] && ok "Launcher crashes: 0" || fail "Launcher crashes: $lcrashes"
+else
+    warn "Crash buffer could not be read over ADB"
+fi
+if avc_ps=$(sh_adb 'logs=$(dmesg 2>/dev/null) || exit 1; printf "%s\n" "$logs" | grep -cE "avc:.*(power_stats|hal_charge|qcom_stats)" || true'); then
+    [ "$avc_ps" = "0" ] && ok "Power/charger SELinux AVCs: 0" || warn "Power/charger AVCs in dmesg: $avc_ps"
+else
+    warn "Power/charger SELinux AVCs could not be checked (dmesg unavailable)"
+fi
 
 say "2. Cellular, SIM, RIL & IMS (VoLTE / VoWiFi)"
 sim=$(sh_adb getprop gsm.sim.state)
 op=$(sh_adb getprop gsm.operator.alpha)
 nettype=$(sh_adb getprop gsm.network.type)
-if echo "$sim" | grep -q "READY\|LOADED"; then
+if grep -qE '(^|,)(READY|LOADED)(,|$)' <<< "$sim"; then
     ok "SIM ready (state=$sim, operator='${op:-none}', net='${nettype:-none}')"
 else
     warn "SIM state=$sim (insert SIM to test calls/VoLTE/5G)"
@@ -52,10 +56,10 @@ fi
 ims_dump=$(sh_adb 'dumpsys phone | grep -iE "mImsRegistered|isVolteEnabled|isWifiCallingEnabled|IMS registration|mVoiceRegState|mDataRegState" | head -n 12')
 if [ -n "$ims_dump" ]; then
     echo "$ims_dump" | sed 's/^/         /'
-    if echo "$ims_dump" | grep -qiE "mImsRegistered=true|IMS.*REGISTERED|isVolteEnabled=true"; then
-        ok "IMS / VoLTE registered or enabled"
+    if grep -qiE 'mImsRegistered[=:][[:space:]]*true|IMS registration[[:space:]]*[:=][[:space:]]*REGISTERED([[:space:],]|$)' <<< "$ims_dump"; then
+        ok "IMS registration observed"
     else
-        warn "IMS / VoLTE not registered yet (check SIM / carrier provisioning)"
+        warn "IMS registration unconfirmed (verify with a carrier call)"
     fi
 else
     warn "No IMS status lines in dumpsys phone"
@@ -73,9 +77,8 @@ elif [ -n "$wifi_up" ]; then
 else
     fail "Wi-Fi wlan0 interface missing"
 fi
-bt_state=$(sh_adb 'dumpsys bluetooth_manager | grep -m1 "state:" | xargs')
-bt_en=$(sh_adb 'dumpsys bluetooth_manager | grep -m1 "enabled:" | xargs')
-[ -n "$bt_state" ] && ok "Bluetooth manager alive ($bt_en, $bt_state)" || fail "Bluetooth manager unavailable"
+bt_state=$(sh_adb 'dumpsys bluetooth_manager | grep -i -m 1 -E "^[[:space:]]*State:[[:space:]]+[^[:space:]]" | xargs')
+[ -n "$bt_state" ] && ok "Bluetooth manager alive ($bt_state)" || fail "Bluetooth manager state unavailable"
 gnss_svc=$(sh_adb 'dumpsys location | grep -E "gps provider|gnss" -i | head -n 3')
 gnss_hal=$(sh_adb 'ps -A | grep -i gnss | head -n 1')
 [ -n "$gnss_hal" ] && ok "GNSS/GPS HAL running" || fail "GNSS HAL not running"
@@ -162,24 +165,36 @@ km_hal=$(sh_adb 'ps -A | grep -i keymint | head -n 1')
 c2_prop=$(sh_adb getprop debug.stagefright.c2inputsurface)
 [ "$c2_prop" = "-1" ] && ok "Screen-record/scrcpy codec prop set (c2inputsurface=-1)" || warn "debug.stagefright.c2inputsurface='${c2_prop:-unset}'"
 usb_state=$(sh_adb getprop sys.usb.state)
-ok "USB state: ${usb_state:-unknown}"
+if [ -n "$usb_state" ]; then
+    ok "USB state: $usb_state"
+else
+    warn "USB gadget state unavailable (ADB connected)"
+fi
 
 say "10. Ryū KaeruOS Suite, Launcher, F-Droid Repos & Chroots"
-l3_path=$(sh_adb 'pm path com.android.launcher3 | head -n 1 | sed "s/^package://"')
-if echo "$l3_path" | grep -q "^/system_ext/"; then
-    ok "Launcher3 running from ROM ($l3_path)"
+launcher_path=$(sh_adb 'pm path org.froggerpro.launcher | head -n 1 | sed "s/^package://"')
+launcher_system=$(sh_adb 'pm list packages -s org.froggerpro.launcher')
+if [[ "$launcher_path" == /system_ext/* ]]; then
+    ok "Running the ROM-bundled KaeruLauncher APK ($launcher_path)"
+elif [[ "$launcher_path" == /data/app/* && "$launcher_system" == package:org.froggerpro.launcher ]]; then
+    warn "Running a KaeruLauncher APK update; clean ROM launcher was not exercised"
+elif [[ -n "$launcher_path" ]]; then
+    warn "KaeruLauncher path: $launcher_path"
 else
-    warn "Launcher3 path: $l3_path (shadowed by /data update)"
+    fail "KaeruLauncher package missing"
 fi
-ovl=$(sh_adb 'cmd overlay list com.android.launcher3 | grep org.lineageos.overlay.frogger.launcher | xargs')
-if echo "$ovl" | grep -q "\[x\]"; then
-    ok "FroggerLauncherOverlay active ($ovl)"
+
+home=$(sh_adb 'cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -n 1')
+if [[ "$home" == org.froggerpro.launcher/* ]]; then
+    ok "KaeruLauncher is the default home"
 else
-    fail "FroggerLauncherOverlay not active ($ovl)"
+    warn "Default home: ${home:-unavailable}"
 fi
+
 fd_json=$(sh_adb 'ls -lh /product/etc/org.fdroid.fdroid/additional_repos.json 2>/dev/null')
 [ -n "$fd_json" ] && ok "F-Droid additional_repos.json present in /product/etc/org.fdroid.fdroid/" || fail "additional_repos.json missing"
 
+missing=0
 for pkg in \
     org.froggerpro.ryuheart org.froggerpro.files org.froggerpro.osint \
     org.froggerpro.privacyaudit org.froggerpro.recon com.rifsxd.ksunext \
@@ -189,12 +204,16 @@ for pkg in \
     org.torproject.torbrowser ch.protonvpn.android com.kunzisoft.keepass.libre \
     com.beemdevelopment.aegis io.github.muntashirakon.AppManager \
     app.grapheneos.camera org.fossify.messages org.fossify.gallery \
-    dev.imranr.obtainium com.droid.dolphy com.emanuelef.remote_capture; do
-    if ! sh_adb "pm path $pkg" | grep -q "^package:"; then
+    dev.imranr.obtainium org.froggerpro.dolphy com.emanuelef.remote_capture; do
+    pkg_path=$(sh_adb "pm path $pkg")
+    if ! grep -q "^package:" <<< "$pkg_path"; then
         fail "Missing package: $pkg"
+        missing=$((missing + 1))
     fi
 done
-ok "Core Kaeru + privacy/recon/comms package sweep complete"
+if [ "$missing" -eq 0 ]; then
+    ok "Expected Kaeru and bundled app packages present"
+fi
 
 kaeru_mode=$(sh_adb '/system_ext/bin/kaeru-mode status 2>/dev/null | head -n 3 | xargs')
 [ -n "$kaeru_mode" ] && ok "kaeru-mode: $kaeru_mode" || warn "kaeru-mode status unavailable"
