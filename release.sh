@@ -137,10 +137,17 @@ ROM_TYPE=$(printf '%s\n' "$META" | awk -F= '$1=="ro.lineage.releasetype"{print $
 SDK_LVL=$(printf '%s\n' "$META" | awk -F= '$1=="post-sdk-level"{print $2}' | tail -n 1)
 PATCH_LVL=$(printf '%s\n' "$META" | awk -F= '$1=="post-security-patch-level"{print $2}' | tail -n 1)
 POST_BUILD=$(printf '%s\n' "$META" | awk -F= '$1=="post-build"{print $2}' | tail -n 1)
+POST_TIMESTAMP=$(printf '%s\n' "$META" | awk -F= '$1=="post-timestamp"{print $2}' | tail -n 1)
 
 # AOSP/LOS 24 AB OTA metadata omits ro.lineage.releasetype; read it from the matching product build.prop.
 PROD_PROP="$ROOT/out/target/product/FroggerPro/product/etc/build.prop"
 SYS_PROP="$ROOT/out/target/product/FroggerPro/system/build.prop"
+if [ -f "$SYS_PROP" ]; then
+    LOCAL_TIMESTAMP=$(awk -F= '$1=="ro.build.date.utc"{print $2}' "$SYS_PROP" | tail -n 1)
+    if [ -n "$LOCAL_TIMESTAMP" ] && [ "$POST_TIMESTAMP" != "$LOCAL_TIMESTAMP" ]; then
+        die "OTA post-timestamp (${POST_TIMESTAMP:-missing}) differs from the local system build ($LOCAL_TIMESTAMP). Package the OTA from the same build as out/."
+    fi
+fi
 if [ -z "${ROM_TYPE:-}" ] && [ -f "$PROD_PROP" ]; then
     ROM_TYPE=$(awk -F= '$1=="ro.lineage.releasetype"{print $2}' "$PROD_PROP" | tail -n 1)
 fi
@@ -172,10 +179,16 @@ mkdir -p "$REL_DIR"
 say "4. Staging release artifacts in $REL_DIR"
 # Copy, never hardlink: the OTA zip in out/ is rewritten in place by the next build, and a
 # hardlink here would silently swap this release's contents (and break its SHA256SUMS/feed).
-rm -f "$REL_DIR/$ZIP_NAME"
-cp --reflink=auto "$ZIP_PATH" "$REL_DIR/$ZIP_NAME"
-[ "$(sha256sum < "$ZIP_PATH")" = "$(sha256sum < "$REL_DIR/$ZIP_NAME")" ] \
-    || die "Copied $ZIP_NAME does not match $ZIP_PATH"
+(
+    set -e
+    staged_ota=$(mktemp "$REL_DIR/.ota.XXXXXXXX")
+    trap 'rm -f -- "$staged_ota"' EXIT
+    cp --reflink=auto --preserve=mode -- "$ZIP_PATH" "$staged_ota"
+    source_checksum=$(sha256sum < "$ZIP_PATH")
+    staged_checksum=$(sha256sum < "$staged_ota")
+    [ "$source_checksum" = "$staged_checksum" ] || die "Copied $ZIP_NAME does not match $ZIP_PATH"
+    mv -fT -- "$staged_ota" "$REL_DIR/$ZIP_NAME"
+)
 cp -f "$KEYS_DIR/releasekey.x509.pem" "$REL_DIR/ryukaeruos-releasekey.x509.pem"
 cp -f "$DT/LICENSE" "$REL_DIR/LICENSE"
 cp -f "$DT/TRADEMARK.md" "$REL_DIR/TRADEMARK.md"
@@ -187,11 +200,14 @@ cp -f "$DT/CREDITS.md" "$REL_DIR/CREDITS.md"
 # each image's SHA-256 is checked against the payload manifest.
 KIT_PARTS=(boot recovery vendor_boot vbmeta init_boot dtbo)
 KIT_NAME="$REL_TAG-fastboot-images.zip"
-KIT_TMP="$REL_DIR/.fastboot-images"
-rm -rf "$KIT_TMP" "$REL_DIR/$KIT_NAME"
-python3 "$ROOT/frogger-build/extract-payload-images.py" "$REL_DIR/$ZIP_NAME" "$KIT_TMP" "${KIT_PARTS[@]}" \
-    || die "Could not extract fastboot images from $ZIP_NAME"
-cat > "$KIT_TMP/FLASH.txt" <<EOF
+(
+    set -e
+    kit_stage=$(mktemp -d "$REL_DIR/.fastboot-kit.XXXXXXXX")
+    trap 'rm -rf -- "$kit_stage"' EXIT
+    KIT_TMP="$kit_stage/images"
+    python3 "$ROOT/frogger-build/extract-payload-images.py" "$REL_DIR/$ZIP_NAME" "$KIT_TMP" "${KIT_PARTS[@]}" \
+        || die "Could not extract fastboot images from $ZIP_NAME"
+    cat > "$KIT_TMP/FLASH.txt" <<EOF
 Ryū KaeruOS fastboot images for $ZIP_NAME
 Only needed when coming from stock firmware. The bootloader must be unlocked.
 
@@ -207,12 +223,13 @@ Only needed when coming from stock firmware. The bootloader must be unlocked.
 Then in Ryū AERA: Format data, start ADB Sideload, and run
   adb sideload $ZIP_NAME
 EOF
-(
-    cd "$KIT_TMP"
-    sha256sum "${KIT_PARTS[@]/%/.img}" > SHA256SUMS
-    zip -q -9 -X "../$KIT_NAME" FLASH.txt SHA256SUMS "${KIT_PARTS[@]/%/.img}"
-) || die "Could not pack $KIT_NAME"
-rm -rf "$KIT_TMP"
+    (
+        cd "$KIT_TMP"
+        sha256sum "${KIT_PARTS[@]/%/.img}" > SHA256SUMS
+        zip -q -9 -X "../$KIT_NAME" FLASH.txt SHA256SUMS "${KIT_PARTS[@]/%/.img}"
+    )
+    mv -fT -- "$kit_stage/$KIT_NAME" "$REL_DIR/$KIT_NAME"
+)
 
 say "5. Generating LineageOS 24 Updater JSON feed"
 KAERU_ROMTYPE="${ROM_TYPE:-RELEASE}" "$ROOT/frogger-build/generate-ota-feed.sh" "$BASE_URL" "$REL_DIR/$ZIP_NAME"

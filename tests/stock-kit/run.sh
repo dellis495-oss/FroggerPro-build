@@ -12,9 +12,12 @@
 set -uo pipefail
 
 ROOT=/mnt/frogger/FroggerPro
-HERE="$ROOT/frogger-build/tests/stock-kit"
-TPL="${STOCK_KIT_TEMPLATES:-$ROOT/frogger-build/stock-kit}"
+HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)" || exit 1
+TPL="${STOCK_KIT_TEMPLATES:-${HERE}/../../stock-kit}"
 HOST="$ROOT/out/host/linux-x86/bin"
+TEST_HOST="$HERE/../../../out/host/linux-x86/bin"
+[ -x "$TEST_HOST/lpmake" ] || TEST_HOST="$HOST"
+TEST_HOST="${FAKE_LP_BIN:-$TEST_HOST}"
 OUT="$ROOT/out/target/product/FroggerPro"
 STOCK="$ROOT/FroggerPro_C5.0-261021-1625-image-/flash_20261122_013500"
 STOCK_DUMP="$ROOT/stock-dump-261021"
@@ -69,7 +72,7 @@ mkkit() {
     mkimg "$k/kernel/vbmeta-disabled.img" "stock vbmeta, flags 3"
     mkimg "$k/stock/vbmeta.img" "stock vbmeta"
     for p in "${STOCK_LOGICAL[@]}"; do mkimg "$s/$p.img" "stock $p"; done
-    printf 'KREL=6.6.0-test\nSTOCK_BUILD=C5.0-TEST\nSTOCK_IMAGES=%s\nLPMAKE=%s\n' "$s" "$HOST/lpmake" > "$k/kit.env"
+    printf 'KREL=6.6.0-test\nSTOCK_BUILD=C5.0-TEST\nSTOCK_IMAGES=%s\nLPMAKE=%s\n' "$s" "$TEST_HOST/lpmake" > "$k/kit.env"
     (cd "$s" && sha256sum "${STOCK_LOGICAL[@]/%/.img}") > "$k/stock-logical.sha256"
     for p in "${SCRIPTS[@]}"; do cp "$TPL/$p" "$k/$p" || return 1; done
     (cd "$k" && find kernel stock apps extras kit.env stock-logical.sha256 -type f | sort | xargs sha256sum > SHA256SUMS)
@@ -112,7 +115,7 @@ fixture() {  # fixture <state>: sets k (kit) and ph (phone)
 
 # run <script> <typed answer>: output in $ph/out, exit status in $ph/rc
 run() {
-    ( cd "$k" && FASTBOOT="$HERE/fake-fastboot" ADB=false FAKE_PHONE="$ph" timeout 60 "./$1" <<< "$2" ) \
+    ( cd "$k" && FASTBOOT="$HERE/fake-fastboot" ADB=false FAKE_PHONE="$ph" FAKE_LP_BIN="$TEST_HOST" timeout 60 "./$1" <<< "$2" ) \
         > "$ph/out" 2>&1
     echo $? > "$ph/rc"
 }
@@ -313,7 +316,7 @@ check_stock_images_and_scripts() {
         cmp -s "$K/stock/$i.img" "$STOCK/$i.img" || { echo "stock/$i.img is not stock's"; rc=1; }
     done
     for i in "${SCRIPTS[@]}"; do
-        cmp -s "$K/$i" "$ROOT/frogger-build/stock-kit/$i" || { echo "$i is not frogger-build/stock-kit/$i"; rc=1; }
+        cmp -s "$K/$i" "${HERE}/../../stock-kit/$i" || { echo "$i is not frogger-build/stock-kit/$i"; rc=1; }
     done
     (cd "$K" && sha256sum -c --quiet SHA256SUMS) || rc=1
     return $rc

@@ -160,7 +160,7 @@ pack_pure_app() {
     fi
 
     if [ -n "$req_so" ]; then
-        if ! unzip -l "$out_apk" | grep -qF "lib/arm64-v8a/${req_so}"; then
+        if ! unzip -Z1 "$out_apk" "lib/arm64-v8a/${req_so}" >/dev/null 2>&1; then
             echo "ERROR: $out_apk is missing embedded lib/arm64-v8a/${req_so}" >&2
             exit 1
         fi
