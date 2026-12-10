@@ -9,11 +9,11 @@
   <meta name="description" content="Ryū KaeruOS is a hardened Android 17 security, privacy, and authorized field-diagnostics operating system built for Nothing Phone (4a) Pro (FroggerPro).">
   <meta property="og:title" content="Ryū KaeruOS™ — Steady Reaping Inc (SRI) | reapingonline.org">
   <meta property="og:description" content="Hardened Android 17 security OS &amp; 7 standalone Kaeru Suite apps (RyuHeart™, KaeruKeyboard, KaeruDolphy, KaeruFiles, KaeruRecon, KaeruOSINT, KaeruPrivacyAudit) by Steady Reaping Inc (ReapinOnline).">
-  <meta property="og:image" content="https://reapingonline.org/assets/sri-banner.jpg">
+  <meta property="og:image" content="https://reapingonline.org/assets/kaeru-samurai-release.jpg">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="canonical" href="https://reapingonline.org/">
   <link rel="icon" type="image/png" href="/assets/kaeru-emblem-512.png">
-  <link rel="stylesheet" href="/assets/style.css">
+  <link rel="stylesheet" href="/assets/style.css?v=b7276714e2af">
 </head>
 <body>
   <header>
@@ -34,19 +34,13 @@
   </header>
 
   <main class="wrap">
-    <section class="corp-banner" aria-label="Steady Reaping Inc (SRI) Banner">
-      <img src="/assets/sri-banner.jpg" alt="SRI — Steady Reaping Inc">
-    </section>
-
     <section class="hero">
       <div>
         <span class="eyebrow">ANDROID 17 • LINEAGEOS 24.0 BASE • NOTHING PHONE (4A) PRO</span>
-        <h1>Hardened mobile security with physical-layer control.</h1>
+        <h1>Ryū KaeruOS</h1>
         <p class="lead">
-          <strong>Ryū KaeruOS™</strong> pairs a LineageOS 24.0 / GKI 6.6 foundation with
-          GrapheneOS memory &amp; runtime hardening, hardware side-button panic controls,
-          lock-screen duress burn, encrypted LUKS2 vaults, and native Kotlin security tools —
-          with zero telemetry and zero proprietary cloud dependencies.
+          A hardened Android ROM for the Nothing Phone (4a) Pro with sandboxed Google Play,
+          hardware privacy controls, encrypted vaults, and the Kaeru Suite.
         </p>
         <div class="actions">
           <a class="btn btn-primary" href="/downloads">Download ROM</a>
@@ -62,10 +56,15 @@
           <span class="badge">Direct HTTPS OTA</span>
         </div>
       </div>
-      <div class="hero-art">
-        <img src="/assets/welcome-hero.jpg" alt="Ryū KaeruOS Hero Artwork">
-      </div>
     </section>
+
+    <picture class="release-banner">
+      <source media="(max-width: 560px)" srcset="/assets/kaeru-samurai-portrait.jpg"
+        width="1530" height="2720">
+      <img src="/assets/kaeru-samurai-release.jpg" width="2720" height="1530"
+        alt="Ryū KaeruOS frog samurai with a glowing dragon tattoo"
+        fetchpriority="high">
+    </picture>
 
     <h2>Security &amp; Hardening Architecture</h2>
     <div class="grid">

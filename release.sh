@@ -164,11 +164,12 @@ echo "  lineage ver:    ${LINEAGE_VER:-?}"
 echo "  sdk / patch:    ${SDK_LVL:-?} / ${PATCH_LVL:-?}"
 echo "  fingerprint:    ${POST_BUILD:-?}"
 
-if [ "${ROM_TYPE:-}" != "RELEASE" ] || [[ "${POST_BUILD:-}" != *:user/release-keys ]] || [[ "${POST_BUILD:-}" == */eng.* ]]; then
+if [ "${ROM_TYPE:-}" != "RELEASE" ] || [ "$KAERU_HARDENED" != "1" ] \
+    || [[ "${POST_BUILD:-}" != *:user/release-keys ]] || [[ "${POST_BUILD:-}" == */eng.* ]]; then
     if [ "$ALLOW_UNOFFICIAL" -eq 1 ]; then
-        warn "Package is not a clean RELEASE user/release-keys build (${ROM_TYPE:-UNOFFICIAL} / ${POST_BUILD:-?}); continuing due to --allow-unofficial"
+        warn "Packaging unofficial build (type=${ROM_TYPE:-unset}, hardened=${KAERU_HARDENED:-unset}, fingerprint=${POST_BUILD:-unset})"
     else
-        die "Package must be releasetype=RELEASE, :user/release-keys, and non-eng BUILD_NUMBER (got '${ROM_TYPE:-UNOFFICIAL}' / '${POST_BUILD:-?}'). Rebuild with --build (or pass --allow-unofficial)."
+        die "Official packages require RELEASE, release_hardened=1, user/release-keys, and a non-eng build number. Rebuild with --build, or pass --allow-unofficial for a test package."
     fi
 fi
 
