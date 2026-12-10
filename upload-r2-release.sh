@@ -74,6 +74,11 @@ if [[ -f "$REL_DIR/$KIT_NAME" ]]; then
   curl -fsSI "https://ota.reapingonline.org/ryukaeruos/FroggerPro/$KIT_NAME" | grep -iE "^(HTTP/|content-length)"
 fi
 
+if [[ "${OTA_PRUNE_PREVIOUS:-false}" != true ]]; then
+  echo "[+] Release $ZIP_NAME is live. Previous downloads remain available."
+  exit 0
+fi
+
 echo "[4/4] Pruning superseded ROM zips from s3://$BUCKET/ryukaeruos/FroggerPro/ ..."
 for old_key in $(aws --profile "$PROFILE" --region auto --endpoint-url "$ENDPOINT" s3 ls "s3://$BUCKET/ryukaeruos/FroggerPro/" | awk '{print $4}'); do
   if [[ "$old_key" == RyuKaeruOS-*-FroggerPro.zip || "$old_key" == RyuKaeruOS-*-FroggerPro.zip.sha256 ||

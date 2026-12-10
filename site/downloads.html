@@ -8,11 +8,11 @@
   <title>Downloads &amp; Verification — Ryū KaeruOS™ | reapingonline.org</title>
   <meta name="description" content="Official Ryū KaeruOS signed release packages, 7 standalone Kaeru Suite APKs (including RyuHeart &amp; KaeruKeyboard), SHA-256 checksums, signing certificate fingerprint, and flashing guide for Nothing Phone (4a) Pro (FroggerPro).">
   <meta property="og:title" content="Downloads &amp; Verification — Ryū KaeruOS™ | Steady Reaping Inc (SRI)">
-  <meta property="og:image" content="https://reapingonline.org/assets/sri-banner.jpg">
+  <meta property="og:image" content="https://reapingonline.org/assets/kaeru-samurai-release.jpg">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="canonical" href="https://reapingonline.org/downloads">
   <link rel="icon" type="image/png" href="/assets/kaeru-emblem-512.png">
-  <link rel="stylesheet" href="/assets/style.css">
+  <link rel="stylesheet" href="/assets/style.css?v=b7276714e2af">
 </head>
 <body>
   <header>
@@ -44,6 +44,12 @@
       </p>
     </section>
 
+    <div class="release-banner">
+      <img src="/assets/kaeru-samurai-release.jpg" width="2720" height="1530"
+        alt="Ryū KaeruOS frog samurai with a glowing dragon tattoo against rainy bamboo and circuitry"
+        decoding="async">
+    </div>
+
     <h2>Latest Official Release</h2>
     <table>
       <thead>
@@ -57,28 +63,27 @@
       <tbody>
         <tr>
           <td><strong>Ryū KaeruOS 1.0</strong><br><code>RELEASE</code></td>
-          <td>2026-12-09</td>
+          <td>2026-12-10</td>
           <td>Android 17 (SDK 37)<br>LineageOS 24.0 · <code>2026-11-01</code></td>
           <td>
             <div class="actions mb-sm">
-              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/FroggerPro/RyuKaeruOS-1.0-20261209-FroggerPro.zip">Download ROM (.zip · 4.48 GiB)</a>
-              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/FroggerPro/RyuKaeruOS-1.0-20261209-FroggerPro-fastboot-images.zip">Fastboot Images (from stock · 109 MiB)</a>
+              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/FroggerPro/RyuKaeruOS-1.0-20261210-FroggerPro.zip">Download ROM (.zip · 4.46 GiB)</a>
+              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/FroggerPro/RyuKaeruOS-1.0-20261210-FroggerPro-fastboot-images.zip">Fastboot Images (from stock · 109 MiB)</a>
               <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/FroggerPro/SHA256SUMS">SHA256SUMS</a>
               <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/FroggerPro.json">OTA Feed (.json)</a>
             </div>
-            <div><small>SHA-256: <code>573970ee744c797a0eb128cbc268b8fa7b7dec1323efd67adc98e4da100a1d9d</code></small></div>
+            <div><small>SHA-256: <code>5743776067a2a0f723f3f2032122560209c9845d9aadb9b1681fe4d8228c6543</code></small></div>
           </td>
         </tr>
       </tbody>
     </table>
 
-    <h2 id="ryuheart">Standalone Kaeru Suite v1.0 Apps (Any ARM64 Android)</h2>
+    <h2 id="ryuheart">Standalone Kaeru Suite 1.0.1 for ARM64</h2>
     <p class="lead mb-md">
       Want <strong>RyuHeart™</strong> or the native <strong>Kaeru Suite</strong> apps without flashing
-      the full ROM? Install any standalone signed <code>.apk</code> on <strong>any ARM64 Android phone</strong>.
-      Each app uses its own <code>*.standalone</code> package ID and dedicated standalone signing key so it
-      never conflicts with the ROM system apps. Obtainium / app repo feed:
-      <a href="https://fdroid.reapingonline.org/repo/latest.json"><code>fdroid.reapingonline.org/repo/latest.json</code></a> ·
+      the full ROM? Install the signed APK that matches your Android version. Each app has a separate
+      <code>*.standalone</code> package ID and uses the standalone signing key.
+      <a href="https://ota.reapingonline.org/ryukaeruos/apps/latest.json">App Release Feed (.json)</a> ·
       <a href="/keys/ryuheart-standalone.x509.pem">App Signing Cert</a>
       (<small>FP: <code>ED:46:4F:89:A4:AB:6B:83:66:57:D4:16:97:69:2E:7B:CA:B6:ED:16:48:EC:B7:D0:B5:9E:09:52:9D:C6:51:CA</code></small>).
     </p>
@@ -86,94 +91,94 @@
       <thead>
         <tr>
           <th>App / Package</th>
-          <th>Arch &amp; Size</th>
+          <th>Requirements &amp; Size</th>
           <th>Capabilities</th>
           <th>Direct Download &amp; Checksum</th>
         </tr>
       </thead>
       <tbody>
         <tr>
-          <td><strong>RyuHeart™ v1.0</strong><br><code>org.froggerpro.ryuheart.standalone</code></td>
-          <td><code>arm64-v8a</code><br>9.3 MB</td>
+          <td><strong>RyuHeart™ v1.0.1</strong><br><code>org.froggerpro.ryuheart.standalone</code></td>
+          <td><code>arm64-v8a</code><br>Android 8+<br>9.8 MB</td>
           <td>Embedded terminal (<code>libtermux</code>), bundled PRoot + XZ, Kali / BlackArch / Parrot / Alpine chroots (rooted or Shizuku/PRoot) &amp; Mobile ADB / Fastboot OTG workbench with launcher shortcuts</td>
           <td>
             <div class="actions mb-sm">
-              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/apps/RyuHeart-v1.0-arm64.apk">Download (.apk)</a>
-              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/apps/RyuHeart-v1.0-arm64.apk.sha256">SHA-256</a>
+              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/apps/RyuHeart-v1.0.1-arm64.apk">Download (.apk)</a>
+              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/apps/RyuHeart-v1.0.1-arm64.apk.sha256">SHA-256</a>
             </div>
-            <div><small><code>5ec802285a233af43f70ff7604102b24edd06daa31f0d961b83ee815e40d026c</code></small></div>
+            <div><small><code>07f5b45f576a6e8303495cce29006c42bee6849f02aa514f72622fb8a9edbbac</code></small></div>
           </td>
         </tr>
         <tr>
-          <td><strong>KaeruKeyboard v1.0</strong><br><code>org.froggerpro.keyboard.standalone</code></td>
-          <td><code>arm64-v8a</code><br>23.9 MB</td>
+          <td><strong>KaeruKeyboard v1.0.1</strong><br><code>org.froggerpro.keyboard.standalone</code></td>
+          <td><code>arm64-v8a</code><br>Android 11+<br>25.1 MB</td>
           <td>Zero-INTERNET Obsidian + Emerald hardened keyboard (offline LatinIME engine) with terminal key row (<code>Esc</code>/<code>Tab</code>/<code>Ctrl</code>/<code>Alt</code>/arrows), lock-gated clipboard &amp; Kaeru Suite drawer</td>
           <td>
             <div class="actions mb-sm">
-              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruKeyboard-v1.0-arm64.apk">Download (.apk)</a>
-              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruKeyboard-v1.0-arm64.apk.sha256">SHA-256</a>
+              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruKeyboard-v1.0.1-arm64.apk">Download (.apk)</a>
+              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruKeyboard-v1.0.1-arm64.apk.sha256">SHA-256</a>
             </div>
-            <div><small><code>fbf41346942869a991472e8230ec6b07de261b9d4a3fe624dfa9e093cfd769fb</code></small></div>
+            <div><small><code>48d6a12b20148673727b5fd2b8191f72f7ad698bfd93dd3f8a9e4983d380af9d</code></small></div>
           </td>
         </tr>
         <tr>
-          <td><strong>KaeruFiles v1.0</strong><br><code>org.froggerpro.files.standalone</code></td>
-          <td><code>arm64-v8a</code><br>5.6 MB</td>
+          <td><strong>KaeruFiles v1.0.1</strong><br><code>org.froggerpro.files.standalone</code></td>
+          <td><code>arm64-v8a</code><br>Android 8+<br>5.9 MB</td>
           <td>Zero-INTERNET hardened file manager: ZIP/TAR.GZ, sorting &amp; recursive search, APK install, AES-256-GCM, EXIF scrubber, SAF cloud &amp; LUKS2 vaults</td>
           <td>
             <div class="actions mb-sm">
-              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruFiles-v1.0-arm64.apk">Download (.apk)</a>
-              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruFiles-v1.0-arm64.apk.sha256">SHA-256</a>
+              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruFiles-v1.0.1-arm64.apk">Download (.apk)</a>
+              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruFiles-v1.0.1-arm64.apk.sha256">SHA-256</a>
             </div>
-            <div><small><code>2792d72cf77f156c6b26fdd9b576af82871c3a27be352c7c4da11167dcfe597d</code></small></div>
+            <div><small><code>1cb3ab2efd796691240d09404bf57eaa703e5a6246478a34d91cb381ecee0fc0</code></small></div>
           </td>
         </tr>
         <tr>
-          <td><strong>KaeruDolphy v1.0</strong><br><code>org.froggerpro.dolphy.standalone</code></td>
-          <td><code>arm64-v8a</code><br>5.6 MB</td>
+          <td><strong>KaeruDolphy v1.0.1</strong><br><code>org.froggerpro.dolphy.standalone</code></td>
+          <td><code>arm64-v8a</code><br>Android 9+<br>5.9 MB</td>
           <td>Flipper Zero BLE/USB dashboard &amp; vault search, UART serial (CDC/CP210x/FTDI/CH340/PL2303), BLE, IR, NFC/HCE, BT/USB HID &amp; LAN toolkit</td>
           <td>
             <div class="actions mb-sm">
-              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruDolphy-v1.0-arm64.apk">Download (.apk)</a>
-              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruDolphy-v1.0-arm64.apk.sha256">SHA-256</a>
+              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruDolphy-v1.0.1-arm64.apk">Download (.apk)</a>
+              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruDolphy-v1.0.1-arm64.apk.sha256">SHA-256</a>
             </div>
-            <div><small><code>e3326db19b41787c55cd74883ef747d0a31c714fd634d65bb94c11063eeb4ed9</code></small></div>
+            <div><small><code>892655b7bb86e65a9cf868d13607a1c041b4b639f47b12e5caacf40184e4a241</code></small></div>
           </td>
         </tr>
         <tr>
-          <td><strong>KaeruOSINT v1.0</strong><br><code>org.froggerpro.osint.standalone</code></td>
-          <td><code>arm64-v8a</code><br>5.3 MB</td>
+          <td><strong>KaeruOSINT v1.0.1</strong><br><code>org.froggerpro.osint.standalone</code></td>
+          <td><code>arm64-v8a</code><br>Android 8+<br>5.5 MB</td>
           <td>Passive OSINT workbench: DoH DNS, RDAP/WHOIS, crt.sh CT logs, TLS audit, URL unshortener, Markdown report export &amp; true SOCKS5h Tor DNS routing</td>
           <td>
             <div class="actions mb-sm">
-              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruOSINT-v1.0-arm64.apk">Download (.apk)</a>
-              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruOSINT-v1.0-arm64.apk.sha256">SHA-256</a>
+              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruOSINT-v1.0.1-arm64.apk">Download (.apk)</a>
+              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruOSINT-v1.0.1-arm64.apk.sha256">SHA-256</a>
             </div>
-            <div><small><code>9f9030cdbf5fdce4031b5b37f2c6dfe534775690d55a0fa9b0e5ae59481581a6</code></small></div>
+            <div><small><code>a9e4949b67c433f70219f47c60a45215ecad06691ea28382b2032091e73a9dce</code></small></div>
           </td>
         </tr>
         <tr>
-          <td><strong>KaeruPrivacyAudit v1.0</strong><br><code>org.froggerpro.privacyaudit.standalone</code></td>
-          <td><code>arm64-v8a</code><br>5.3 MB</td>
+          <td><strong>KaeruPrivacyAudit v1.0.1</strong><br><code>org.froggerpro.privacyaudit.standalone</code></td>
+          <td><code>arm64-v8a</code><br>Android 8+<br>5.5 MB</td>
           <td>Zero-INTERNET tracker SDK scanner, permission/posture auditor, EFF Diceware passphrase generator &amp; URL/Unicode sanitizer</td>
           <td>
             <div class="actions mb-sm">
-              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruPrivacyAudit-v1.0-arm64.apk">Download (.apk)</a>
-              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruPrivacyAudit-v1.0-arm64.apk.sha256">SHA-256</a>
+              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruPrivacyAudit-v1.0.1-arm64.apk">Download (.apk)</a>
+              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruPrivacyAudit-v1.0.1-arm64.apk.sha256">SHA-256</a>
             </div>
-            <div><small><code>e55a4abdc6d82fe484e2bda7ea05e2df61ebfa585d1b15f4669c2ff66ae6b98b</code></small></div>
+            <div><small><code>28f51dfa8b44b914765e8429307f0a623f9a71e42fff49f96d24326f4d0d8f03</code></small></div>
           </td>
         </tr>
         <tr>
-          <td><strong>KaeruRecon v1.0</strong><br><code>org.froggerpro.recon.standalone</code></td>
-          <td><code>arm64-v8a</code><br>5.1 MB</td>
+          <td><strong>KaeruRecon v1.0.1</strong><br><code>org.froggerpro.recon.standalone</code></td>
+          <td><code>arm64-v8a</code><br>Android 8+<br>5.4 MB</td>
           <td>Wi-Fi spectrum &amp; best-channel advisor, AirTag/Tile/SmartTag/Flipper BLE tracker persistence radar, cellular 2G detector, GNSS &amp; LAN banner recon</td>
           <td>
             <div class="actions mb-sm">
-              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruRecon-v1.0-arm64.apk">Download (.apk)</a>
-              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruRecon-v1.0-arm64.apk.sha256">SHA-256</a>
+              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruRecon-v1.0.1-arm64.apk">Download (.apk)</a>
+              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruRecon-v1.0.1-arm64.apk.sha256">SHA-256</a>
             </div>
-            <div><small><code>f6e3dc6680d8245e5a7437b6f9d85ced3166e6d2745405149d8bb3815d713add</code></small></div>
+            <div><small><code>bba4ff15f961d59f0f8a03401f80a6a20d97b3dd9051cb37882cb728568a24ab</code></small></div>
           </td>
         </tr>
       </tbody>
@@ -231,7 +236,7 @@ fastboot flash dtbo dtbo.img</code></pre></li>
           <li>Reboot to recovery: <code>fastboot reboot recovery</code></li>
           <li>In AERA recovery, choose <strong>Format data</strong>, then start
             <strong>ADB Sideload</strong>.</li>
-          <li>Sideload the ROM zip: <code>adb sideload RyuKaeruOS-1.0-20261209-FroggerPro.zip</code></li>
+          <li>Sideload the ROM zip: <code>adb sideload RyuKaeruOS-1.0-20261210-FroggerPro.zip</code></li>
           <li>Reboot, then optionally install Sandboxed Google Play (or sideload GApps), as in <strong>Clean Install</strong>.</li>
         </ol>
       </div>
@@ -240,7 +245,7 @@ fastboot flash dtbo dtbo.img</code></pre></li>
         <ol>
           <li>Reboot to recovery: <code>adb reboot recovery</code></li>
           <li>In AERA recovery, start <strong>ADB Sideload</strong>.</li>
-          <li>Sideload the ROM zip: <code>adb sideload RyuKaeruOS-1.0-20261209-FroggerPro.zip</code></li>
+          <li>Sideload the ROM zip: <code>adb sideload RyuKaeruOS-1.0-20261210-FroggerPro.zip</code></li>
         </ol>
         <p>Your data and chroots (Kali, BlackArch, Alpine &amp; Parrot under <code>/data/local/chroots</code>) are preserved across sideload upgrades. For clean wipes, back up and restore all four images with <code>frogger-build/preserve-chroots.sh</code>.</p>
       </div>
@@ -253,7 +258,7 @@ fastboot flash dtbo dtbo.img</code></pre></li>
           <li>Reboot to recovery: <code>adb reboot recovery</code></li>
           <li>In AERA recovery, choose <strong>Format data</strong>, then start
             <strong>ADB Sideload</strong>.</li>
-          <li>Sideload the ROM zip: <code>adb sideload RyuKaeruOS-1.0-20261209-FroggerPro.zip</code></li>
+          <li>Sideload the ROM zip: <code>adb sideload RyuKaeruOS-1.0-20261210-FroggerPro.zip</code></li>
           <li><strong>Optional Google Apps:</strong> Ryū KaeruOS includes <strong>Sandboxed Google Play
             (GrapheneOS GmsCompat)</strong> — install unprivileged Play Services on demand after boot via
             the GrapheneOS App Store with full per-profile isolation. If you prefer traditional sideloaded
