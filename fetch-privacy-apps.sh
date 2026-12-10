@@ -121,7 +121,7 @@ else
     for arg in "${RAW_ARGS[@]}"; do
         case "$arg" in
             all)    WANTED+=(orbot cromite torbrowser protonvpn molly simplex mms gallery camera) ;;
-            extras) WANTED+=(pcapdroid wifianalyzer airguard keepassdx aegis appmanager urlcheck gpstest obtainium) ;;
+            extras) WANTED+=(pcapdroid wifianalyzer airguard keepassdx aegis appmanager urlcheck obtainium) ;;
             *)      WANTED+=("$arg") ;;
         esac
     done
@@ -285,7 +285,6 @@ catalog = [
     ("Aegis.apk",           "KaeruAegis",           "beemdevelopment/Aegis (GPL-3.0)"),
     ("AppManager.apk",      "KaeruAppManager",      "MuntashirAkon/AppManager (GPL-3.0)"),
     ("URLCheck.apk",        "KaeruURLCheck",        "TrianguloY/URLCheck (GPL-3.0)"),
-    ("GPSTest.apk",         "KaeruGPSTest",         "barbeau/gpstest (Apache-2.0)"),
     ("Obtainium.apk",       "KaeruObtainium",       "ImranR98/Obtainium (GPL-3.0)"),
 ]
 
@@ -294,6 +293,7 @@ MODULE_OVERRIDES = {
     "KaeruCromite": ["Jelly", "Browser2"],
     "KaeruFossifyGallery": ["Glimpse", "Gallery2"],
     "KaeruFossifyMessages": ["messaging"],
+    "KaeruGrapheneCamera": ["Aperture", "ApertureLensLauncher", "ApertureFrameworksBaseOverlay"],
 }
 
 bp_lines = [
