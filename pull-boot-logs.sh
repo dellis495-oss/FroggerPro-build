@@ -6,7 +6,7 @@
 # Stops usbguard only for the capture, then restarts it.
 set -u
 ADB=/home/tek/Downloads/flash_20261117_182800/platform-tools/adb
-OUT=/mnt/frogger/FroggerPro/frogger-build/boot-diag-$(date +%Y%m%d-%H%M%S)
+OUT="$(cd "$(dirname "$0")" && pwd)/diag/boot-diag-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$OUT"
 
 echo "### stopping usbguard for capture ###"

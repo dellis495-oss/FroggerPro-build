@@ -22,7 +22,7 @@
 
 set -euo pipefail
 
-ROOT="/home/reaper/frogger/android/lineage-24.0"
+ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 VER="1.0"
 REPACK=0
 VARIANT=""
@@ -154,7 +154,7 @@ pack_pure_app() {
     fi
 
     tree=$("$AAPT2" dump xmltree "$out_apk" --file AndroidManifest.xml 2>/dev/null)
-    if printf '%s\n' "$tree" | grep -qF -e "${base_pkg}.DYNAMIC_RECEIVER" -e "${base_pkg}.androidx-startup" -e "${base_pkg}.provider" -e "${base_pkg}.dictionarypack\""; then
+    if printf '%s\n' "$tree" | grep >/dev/null -F -e "${base_pkg}.DYNAMIC_RECEIVER" -e "${base_pkg}.androidx-startup" -e "${base_pkg}.provider" -e "${base_pkg}.dictionarypack\""; then
         echo "ERROR: $out_apk still carries system-app ${base_pkg}.* manifest authority/permission" >&2
         exit 1
     fi

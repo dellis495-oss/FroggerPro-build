@@ -14,7 +14,7 @@
 # An A/B OTA installs to the other slot and keeps /data (chroots, apps, settings).
 set -euo pipefail
 
-ROOT=/mnt/frogger/FroggerPro
+ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 OUT=$ROOT/out/target/product/FroggerPro
 FB=$ROOT/frogger-build
 say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
@@ -34,7 +34,7 @@ else
     ZIP=$(ls "$OUT"/RyuKaeruOS-*-FroggerPro.zip 2>/dev/null | sort -V | tail -n 1 || true)
 fi
 [ -n "$ZIP" ] && [ -f "$ZIP" ] || die "no OTA zip (build first: brunch FroggerPro)"
-unzip -p "$ZIP" META-INF/com/android/metadata 2>/dev/null | grep -qx 'ota-type=AB' \
+unzip -p "$ZIP" META-INF/com/android/metadata 2>/dev/null | grep >/dev/null -x 'ota-type=AB' \
     || die "$ZIP is not an A/B OTA package"
 
 say "Preflight: $ZIP ($(date -r "$ZIP" '+%F %T'))"
@@ -130,7 +130,7 @@ crashes=$(adb shell 'logcat -b crash -d 2>/dev/null | grep -c "FATAL EXCEPTION I
 [ "${crashes:-0}" = 0 ] && echo "system_server: no crashes" || echo "WARNING: $crashes system_server crashes (adb logcat -b crash -d)"
 # Hand-installed updates into /data hide the ROM's newer copy at the same versionCode.
 for upkg in org.froggerpro.ryuheart com.android.launcher3; do
-    if adb shell dumpsys package "$upkg" 2>/dev/null | grep -q UPDATED_SYSTEM_APP; then
+    if adb shell dumpsys package "$upkg" 2>/dev/null | grep >/dev/null UPDATED_SYSTEM_APP; then
         echo "$upkg: removing hand-installed /data update so the ROM copy runs"
         adb shell pm uninstall-system-updates "$upkg" | tr -d '\r'
     fi

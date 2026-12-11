@@ -67,10 +67,10 @@ ok "rollback indexes match across boot, recovery, and vbmeta ($RB_BOOT)"
 # flashed below. A self-signed vbmeta without one, next to stock pvmfw, makes ABL refuse to
 # boot the slot within seconds (2026-11-26; see PRODUCT_BUILD_PVMFW_IMAGE in lineage_FroggerPro.mk).
 VBMETA_INFO=$("$AVB" info_image --image "$OUT/vbmeta.img" 2>/dev/null || true)
-printf '%s\n' "$VBMETA_INFO" | grep -qE "Partition Name: +pvmfw$" \
+printf '%s\n' "$VBMETA_INFO" | grep >/dev/null -E "Partition Name: +pvmfw$" \
     || fail "vbmeta.img has no pvmfw descriptor (PRODUCT_BUILD_PVMFW_IMAGE := false again?)"
 VBMETA_VERIFY=$("$AVB" verify_image --image "$OUT/vbmeta.img" --follow_chain_partitions 2>&1 || true)
-printf '%s\n' "$VBMETA_VERIFY" | grep -qE "Successfully verified sha256 hash of (.*/)?pvmfw\.img " \
+printf '%s\n' "$VBMETA_VERIFY" | grep >/dev/null -E "Successfully verified sha256 hash of (.*/)?pvmfw\.img " \
     || fail "pvmfw.img does not match the hash vbmeta.img records for it"
 ok "vbmeta covers this build's pvmfw.img, which is flashed with the boot chain"
 
@@ -186,7 +186,7 @@ PY
 ok "AERA recovery version/patch levels do not exceed the ROM's (KeyMint-safe)"
 
 IC=$(find "$OUT/vendor_dlkm/lib/modules" -name icnss2.ko | head -1)
-[ -n "$IC" ] && ! strings "$IC" | grep -q 'ASSERT at line' \
+[ -n "$IC" ] && ! strings "$IC" | grep >/dev/null 'ASSERT at line' \
     || fail "icnss2.ko built with CONFIG_ICNSS2_DEBUG (ICNSS_ASSERT -> BUG): recovery panics at ~22s on missing DMS MAC"
 ok "icnss2.ko is a production build (no debug BUG asserts)"
 
@@ -323,8 +323,8 @@ if "$ADB" get-state >/dev/null 2>&1; then
     "$ADB" reboot bootloader
 fi
 "$FB" wait-for-device 2>/dev/null || true
-for _ in $(seq 1 30); do "$FB" devices | grep -q fastboot && break; sleep 2; done
-"$FB" devices | grep -q fastboot || fail "no fastboot device found after waiting 60s"
+for _ in $(seq 1 30); do "$FB" devices | grep >/dev/null fastboot && break; sleep 2; done
+"$FB" devices | grep >/dev/null fastboot || fail "no fastboot device found after waiting 60s"
 UNLOCKED=$("$FB" getvar unlocked 2>&1 | tr -d '\r' | awk '/unlocked:/{print $2; exit}')
 [ "$UNLOCKED" = yes ] || fail "bootloader is not unlocked (got '${UNLOCKED:-unknown}')"
 SLOT=$("$FB" getvar current-slot 2>&1 | tr -d '\r' | awk '/current-slot:/{print $2; exit}')
@@ -348,7 +348,7 @@ OTHER=a; [ "$SLOT" = a ] && OTHER=b
 SUPER="$OUT/super-flash-$SLOT.img"
 echo "== Building $SUPER"
 
-# Size of the partition an image fills. Android sparse images (ext4 with FROGGER_GAPPS=sideload,
+# Size of the partition an image fills. Android sparse images (ext4 from older sideload builds,
 # erofs with -s) are smaller on disk than expanded, so read total_blks * blk_sz from the
 # sparse header (magic 0xed26ff3a; blk_sz u32 at offset 12, total_blks u32 at offset 16).
 img_size() {

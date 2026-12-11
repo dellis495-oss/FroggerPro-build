@@ -40,7 +40,7 @@
 # Developers key. apksigner, aapt2 and (for Tor Browser) gpg are required.
 set -euo pipefail
 
-ROOT="/mnt/frogger/FroggerPro"
+ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 DEST="$ROOT/device/nothing/FroggerPro/prebuilts/privacy"
 APKSIGNER="$(command -v apksigner || find /opt/android-sdk "$HOME/Android/Sdk" "$ROOT/out/host/linux-x86" -name apksigner 2>/dev/null | head -n 1 || true)"
 AAPT2="$(command -v aapt2 || find "$ROOT/out/host/linux-x86" /opt/android-sdk "$HOME/Android/Sdk" -name aapt2 2>/dev/null | head -n 1 || true)"
@@ -181,7 +181,7 @@ gpg_verify_tor() {
     gpgout=$(GNUPGHOME="$gh" gpg --batch --status-fd 1 --verify "$sig" "$file" 2>/dev/null || true)
     rm -rf "$gh"
     # VALIDSIG <subkey-fpr> ... <primary-key-fpr>: the last field is the primary key.
-    printf '%s\n' "$gpgout" | awk '$2 == "VALIDSIG" {print $NF}' | grep -qx "$TOR_SIGNING_FPR" \
+    printf '%s\n' "$gpgout" | awk '$2 == "VALIDSIG" {print $NF}' | grep >/dev/null -x "$TOR_SIGNING_FPR" \
         || die "Tor Browser GPG signature is not a valid signature by $TOR_SIGNING_FPR"
     echo "  GPG OK: signed by Tor Browser Developers ($TOR_SIGNING_FPR)"
 }

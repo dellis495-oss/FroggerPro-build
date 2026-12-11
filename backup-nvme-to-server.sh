@@ -66,7 +66,6 @@ mountpoint -q "$NVME1_MNT" || die "$NVME1_MNT (/dev/nvme1n1) is not mounted"
 mountpoint -q "$NVME2_MNT" || die "$NVME2_MNT (/dev/nvme2n1p1) is not mounted"
 
 # Guard: make sure DEST is NOT inside either drive we might clean!
-DEST_PARENT="$(dirname "$DEST")"
 mkdir -p "$DEST" 2>/dev/null || die "Cannot create destination $DEST (is /mnt/nas-backup mounted?)"
 REAL_DEST="$(realpath "$DEST")"
 case "$REAL_DEST" in
@@ -203,6 +202,8 @@ fi
 echo "  ok  every file on /mnt/backup matches NAS mirror byte-for-byte"
 
 # Cross-check signing keys archive contents match local keys + symlinks count
+# The optional path below is unquoted on purpose: when absent it must vanish, not become "".
+# shellcheck disable=SC2046
 KEY_COUNT_LOCAL=$(find "$NVME1_MNT/FroggerPro/vendor/lineage-priv/keys" "$NVME1_MNT/FroggerPro/.android-certs" \
     $([ -d "$NVME1_MNT/FroggerPro/lineage-priv.disabled" ] && echo "$NVME1_MNT/FroggerPro/lineage-priv.disabled") \
     \( -type f -o -type l \) | wc -l)
