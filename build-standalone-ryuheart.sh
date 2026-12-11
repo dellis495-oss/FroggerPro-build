@@ -11,7 +11,7 @@
 #   out-standalone/RyuHeart-v<version>-arm64.apk (+ .sha256)
 set -euo pipefail
 
-ROOT=/home/reaper/frogger/android/lineage-24.0
+ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 APP_DIR=$ROOT/device/nothing/FroggerPro/apps/RyuHeart
 ASSETS_SCRIPTS=$APP_DIR/assets/scripts
 VER="1.0"
@@ -135,7 +135,7 @@ if [ -n "$rom" ] && [ "$cert" = "$rom" ]; then
     exit 1
 fi
 MANIFEST_TREE=$("$AAPT2" dump xmltree "$OUT_APK" --file AndroidManifest.xml 2>/dev/null)
-if printf '%s\n' "$MANIFEST_TREE" | grep -qF -e 'org.froggerpro.ryuheart.shizuku' -e 'org.froggerpro.ryuheart.DYNAMIC_RECEIVER' -e 'org.froggerpro.ryuheart.androidx-startup'; then
+if printf '%s\n' "$MANIFEST_TREE" | grep >/dev/null -F -e 'org.froggerpro.ryuheart.shizuku' -e 'org.froggerpro.ryuheart.DYNAMIC_RECEIVER' -e 'org.froggerpro.ryuheart.androidx-startup'; then
     echo "ERROR: standalone manifest still carries the system app's org.froggerpro.ryuheart names" >&2
     exit 1
 fi

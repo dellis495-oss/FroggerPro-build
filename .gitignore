@@ -32,3 +32,10 @@ __pycache__/
 # Host-specific hardware serials, disk UUIDs, and local network CIDRs (never commit)
 host.local.conf
 .superpowers/
+# Reorganized 2026-12-10: local outputs live in these folders
+logs/
+diag/
+backups/
+archive/
+misc/
+screenshots/

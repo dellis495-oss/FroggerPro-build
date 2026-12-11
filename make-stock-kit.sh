@@ -28,7 +28,7 @@
 #   frogger-build/make-stock-kit.sh [--stock DIR] [--stock-dump DIR] [--out DIR]
 set -euo pipefail
 
-ROOT=/mnt/frogger/FroggerPro
+ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 OUT="$ROOT/out/target/product/FroggerPro"
 HOST="$ROOT/out/host/linux-x86/bin"
 PROPS_PY="$ROOT/device/nothing/FroggerPro/recovery/kaeru-recovery-props.py"
@@ -152,7 +152,7 @@ for f in boot init_boot vendor_boot dtbo recovery vendor_dlkm system_dlkm vbmeta
 # Flags is the big-endian u32 at offset 120 of the AvbVBMetaImageHeader.
 cp "$STOCK/vbmeta.img" "$KIT/kernel/vbmeta-disabled.img"
 printf '\x00\x00\x00\x03' | dd of="$KIT/kernel/vbmeta-disabled.img" bs=1 seek=120 conv=notrunc status=none
-"$HOST/avbtool" info_image --image "$KIT/kernel/vbmeta-disabled.img" | grep -q "^Flags: *3$" \
+"$HOST/avbtool" info_image --image "$KIT/kernel/vbmeta-disabled.img" | grep >/dev/null "^Flags: *3$" \
     || die "could not make vbmeta-disabled.img"
 [ "$(cmp -l "$STOCK/vbmeta.img" "$KIT/kernel/vbmeta-disabled.img" | wc -l)" = 1 ] \
     || die "vbmeta-disabled.img differs from stock vbmeta in more than the flags byte"

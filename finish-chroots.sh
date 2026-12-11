@@ -17,7 +17,7 @@
 # Phone must be booted to Android with USB debugging allowed (except for `recovery`).
 set -euo pipefail
 
-ROOT=/mnt/frogger/FroggerPro
+ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 FB=$ROOT/frogger-build
 OUT=$ROOT/out/target/product/FroggerPro
 HOSTBIN=$ROOT/out/host/linux-x86/bin
@@ -112,7 +112,7 @@ step_alpine() {
     adb shell "rm -f /data/local/chroots/$(basename "$ALPINE_TGZ")*"
     [ "$(sh_root '[ -e /data/local/chroots/alpine.img ] && echo ok')" = ok ] || die "alpine.img was not created"
     # Bootstrap lightweight core/net toolkit if online
-    if sh_root 'ping -c 1 -W 3 dl-cdn.alpinelinux.org >/dev/null 2>&1 && echo ok' | grep -q ok; then
+    if sh_root 'ping -c 1 -W 3 dl-cdn.alpinelinux.org >/dev/null 2>&1 && echo ok' | grep >/dev/null ok; then
         echo "bootstrapping Alpine core + net tools via apk..."
         adb shell 'CHROOT=alpine sh /data/local/tmp/ba-enter.sh /bin/sh -lc "apk update && apk add bash curl git openssh-client python3 nmap tcpdump tmux jq socat bind-tools iproute2 ca-certificates proxychains-ng"'
     fi
@@ -151,7 +151,7 @@ step_verify() {
 step_online() {
     need_adb_root
     say "Network check from the phone"
-    sh_root 'ping -c 1 -W 3 archlinuxarm.org >/dev/null 2>&1 && echo online || echo OFFLINE' | grep -q online || die "phone has no internet"
+    sh_root 'ping -c 1 -W 3 archlinuxarm.org >/dev/null 2>&1 && echo online || echo OFFLINE' | grep >/dev/null online || die "phone has no internet"
     say "BlackArch: pacman -Syu"
     adb shell -t 'sh /system_ext/bin/ba-enter.sh /bin/bash -lc "pacman -Syu --noconfirm"'
     say "BlackArch: strap.sh (adds the BlackArch repo)"
@@ -172,8 +172,8 @@ step_recovery() {
     say "Rebooting to the bootloader"
     if [ "$(adb get-state 2>/dev/null)" = device ]; then adb reboot bootloader; fi
     echo "Waiting for fastboot (from Lineage recovery: Advanced -> Reboot to bootloader)..."
-    for _ in $(seq 1 120); do fastboot devices | grep -q fastboot && break; sleep 2; done
-    fastboot devices | grep -q fastboot || die "no fastboot device"
+    for _ in $(seq 1 120); do fastboot devices | grep >/dev/null fastboot && break; sleep 2; done
+    fastboot devices | grep >/dev/null fastboot || die "no fastboot device"
     local s; s=$(fastboot getvar current-slot 2>&1 | awk '/current-slot:/{print $2}')
     [ -n "$s" ] || die "could not read current slot"
     say "Flashing AERA to recovery_$s"

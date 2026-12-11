@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generate a stub R.java (names only) for a package from an Android res/ dir, for type checks."""
-import os, re, sys, xml.etree.ElementTree as ET
+import os, sys, xml.etree.ElementTree as ET
 res, pkg, out = sys.argv[1], sys.argv[2], sys.argv[3]
 types = {}
 for d in os.listdir(res):
