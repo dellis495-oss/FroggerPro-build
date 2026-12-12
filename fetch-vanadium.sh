@@ -11,7 +11,7 @@
 #   - check_prebuilt_presigned_apk.py --preprocessed passes.
 set -euo pipefail
 
-ROOT="/mnt/frogger/FroggerPro"
+ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 DEST="$ROOT/device/nothing/FroggerPro/prebuilts/vanadium"
 PIN_CERT="c6adb8b83c6d4c17d292afde56fd488a51d316ff8f2c11c5410223bff8a7dbb3"
 

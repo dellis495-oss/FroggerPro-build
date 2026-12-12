@@ -137,7 +137,7 @@ else
     fail "Low hardware sensor count: ${sensor_cnt:-0}"
 fi
 for sname in Accelerometer Gyroscope Magnetometer Proximity Light; do
-    if echo "$sensor_list" | grep -qi "$sname"; then
+    if echo "$sensor_list" | grep >/dev/null -i "$sname"; then
         ok "  Sensor present: $sname"
     else
         warn "  Sensor not matched by name: $sname"
@@ -148,7 +148,7 @@ say "8. Battery, Charging, PowerStats & Thermal"
 batt=$(sh_adb 'dumpsys battery | grep -E "level:|status:|temperature:|voltage:|AC powered:|USB powered:" | xargs')
 [ -n "$batt" ] && ok "Battery: $batt" || fail "dumpsys battery failed"
 pstats=$(sh_adb 'dumpsys powerstats | head -n 8')
-if echo "$pstats" | grep -qiE "Entity|PowerEntity|StateResidency|EnergyConsumer|RPMH|SOC"; then
+if echo "$pstats" | grep >/dev/null -iE "Entity|PowerEntity|StateResidency|EnergyConsumer|RPMH|SOC"; then
     ok "PowerStats HAL returning live telemetry (no soft-reboot bug)"
 else
     warn "PowerStats output minimal: $(echo "$pstats" | head -n 1)"
@@ -200,7 +200,7 @@ for pkg in \
     org.froggerpro.privacyaudit org.froggerpro.recon com.rifsxd.ksunext \
     org.fdroid.fdroid org.fdroid.fdroid.privileged \
     com.offsec.nethunter.store com.offsec.nethunter.store.privileged \
-    org.cromite.cromite im.molly.app chat.simplex.app org.torproject.android \
+    org.mozilla.focus im.molly.app chat.simplex.app org.torproject.android \
     org.torproject.torbrowser ch.protonvpn.android com.kunzisoft.keepass.libre \
     com.beemdevelopment.aegis io.github.muntashirakon.AppManager \
     app.grapheneos.camera org.fossify.messages org.fossify.gallery \

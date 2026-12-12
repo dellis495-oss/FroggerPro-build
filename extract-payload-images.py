@@ -13,7 +13,9 @@ import bz2
 import hashlib
 import lzma
 import os
+import re
 import sys
+import tempfile
 import zipfile
 
 TREE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -24,61 +26,92 @@ from update_payload import common  # noqa: E402
 OP = common.OpType
 
 
-def decompress(op_type, blob):
+def decompress(op_type, blob, expected):
     if op_type == OP.REPLACE:
-        return blob
-    if op_type == OP.REPLACE_XZ:
-        return lzma.decompress(blob)
-    if op_type == OP.REPLACE_BZ:
-        return bz2.decompress(blob)
-    if op_type == OP.REPLACE_ZSTD:
-        import zstandard  # only needed if a future payload uses zstd
-        return zstandard.ZstdDecompressor().decompress(blob, max_output_size=1 << 31)
-    raise SystemExit(f"unsupported operation {common.OpType.NAMES.get(op_type, op_type)}")
+        data = blob
+    elif op_type in (OP.REPLACE_XZ, OP.REPLACE_BZ):
+        decoder = lzma.LZMADecompressor() if op_type == OP.REPLACE_XZ else bz2.BZ2Decompressor()
+        data = decoder.decompress(blob, max_length=expected + 1)
+        if not decoder.eof or decoder.unused_data:
+            raise ValueError("invalid compressed operation stream")
+    elif op_type == OP.REPLACE_ZSTD:
+        import zstandard
+        data = zstandard.ZstdDecompressor().decompress(blob, max_output_size=expected)
+    else:
+        raise ValueError(f"unsupported operation {common.OpType.NAMES.get(op_type, op_type)}")
+    if len(data) != expected:
+        raise ValueError(f"operation produced {len(data)} bytes, expected {expected}")
+    return data
+
+
+def extract_partition(payload, part, block_size, out):
+    info = part.new_partition_info
+    size, want = info.size, info.hash.hex()
+    if size <= 0 or len(info.hash) != 32:
+        raise ValueError(f"invalid image size or hash for {part.partition_name}")
+    zeros = bytes(1 << 20)
+    with open(out, "w+b") as img:
+        img.truncate(size)
+        for op in part.operations:
+            extents = [(ext.start_block * block_size, ext.num_blocks * block_size)
+                       for ext in op.dst_extents]
+            if not extents or any(length == 0 or offset + length > size for offset, length in extents):
+                raise ValueError(f"operation extent exceeds {part.partition_name} image")
+            data = None
+            if op.type not in (OP.ZERO, OP.DISCARD):
+                length = sum(length for _, length in extents)
+                data = memoryview(decompress(
+                    op.type, payload.ReadDataBlob(op.data_offset, op.data_length), length
+                ))
+            pos = 0
+            for offset, length in extents:
+                img.seek(offset)
+                if data is None:
+                    while length:
+                        chunk_size = min(length, len(zeros))
+                        img.write(zeros[:chunk_size])
+                        length -= chunk_size
+                else:
+                    img.write(data[pos:pos + length])
+                    pos += length
+        img.seek(0)
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: img.read(1 << 20), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != want:
+        raise ValueError(f"{part.partition_name}.img hash {digest.hexdigest()} != payload {want}")
 
 
 def main():
     if len(sys.argv) < 4:
         raise SystemExit(__doc__)
     zip_path, out_dir, wanted = sys.argv[1], sys.argv[2], sys.argv[3:]
-    os.makedirs(out_dir, exist_ok=True)
-    with zipfile.ZipFile(zip_path) as z, z.open("payload.bin") as f:
-        payload = update_payload.Payload(f)
-        payload.Init()
-        if not payload.IsFull():
-            raise SystemExit("payload is incremental; need a full OTA")
-        bs = payload.manifest.block_size
-        parts = {p.partition_name: p for p in payload.manifest.partitions}
-        missing = [w for w in wanted if w not in parts]
-        if missing:
-            raise SystemExit(f"not in payload: {' '.join(missing)}")
-        for name in wanted:
-            part = parts[name]
-            size = part.new_partition_info.size
-            want = part.new_partition_info.hash.hex()
-            out = os.path.join(out_dir, f"{name}.img")
-            with open(out + ".tmp", "wb") as img:
-                img.truncate(size)
-                for op in part.operations:
-                    if op.type in (OP.ZERO, OP.DISCARD):
-                        data = None
-                    else:
-                        data = decompress(op.type, payload.ReadDataBlob(op.data_offset, op.data_length))
-                    pos = 0
-                    for ext in op.dst_extents:
-                        n = ext.num_blocks * bs
-                        img.seek(ext.start_block * bs)
-                        img.write(b"\0" * n if data is None else data[pos:pos + n])
-                        pos += n
-            h = hashlib.sha256()
-            with open(out + ".tmp", "rb") as img:
-                for chunk in iter(lambda: img.read(1 << 20), b""):
-                    h.update(chunk)
-            if h.hexdigest() != want:
-                os.remove(out + ".tmp")
-                raise SystemExit(f"{name}.img hash {h.hexdigest()} != payload {want}")
-            os.replace(out + ".tmp", out)
-            print(f"  {name}.img  {size} bytes  sha256 {want}  (matches payload)")
+    if len(set(wanted)) != len(wanted) or any(not re.fullmatch(r"[A-Za-z0-9_]+", w) for w in wanted):
+        raise SystemExit("Partition names must be distinct and contain only letters, digits, or underscores")
+    try:
+        with zipfile.ZipFile(zip_path) as z, z.open("payload.bin") as f:
+            payload = update_payload.Payload(f)
+            payload.Init()
+            if not payload.IsFull():
+                raise ValueError("payload is incremental; need a full OTA")
+            block_size = payload.manifest.block_size
+            if block_size <= 0:
+                raise ValueError("invalid payload block size")
+            parts = {p.partition_name: p for p in payload.manifest.partitions}
+            missing = [w for w in wanted if w not in parts]
+            if missing:
+                raise ValueError(f"not in payload: {' '.join(missing)}")
+            os.makedirs(out_dir, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".extract-", dir=out_dir) as staging:
+                for name in wanted:
+                    extract_partition(payload, parts[name], block_size, os.path.join(staging, f"{name}.img"))
+                for name in wanted:
+                    image = f"{name}.img"
+                    os.replace(os.path.join(staging, image), os.path.join(out_dir, image))
+                    info = parts[name].new_partition_info
+                    print(f"  {image}  {info.size} bytes  sha256 {info.hash.hex()}  (matches payload)")
+    except (OSError, ValueError, KeyError, EOFError, lzma.LZMAError, zipfile.BadZipFile) as exc:
+        raise SystemExit(f"Cannot extract OTA images: {exc}") from exc
 
 
 if __name__ == "__main__":
