@@ -12,6 +12,7 @@ Aegis.apk           com.beemdevelopment.aegis               c6db80a8e14e5230c1de
 AirGuard.apk        de.seemoo.at_tracking_detection.release 98b9e18918dbbbbb8381dcf359f447372de706fd9487396d1ef38f2039304148
 AppManager.apk      io.github.muntashirakon.AppManager      320c0c0fe8cef873f2b554cb88c837f1512589dcced50c5b25c43c04596760ab
 Cromite.apk         org.cromite.cromite                     633fa41d8211d6d0916a819b89668c6de92e64232da67f9d16fd81c3b7e923ff
+FirefoxFocus.apk    org.mozilla.focus                        6203a473be36d64ee37f87fa500edbc79eab930610ab9b9fa4ca7d5c1f1b4ffc
 FossifyGallery.apk  org.fossify.gallery                     affdb124d3f4720c2f98dbca9eacba0514fba4306e20a2786c861c3c0d6ff292
 FossifyMessages.apk org.fossify.messages                    affdb124d3f4720c2f98dbca9eacba0514fba4306e20a2786c861c3c0d6ff292
 GPSTest.apk         com.android.gpstest.osmdroid            67e04383a96a83476426adcbdd95c4c75d78028a5c4ada75c00334b1c7a5d706
@@ -29,3 +30,12 @@ WiFiAnalyzer.apk    com.vrem.wifianalyzer                   17ea63a0601ce9e246f4
 NetHunter.apk           com.offsec.nethunter                    3f86ec21589db48a5fe01342af99e61afeb21b9eb1a0608057f5cc3c2d865445
 NetHunterTerminal.apk com.offsec.nhterm                       de06dfff80407bff1f534adb8defa9691094f76e9a5a9ba9e927199229b2fee6
 NetHunterKeX.apk        com.offsec.nethunter.kex                8a42773222321ec8f35f70a4928b393f05b3986e9654f1dd7216fb649f805ea1
+# Termux pins added 2026-12-10 from the APK installed on the test phone (Termux GitHub key,
+# "CN=APK Signer, OU=Earth, O=Earth"). Termux:API must carry the same key (sharedUserId).
+Termux.apk          com.termux                              b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1
+TermuxAPI.apk       com.termux.api                          b6da01480eefd5fbf2cd3771b8d1021ec791304bdd6c4bf41d3faabad48ee5e1
+# GrapheneOS App Store (installs sandboxed Google Play through GmsCompat), pinned 2026-12-10
+# from the APK installed on the test phone.
+GrapheneApps.apk    app.grapheneos.apps                     3384c31fce4a7c008a8f7b2652bc48cc4321f1d2c877b18e30a4ed619af12f6b
+# QRieux QR scanner (no INTERNET), pinned 2026-12-10 from the F-Droid install on the test phone.
+QRieux.apk          net.hilson.qrieux                       12f4fcae46cc1834aea9e97e72630dd10a331db7fc4fca36c2182c360d5d7deb

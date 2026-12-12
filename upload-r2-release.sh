@@ -32,9 +32,47 @@ export AWS_DEFAULT_REGION="auto"
 export AWS_REQUEST_CHECKSUM_CALCULATION="when_required"
 export AWS_RESPONSE_CHECKSUM_VALIDATION="when_required"
 
-ZIP_FILE=$(ls "$REL_DIR"/RyuKaeruOS-*-FroggerPro.zip | head -n 1)
-ZIP_NAME=$(basename "$ZIP_FILE")
+OTA_BASE="https://ota.reapingonline.org/ryukaeruos"
+ZIP_NAME=$(python3 - "$REL_DIR" "$OTA_BASE" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+release = Path(sys.argv[1])
+base = sys.argv[2]
+with (release / "FroggerPro.json").open() as stream:
+    [entry] = json.load(stream)
+    [item] = entry["files"]
+name = item["filename"]
+if not re.fullmatch(r"RyuKaeruOS-[-.\w]+-FroggerPro\.zip", name):
+    sys.exit("Invalid OTA filename in FroggerPro.json")
+if item["url"] != f"{base}/FroggerPro/{name}":
+    sys.exit("OTA feed URL does not match the public upload destination")
+archive = release / name
+with archive.open("rb") as stream:
+    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+if archive.stat().st_size != item["size"] or digest != item["sha256"]:
+    sys.exit("Staged OTA size or SHA-256 does not match FroggerPro.json")
+print(name)
+PY
+)
+ZIP_FILE="$REL_DIR/$ZIP_NAME"
 KIT_NAME="${ZIP_NAME%.zip}-fastboot-images.zip"   # fastboot images for installs from stock
+
+verify_download() {
+  local file="$1" size length status headers
+  size=$(stat -c %s "$REL_DIR/$file")
+  length=$((size < 1024 ? size : 1024))
+  headers=$(curl -fsSI --max-time 30 -r "0-$((length - 1))" "$OTA_BASE/FroggerPro/$file" | tr -d '\r')
+  status=$(awk '/^HTTP\// { code = $2 } END { print code }' <<< "$headers")
+  if [[ "$status" != 206 ]] ||
+    ! grep -Fxiq "content-range: bytes 0-$((length - 1))/$size" <<< "$headers"; then
+    echo "Public download failed range or size verification: $file" >&2
+    return 1
+  fi
+}
 
 echo "[1/3] Uploading $ZIP_NAME (multipart) to s3://$BUCKET/ryukaeruos/FroggerPro/$ZIP_NAME ..."
 aws --profile "$PROFILE" --region auto --endpoint-url "$ENDPOINT" s3 cp \
@@ -61,18 +99,20 @@ for f in "${ZIP_NAME}.sha256" "${KIT_NAME}.sha256" SHA256SUMS RELEASE_MANIFEST.t
     --cache-control "public, max-age=300"
 done
 
-echo "[3/3] Publishing OTA feed FroggerPro.json LAST ..."
+echo "[3/3] Verifying public downloads before publishing the OTA feed ..."
+verify_download "$ZIP_NAME"
+if [[ -f "$REL_DIR/$KIT_NAME" ]]; then
+  verify_download "$KIT_NAME"
+fi
+
+echo "[+] Publishing OTA feed FroggerPro.json ..."
 aws --profile "$PROFILE" --region auto --endpoint-url "$ENDPOINT" s3 cp \
   "$REL_DIR/FroggerPro.json" "s3://$BUCKET/ryukaeruos/FroggerPro.json" \
   --content-type "application/json; charset=utf-8" \
   --cache-control "public, max-age=60"
 
-echo "[+] Verifying live HTTPS + Range support (no redirects) ..."
-curl -fsSI "https://ota.reapingonline.org/ryukaeruos/FroggerPro.json" | grep -iE "^(HTTP/|content-type|content-length)"
-curl -fsSI -r 0-1023 "https://ota.reapingonline.org/ryukaeruos/FroggerPro/$ZIP_NAME" | grep -iE "^(HTTP/|content-range|content-length)"
-if [[ -f "$REL_DIR/$KIT_NAME" ]]; then
-  curl -fsSI "https://ota.reapingonline.org/ryukaeruos/FroggerPro/$KIT_NAME" | grep -iE "^(HTTP/|content-length)"
-fi
+echo "[+] Verifying the published OTA feed ..."
+curl -fsS --max-time 30 "$OTA_BASE/FroggerPro.json?verify=$(date +%s)" | cmp "$REL_DIR/FroggerPro.json" -
 
 if [[ "${OTA_PRUNE_PREVIOUS:-false}" != true ]]; then
   echo "[+] Release $ZIP_NAME is live. Previous downloads remain available."

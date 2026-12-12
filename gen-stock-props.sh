@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
 # Generate device/nothing/FroggerPro/stock-props.mk from the stock-vs-ours prop diff.
-# Input: frogger-build/missing-vs-stock-20261129/stock-props-final.tsv (partition, key, value),
+# Input: frogger-build/diag/missing-vs-stock-20261129/stock-props-final.tsv (partition, key, value),
 # built from stock C5.0-261021-1625 build.prop files, keys our build does not set anywhere,
 # minus identity, security, OTA, storage, zram, USB, telemetry and Google props. Where a key
 # has a live value on a stock boot (esim-probe-20261129-002950-stock/props.txt) that value wins.

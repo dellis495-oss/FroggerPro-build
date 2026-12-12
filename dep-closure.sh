@@ -30,10 +30,10 @@ while [ "$changed" -eq 1 ]; do
     while read -r f; do
         p="$STOCK/$f"
         [ -f "$p" ] || continue
-        head -c4 "$p" | grep -q $'\x7fELF' || continue
+        head -c4 "$p" | grep >/dev/null $'\x7fELF' || continue
         s=$(side "$f")
         "$RE" -d "$p" 2>/dev/null | sed -nE 's/.*\(NEEDED\).*\[(.*)\]/\1/p' | while read -r lib; do
-            echo "$lib" | grep -qE "$ALWAYS" && continue
+            echo "$lib" | grep >/dev/null -E "$ALWAYS" && continue
             grep -qxF "$lib" "$OUTD/ours-$s-libs.txt" && continue
             grep -qE "/lib64/$lib\$" "$OUTD/list.txt" && continue
             if [ "$s" = vendor ]; then

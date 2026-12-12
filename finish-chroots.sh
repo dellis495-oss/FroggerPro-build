@@ -10,14 +10,14 @@
 #   frogger-build/finish-chroots.sh verify     # enter both chroots, check pacman/apt, fix image modes
 #   frogger-build/finish-chroots.sh online     # phone needs internet: pacman -Syu + BlackArch strap.sh, apt upgrade
 #   frogger-build/finish-chroots.sh recovery   # reboot to bootloader, flash AERA recovery to the active slot
-#   frogger-build/finish-chroots.sh check-ota  # after the next brunch: confirm the OTA carries AERA recovery
+#   frogger-build/finish-chroots.sh check-ota [recovery.img]  # verify AERA in an extracted or locally built recovery
 #   frogger-build/finish-chroots.sh all        # kali + apps + verify
 #
 # Every image step skips an image that already exists (a flash without --wipe keeps /data).
 # Phone must be booted to Android with USB debugging allowed (except for `recovery`).
 set -euo pipefail
 
-ROOT=/mnt/frogger/FroggerPro
+ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 FB=$ROOT/frogger-build
 OUT=$ROOT/out/target/product/FroggerPro
 HOSTBIN=$ROOT/out/host/linux-x86/bin
@@ -46,13 +46,14 @@ need_adb_root() {
 }
 
 # True if a boot/recovery image's ramdisk is AERA (TWRP-based), not Lineage recovery.
-is_aera() {
-    local img=$1 t; t=$(mktemp -d)
-    "$HOSTBIN/unpack_bootimg" --boot_img "$img" --out "$t/u" >/dev/null 2>&1 || { rm -rf "$t"; return 1; }
-    { lz4 -dc "$t/u/ramdisk" 2>/dev/null || cat "$t/u/ramdisk"; } > "$t/rd"
-    local n; n=$(grep -ac -i aera "$t/rd" || true)
-    rm -rf "$t"; [ "${n:-0}" -gt 0 ]
-}
+is_aera() (
+    local img=$1 t
+    t=$(mktemp -d) || return 1
+    trap 'rm -rf -- "$t"' EXIT
+    "$HOSTBIN/unpack_bootimg" --boot_img "$img" --out "$t/u" >/dev/null 2>&1 || return 1
+    { lz4 -dc "$t/u/ramdisk" 2>/dev/null || cat "$t/u/ramdisk"; } > "$t/rd" || return 1
+    grep -iaq aera "$t/rd"
+)
 
 step_blackarch() {
     need_adb_root
@@ -112,7 +113,7 @@ step_alpine() {
     adb shell "rm -f /data/local/chroots/$(basename "$ALPINE_TGZ")*"
     [ "$(sh_root '[ -e /data/local/chroots/alpine.img ] && echo ok')" = ok ] || die "alpine.img was not created"
     # Bootstrap lightweight core/net toolkit if online
-    if sh_root 'ping -c 1 -W 3 dl-cdn.alpinelinux.org >/dev/null 2>&1 && echo ok' | grep -q ok; then
+    if sh_root 'ping -c 1 -W 3 dl-cdn.alpinelinux.org >/dev/null 2>&1 && echo ok' | grep >/dev/null ok; then
         echo "bootstrapping Alpine core + net tools via apk..."
         adb shell 'CHROOT=alpine sh /data/local/tmp/ba-enter.sh /bin/sh -lc "apk update && apk add bash curl git openssh-client python3 nmap tcpdump tmux jq socat bind-tools iproute2 ca-certificates proxychains-ng"'
     fi
@@ -151,7 +152,7 @@ step_verify() {
 step_online() {
     need_adb_root
     say "Network check from the phone"
-    sh_root 'ping -c 1 -W 3 archlinuxarm.org >/dev/null 2>&1 && echo online || echo OFFLINE' | grep -q online || die "phone has no internet"
+    sh_root 'ping -c 1 -W 3 archlinuxarm.org >/dev/null 2>&1 && echo online || echo OFFLINE' | grep >/dev/null online || die "phone has no internet"
     say "BlackArch: pacman -Syu"
     adb shell -t 'sh /system_ext/bin/ba-enter.sh /bin/bash -lc "pacman -Syu --noconfirm"'
     say "BlackArch: strap.sh (adds the BlackArch repo)"
@@ -172,8 +173,8 @@ step_recovery() {
     say "Rebooting to the bootloader"
     if [ "$(adb get-state 2>/dev/null)" = device ]; then adb reboot bootloader; fi
     echo "Waiting for fastboot (from Lineage recovery: Advanced -> Reboot to bootloader)..."
-    for _ in $(seq 1 120); do fastboot devices | grep -q fastboot && break; sleep 2; done
-    fastboot devices | grep -q fastboot || die "no fastboot device"
+    for _ in $(seq 1 120); do fastboot devices | grep >/dev/null fastboot && break; sleep 2; done
+    fastboot devices | grep >/dev/null fastboot || die "no fastboot device"
     local s; s=$(fastboot getvar current-slot 2>&1 | awk '/current-slot:/{print $2}')
     [ -n "$s" ] || die "could not read current slot"
     say "Flashing AERA to recovery_$s"
@@ -183,7 +184,13 @@ step_recovery() {
 }
 
 step_check_ota() {
-    local tf=$OUT/obj/PACKAGING/target_files_intermediates/lineage_FroggerPro-target_files/IMAGES/recovery.img
+    if [ "$#" -gt 0 ]; then
+        [ "$#" -eq 1 ] || die "usage: $0 check-ota [recovery.img]"
+        is_aera "$1" || die "$1 does not contain AERA recovery"
+        echo "OK: selected OTA carries AERA recovery."
+        return 0
+    fi
+    local tf=$OUT/obj/PACKAGING/target_files_intermediates/ryukaeruos_FroggerPro-target_files/IMAGES/recovery.img
     say "Recovery inside the OTA's target files"
     [ -f "$tf" ] || die "no $tf (build first)"
     ls -l --time-style=+%F_%T "$tf" "$OUT/recovery.img"
@@ -205,7 +212,7 @@ case "${1:-}" in
     verify) step_verify ;;
     online) step_online ;;
     recovery) step_recovery ;;
-    check-ota) step_check_ota ;;
+    check-ota) step_check_ota "${@:2}" ;;
     all) step_kali; step_apps; step_verify ;;
     *) sed -n '2,16p' "$0"; exit 2 ;;
 esac

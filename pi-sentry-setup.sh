@@ -34,7 +34,7 @@ if [ "$(id -u)" -ne 0 ]; then echo "Run with sudo/root." >&2; exit 1; fi
 
 # ---- 1. Work out the LAN subnet (so we only serve our own network) -----------------
 if [ -z "${LAN_CIDR:-}" ]; then
-    read -r IFACE GW < <(ip route show default | awk '{print $5, $3; exit}')
+    read -r IFACE _gw < <(ip route show default | awk '{print $5, $3; exit}')
     LAN_CIDR="$(ip -o -f inet addr show "${IFACE:-eth0}" 2>/dev/null \
         | awk '{print $4}' | head -n1)"
     # Normalise host address to a network address (e.g. 192.168.1.23/24 -> 192.168.1.0/24).
