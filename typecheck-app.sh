@@ -18,13 +18,17 @@ mkdir -p "$SP"
 cp_of() { tr ' ' '\n' < "out/soong/.intermediates/$APPS/$1/$2/android_common/kotlinc/classpath.rsp" | grep -v '^$' | grep -v 'kaeru-common.jar' | paste -sd:; }
 # 1. KaeruCommon
 CCP=$(cp_of KaeruCommon kaeru-common)
-rm -rf "$SP/common"; mkdir -p "$SP/common"
-external/kotlinc/bin/kotlinc $FLAGS -cp "$CCP" -d "$SP/common" $(find $APPS/KaeruCommon/src -name '*.kt')
+rm -rf "${SP:?}/common"; mkdir -p "$SP/common"
+mapfile -t COMMON_SRC < <(find "$APPS/KaeruCommon/src" -name '*.kt')
+# shellcheck disable=SC2086  # FLAGS holds several kotlinc options
+external/kotlinc/bin/kotlinc $FLAGS -cp "$CCP" -d "$SP/common" "${COMMON_SRC[@]}"
 [ "$1" = "KaeruCommon" ] && exit 0
 # 2. App
 ACP=$(cp_of "$1" "$2" | tr ':' '\n' | grep -v '/busybox/R.jar' | paste -sd:)
-PKG=$(grep -oE 'package="[^"]+"' $APPS/$1/AndroidManifest.xml | head -1 | cut -d'"' -f2)
-rm -rf "$SP/$2" "$SP/r-$2"; mkdir -p "$SP/$2"
+PKG=$(grep -oE 'package="[^"]+"' "$APPS/$1/AndroidManifest.xml" | head -1 | cut -d'"' -f2)
+rm -rf "${SP:?}/${2:?}" "${SP:?}/r-${2:?}"; mkdir -p "$SP/$2"
 python3 -I "$ROOT/frogger-build/typecheck-rstub.py" "$APPS/$1/res" "$PKG" "$SP/r-$2/R.java"
-external/kotlinc/bin/kotlinc $FLAGS -cp "$SP/common:$ACP" -d "$SP/$2" $(find $APPS/$1/src -name '*.kt') "$SP/r-$2/R.java"
+mapfile -t APP_SRC < <(find "$APPS/$1/src" -name '*.kt')
+# shellcheck disable=SC2086
+external/kotlinc/bin/kotlinc $FLAGS -cp "$SP/common:$ACP" -d "$SP/$2" "${APP_SRC[@]}" "$SP/r-$2/R.java"
 echo "OK: $2 typechecks"

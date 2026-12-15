@@ -65,14 +65,17 @@ ok "rollback indexes match across boot, recovery, and vbmeta ($RB_BOOT)"
 
 # pvmfw: vbmeta must carry a hash descriptor for this build's own pvmfw, and that image is
 # flashed below. A self-signed vbmeta without one, next to stock pvmfw, makes ABL refuse to
-# boot the slot within seconds (2026-11-26; see PRODUCT_BUILD_PVMFW_IMAGE in lineage_FroggerPro.mk).
+# boot the slot within seconds (2026-11-26; see PRODUCT_BUILD_PVMFW_IMAGE in ryukaeruos_FroggerPro.mk).
 VBMETA_INFO=$("$AVB" info_image --image "$OUT/vbmeta.img" 2>/dev/null || true)
-printf '%s\n' "$VBMETA_INFO" | grep -qE "Partition Name: +pvmfw$" \
+printf '%s\n' "$VBMETA_INFO" | grep >/dev/null -E "Partition Name: +pvmfw$" \
     || fail "vbmeta.img has no pvmfw descriptor (PRODUCT_BUILD_PVMFW_IMAGE := false again?)"
-VBMETA_VERIFY=$("$AVB" verify_image --image "$OUT/vbmeta.img" --follow_chain_partitions 2>&1 || true)
-printf '%s\n' "$VBMETA_VERIFY" | grep -qE "Successfully verified sha256 hash of (.*/)?pvmfw\.img " \
+if ! VBMETA_VERIFY=$("$AVB" verify_image --image "$OUT/vbmeta.img" --follow_chain_partitions 2>&1); then
+    printf '%s\n' "$VBMETA_VERIFY" >&2
+    fail "AVB verification failed for the boot chain or one of its partitions"
+fi
+printf '%s\n' "$VBMETA_VERIFY" | grep >/dev/null -E "Successfully verified sha256 hash of (.*/)?pvmfw\.img " \
     || fail "pvmfw.img does not match the hash vbmeta.img records for it"
-ok "vbmeta covers this build's pvmfw.img, which is flashed with the boot chain"
+ok "AVB chain verified, including the pvmfw image"
 
 ML="$OUT/vendor_dlkm/lib/modules/modules.load"
 [ -s "$ML" ] || fail "no $ML"
@@ -186,7 +189,7 @@ PY
 ok "AERA recovery version/patch levels do not exceed the ROM's (KeyMint-safe)"
 
 IC=$(find "$OUT/vendor_dlkm/lib/modules" -name icnss2.ko | head -1)
-[ -n "$IC" ] && ! strings "$IC" | grep -q 'ASSERT at line' \
+[ -n "$IC" ] && ! strings "$IC" | grep >/dev/null 'ASSERT at line' \
     || fail "icnss2.ko built with CONFIG_ICNSS2_DEBUG (ICNSS_ASSERT -> BUG): recovery panics at ~22s on missing DMS MAC"
 ok "icnss2.ko is a production build (no debug BUG asserts)"
 
@@ -287,7 +290,7 @@ BUILD_TYPE=$(awk -F= '$1=="ro.build.type"{print $2; exit}' "$OUT/system/build.pr
 if [ "$BUILD_TYPE" = "user" ]; then
     ok "build variant: user"
 elif [ -n "$BUILD_TYPE" ]; then
-    echo "  note: build variant is $BUILD_TYPE (use 'breakfast FroggerPro user' for public release)"
+    echo "  note: build variant is $BUILD_TYPE (use 'lunch ryukaeruos_FroggerPro-cp2a-user' for public release)"
 fi
 
 # Verify vbmeta.img is not signed with AOSP's public AVB testkey on release-hardened builds.
@@ -318,24 +321,40 @@ fi
 
 echo
 echo "== Device"
+SERIAL=${ANDROID_SERIAL:-}
 if "$ADB" get-state >/dev/null 2>&1; then
+    adb_serial=$("$ADB" get-serialno) || fail "could not identify the adb device"
+    [ -n "$adb_serial" ] && [ "$adb_serial" != unknown ] || fail "adb reported an unknown serial"
+    [ -z "$SERIAL" ] || [ "$SERIAL" = "$adb_serial" ] || fail "adb device does not match ANDROID_SERIAL"
+    SERIAL=$adb_serial
     echo "  adb device found, rebooting to bootloader"
-    "$ADB" reboot bootloader
+    "$ADB" -s "$SERIAL" reboot bootloader
 fi
-"$FB" wait-for-device 2>/dev/null || true
-for _ in $(seq 1 30); do "$FB" devices | grep -q fastboot && break; sleep 2; done
-"$FB" devices | grep -q fastboot || fail "no fastboot device found after waiting 60s"
-UNLOCKED=$("$FB" getvar unlocked 2>&1 | tr -d '\r' | awk '/unlocked:/{print $2; exit}')
+for _ in $(seq 1 30); do
+    devices=$("$FB" devices) || fail "could not enumerate fastboot devices"
+    mapfile -t candidates < <(awk -v serial="$SERIAL" '$2 == "fastboot" && (serial == "" || $1 == serial) { print $1 }' <<< "$devices")
+    if [ "${#candidates[@]}" -gt 1 ]; then
+        fail "multiple fastboot devices found; set ANDROID_SERIAL to the phone you intend to flash"
+    fi
+    if [ "${#candidates[@]}" -eq 1 ]; then
+        SERIAL=${candidates[0]}
+        break
+    fi
+    sleep 2
+done
+[ "${#candidates[@]}" -eq 1 ] || fail "no matching fastboot device found after waiting 60s"
+fb() { "$FB" -s "$SERIAL" "$@"; }
+UNLOCKED=$(fb getvar unlocked 2>&1 | tr -d '\r' | awk '/unlocked:/{print $2; exit}')
 [ "$UNLOCKED" = yes ] || fail "bootloader is not unlocked (got '${UNLOCKED:-unknown}')"
-SLOT=$("$FB" getvar current-slot 2>&1 | tr -d '\r' | awk '/current-slot:/{print $2; exit}')
-[ -n "$SLOT" ] || fail "could not read current slot"
-echo "  unlocked, current slot: $SLOT"
+SLOT=$(fb getvar current-slot 2>&1 | tr -d '\r' | awk '/current-slot:/{print $2; exit}')
+[[ "$SLOT" = a || "$SLOT" = b ]] || fail "invalid current slot: '${SLOT:-unknown}'"
+echo "  device $SERIAL unlocked, current slot: $SLOT"
 
 if [ "$WIPE" -eq 0 ]; then
     echo "  WARNING: no --wipe. Booting Lineage on top of stock Nothing OS data will not work."
 fi
 echo
-echo "About to flash slot $SLOT, wipe super$( [ "$WIPE" -eq 1 ] && echo ', and FORMAT userdata + metadata (erases the phone)')."
+echo "About to flash device $SERIAL on slot $SLOT, wipe super$( [ "$WIPE" -eq 1 ] && echo ', and FORMAT userdata + metadata (erases the phone)')."
 read -r -p "Type FLASH to continue: " ans
 [ "$ans" = FLASH ] || { echo "aborted"; exit 1; }
 
@@ -348,7 +367,7 @@ OTHER=a; [ "$SLOT" = a ] && OTHER=b
 SUPER="$OUT/super-flash-$SLOT.img"
 echo "== Building $SUPER"
 
-# Size of the partition an image fills. Android sparse images (ext4 with FROGGER_GAPPS=sideload,
+# Size of the partition an image fills. Android sparse images (ext4 from older sideload builds,
 # erofs with -s) are smaller on disk than expanded, so read total_blks * blk_sz from the
 # sparse header (magic 0xed26ff3a; blk_sz u32 at offset 12, total_blks u32 at offset 16).
 img_size() {
@@ -379,25 +398,25 @@ done
 
 echo "== Bootloader: physical partitions (slot $SLOT)"
 for p in boot init_boot dtbo recovery vbmeta vbmeta_system vbmeta_vendor pvmfw; do
-    "$FB" flash "${p}_$SLOT" "$OUT/$p.img"
+    fb flash "${p}_$SLOT" "$OUT/$p.img"
 done
-"$FB" flash "vendor_boot_$SLOT" "$OUT/$VB"
+fb flash "vendor_boot_$SLOT" "$OUT/$VB"
 
 echo "== Bootloader: super"
-"$FB" flash super "$SUPER"
+fb flash super "$SUPER"
 
-"$FB" set_active "$SLOT"
+fb set_active "$SLOT"
 if [ "$WIPE" -eq 1 ]; then
     echo "== Formatting userdata and metadata"
-    "$FB" -w
-    "$FB" erase metadata || true
+    fb -w
+    fb erase metadata || fail "metadata erase failed after the userdata wipe"
 fi
 # No automatic reboot: the phone stays in fastboot on slot $SLOT so it can be checked first.
 echo "== Done. The phone is still in fastboot (slot $SLOT active)."
-echo "   Reboot it yourself when ready: fastboot reboot   (first boot can take several minutes)"
+echo "   Reboot it yourself when ready: fastboot -s $SERIAL reboot   (first boot can take several minutes)"
 if [ "$WITH_CHROOTS" -eq 1 ]; then
     echo
     echo "== Chroots (Kali + BlackArch) over adb: waiting for you to reboot the phone"
     [ "$WIPE" -eq 1 ] && echo "   After the wipe, enable USB debugging on the phone and tap Allow when it asks."
-    "$ROOT/frogger-build/finish-chroots.sh" chroots
+    ANDROID_SERIAL="$SERIAL" "$ROOT/frogger-build/finish-chroots.sh" chroots
 fi

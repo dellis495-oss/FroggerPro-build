@@ -15,8 +15,8 @@ features that talk to LineageOS servers).
 | Full-screen boot animation from the artwork, styled on the reference GIF: art at full width melting into a backdrop built from its own edges, 1.2 s fade/settle, 2 s seamless loop (fire along the dragon ring, embers rising up the whole screen, heat glow from the bottom, glint up the blade, dragon eye pulse), fade out. Frames 945x2100 RGBA WebP stretched by the GPU to 1260x2800 (desc.txt), so the loop's textures stay ~476 MB instead of ~850 MB; RGBA keeps 8-bit colour (opaque frames decode as RGB565 and band) | `branding/bootanimation.zip` + content-named copy `bootanimation-<hash>.zip` (what the build uses: Lineage's rule doesn't notice a changed file at the same path), `TARGET_BOOTANIMATION` + `TARGET_SCREEN_*` in `BoardConfig.mk` |
 | Default wallpaper (1260x2800, art centred on #060a0d; nodpi + xxhdpi + xxxhdpi so it beats Lineage's own) | `overlay/FroggerFrameworkOverlay/res/drawable-*/default_wallpaper.jpg` |
 | Chroots app adaptive launcher icon (emblem, wordmark cropped off) | `apps/RyuHeart/res/mipmap-*`, `values/colors.xml` |
-| Package name `RyuKaeruOS-<version>-<date>-FroggerPro.zip` | `TARGET_ROM_PACKAGE_NAME` in `lineage_FroggerPro.mk`, `patches/0014-lineage-bacon-rom-package-name.patch` |
-| Version 0.1: `ro.kaeru.name=RyuKaeruOS`, `ro.kaeru.version`, `ro.kaeru.base=LineageOS` | `lineage_FroggerPro.mk` (`KAERU_VERSION`) |
+| Package name `RyuKaeruOS-<version>-<date>-FroggerPro.zip` | `TARGET_ROM_PACKAGE_NAME` in `ryukaeruos_FroggerPro.mk`, `patches/0014-lineage-bacon-rom-package-name.patch` |
+| Version 0.1: `ro.kaeru.name=RyuKaeruOS`, `ro.kaeru.version`, `ro.kaeru.base=LineageOS` | `ryukaeruos_FroggerPro.mk` (`KAERU_VERSION`) |
 | `RyuKaeruOS` in the base version string | `TARGET_UNOFFICIAL_BUILD_ID` |
 | About phone: "Ryū KaeruOS version" | `overlay/FroggerLineageOverlay/res/values/strings.xml` |
 | LineageParts title: "Ryū KaeruOS settings" | `overlay/FroggerLineagePartsOverlay/` |

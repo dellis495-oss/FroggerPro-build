@@ -1,0 +1,18 @@
+[
+  {
+    "datetime": 1797099430,
+    "type": "RELEASE",
+    "version": "1.0.1",
+    "files": [
+      {
+        "filename": "RyuKaeruOS-1.0.1-20261212-FroggerPro.zip",
+        "sha256": "e497bf29e6026fde045f40ed21dd6c5c1c409461d82def9bd4ea8e0048f21394",
+        "size": 4856959879,
+        "url": "https://ota.reapingonline.org/ryukaeruos/FroggerPro/RyuKaeruOS-1.0.1-20261212-FroggerPro.zip",
+        "os_sdk_level": 37,
+        "os_patch_level": "2026-11-01",
+        "ota_property_files": "payload_metadata.bin:5124:174971,payload.bin:5124:4856951311,payload_properties.txt:4856956493:156,apex_info.pb:2473:1480,care_map.pb:4000:1057,metadata:69:724,metadata.pb:861:1564"
+      }
+    ]
+  }
+]

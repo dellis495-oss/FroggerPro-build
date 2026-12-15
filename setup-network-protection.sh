@@ -81,7 +81,7 @@ detect_active_ifaces() {
         case "$dev" in
             lo|pvpnksintrf*|docker*|veth*|virbr*|br-*) continue ;;
             eno*|enp*|eth*|wl*|proton*|wg*|tun*)
-                if ip -o -4 addr show dev "$dev" 2>/dev/null | grep -q 'inet '; then
+                if ip -o -4 addr show dev "$dev" 2>/dev/null | grep >/dev/null 'inet '; then
                     echo "$dev"
                 fi
                 ;;
@@ -318,7 +318,7 @@ PYEOF
         fi
 
         # Retire single-interface suricata.service if it was previously created
-        if systemctl list-unit-files suricata.service --no-legend 2>/dev/null | grep -q suricata.service; then
+        if systemctl list-unit-files suricata.service --no-legend 2>/dev/null | grep >/dev/null suricata.service; then
             sudo systemctl disable --now suricata.service 2>/dev/null || true
             sudo rm -f /etc/systemd/system/suricata.service
         fi
@@ -516,7 +516,7 @@ EOF
 dns=systemd-resolved
 EOF
 
-        if nmcli -t -f NAME con show | grep -Fxq "$WIRED_CONN"; then
+        if nmcli -t -f NAME con show | grep >/dev/null -Fx "$WIRED_CONN"; then
             sudo nmcli con modify "$WIRED_CONN" \
                 ipv4.ignore-auto-dns yes \
                 ipv4.dns "9.9.9.9 149.112.112.112" \

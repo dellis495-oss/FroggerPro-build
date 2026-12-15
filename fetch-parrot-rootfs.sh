@@ -50,7 +50,7 @@ build_with_skopeo || build_with_podman || {
 
 [ -x "$ROOTFS/usr/bin/apt" ] || { echo "[parrot] ERROR: rootfs has no /usr/bin/apt" >&2; exit 1; }
 if command -v file >/dev/null 2>&1; then
-    file "$ROOTFS/usr/bin/apt" | grep -qi 'aarch64\|ARM aarch64' \
+    file "$ROOTFS/usr/bin/apt" | grep >/dev/null -i 'aarch64\|ARM aarch64' \
         || { echo "[parrot] ERROR: /usr/bin/apt is not aarch64" >&2; exit 1; }
 fi
 
