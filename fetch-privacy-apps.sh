@@ -30,14 +30,14 @@
 #   - gpstest      (com.android.gpstest.osmdroid) : GNSS constellation & raw satellite signal monitor
 #   - obtainium    (dev.imranr.obtainium)         : Direct GitHub/GitLab/F-Droid release updater
 #
-# Terminal (fetch with `termux`; both come from Termux's GitHub releases, which share one signing
-# key, as Termux's sharedUserId requires; F-Droid builds of either will not update them):
+# Terminal and API use the same pinned F-Droid signer for their shared UID.
+# Install on a clean device. Existing GitHub installations cannot be updated in place.
 #   - termux       (com.termux)                   : Termux terminal and package environment
 #   - termuxapi    (com.termux.api)               : Termux:API, exposes device APIs to Termux scripts
 #
 # Usage:
 #   frogger-build/fetch-privacy-apps.sh --regenerate   # re-verify staged APKs offline & rebuild Android.bp/privacy.mk
-#   frogger-build/fetch-privacy-apps.sh [all|extras|nethunter|orbot|firefoxfocus|...|pcapdroid|wifianalyzer|airguard|keepassdx|aegis|appmanager|urlcheck|gpstest|obtainium|termux|termuxapi]
+#   frogger-build/fetch-privacy-apps.sh [all|extras|nethunter|orbot|firefoxfocus|...|pcapdroid|wifianalyzer|airguard|keepassdx|aegis|appmanager|urlcheck|gpstest|obtainium|whisperplus|termux|termuxapi]
 #
 # Every APK (fetched or already staged) must match frogger-build/privacy-app-pins.tsv
 # (package name + signer cert SHA-256) or the run fails; a rejected download never replaces
@@ -79,6 +79,15 @@ $out"
   Possible key rotation or a tampered release. Do not update the pin without checking upstream."
     pkg=$("$AAPT2" dump badging "$apk" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
     [ "$pkg" = "$pin_pkg" ] || die "$name package mismatch: expected $pin_pkg, got ${pkg:-<none>}"
+    case "$name" in
+        Termux.apk|TermuxAPI.apk|WhisperPlus.apk)
+            local flags
+            flags=$("$AAPT2" dump badging "$apk") || die "cannot inspect $name"
+            if grep -q '^application-debuggable' <<<"$flags"; then
+                die "debuggable release input: $name"
+            fi
+            ;;
+    esac
     echo "  pinned OK: $name ($pkg, cert ${pin_cert:0:16}...)"
 }
 
@@ -127,7 +136,7 @@ else
         case "$arg" in
             all)    WANTED+=(orbot firefoxfocus torbrowser protonvpn molly simplex mms gallery camera) ;;
             extras) WANTED+=(pcapdroid wifianalyzer airguard keepassdx aegis appmanager urlcheck obtainium) ;;
-            termux) WANTED+=(termux termuxapi) ;;
+            termux|termuxapi) WANTED+=(termux) ;;
             *)      WANTED+=("$arg") ;;
         esac
     done
@@ -242,6 +251,24 @@ PY
     install_verified "$out_apk.new" "$out_apk"
 }
 
+# Keep the pair together. Verify both before replacing either staged APK.
+fetch_termux_pair() (
+    local tmp name asset version sha url
+    tmp=$(mktemp -d "$DEST/.termux.XXXXXXXX")
+    trap 'rm -rf -- "$tmp"' EXIT
+    while read -r name asset version sha; do
+        url="https://f-droid.org/repo/$asset"
+        curl -fsSL --max-time 300 "$url" -o "$tmp/$name"
+        echo "$sha  $tmp/$name" | sha256sum --check --status || die "$name checksum mismatch"
+        verify_apk "$tmp/$name" "$name"
+        printf '{"repo":"","tag":"%s","asset":"%s","url":"%s"}\n' "$version" "$asset" "$url" > "$tmp/$name.meta"
+    done <<'PAIR'
+Termux.apk com.termux_1002.apk 0.118.3 e6265a57eb5ca363808488e3b01955958bed93bc0c8a0d281849b363b11027ec
+TermuxAPI.apk com.termux.api_1004.apk 0.54.1 db1c0f87fa09453566ed3298a505a6dbac4817b0606351a68964ab921c03baf4
+PAIR
+    mv -f "$tmp"/* "$DEST/"
+)
+
 if [ "$REGENERATE_ONLY" -eq 0 ]; then
 for item in "${WANTED[@]}"; do
     case "$item" in
@@ -265,9 +292,18 @@ for item in "${WANTED[@]}"; do
         urlcheck)     fetch_gh_apk "TrianguloY/URLCheck" 'URLCheck.*\.apk$' "$DEST/URLCheck.apk" "URLCheck (URL OSINT & Sanitizer)" ;;
         gpstest)      fetch_gh_apk "barbeau/gpstest" 'osmdroid.*\.apk$' "$DEST/GPSTest.apk" "GPSTest (GNSS Recon)" ;;
         obtainium)    fetch_gh_apk "ImranR98/Obtainium" 'app-arm64-v8a-release\.apk$' "$DEST/Obtainium.apk" "Obtainium (Direct Release Updater)" ;;
-        termux)       fetch_gh_apk "termux/termux-app" 'termux-app_v[0-9.]+\+github-debug_arm64-v8a\.apk$' "$DEST/Termux.apk" "Termux (Terminal Environment)" ;;
-        termuxapi)    fetch_gh_apk "termux/termux-api" 'termux-api-app_v[0-9.]+\+github\.debug\.apk$' "$DEST/TermuxAPI.apk" "Termux:API (Device APIs for Termux)" ;;
-        *)            die "unknown app '$item' (expected: --regenerate|all|extras|nethunter|orbot|firefoxfocus|torbrowser|protonvpn|molly|simplex|mms|gallery|camera|pcapdroid|wifianalyzer|airguard|keepassdx|aegis|appmanager|urlcheck|gpstest|obtainium|termux|termuxapi)" ;;
+        whisperplus)
+            asset=org.woheller69.whisperplus_21.apk
+            url="https://f-droid.org/repo/$asset"
+            target="$DEST/WhisperPlus.apk"
+            curl -fsSL --max-time 180 "$url" -o "$target.new"
+            echo "9bfbbfaebf9960e29c84838850c6789489160a7bcf5fd028038e7713e59b84db  $target.new" |
+                sha256sum --check --status || die "Whisper+ checksum mismatch"
+            printf '{"repo":"","tag":"2.1","asset":"%s","url":"%s"}\n' "$asset" "$url" > "$target.new.meta"
+            install_verified "$target.new" "$target"
+            ;;
+        termux)       fetch_termux_pair ;;
+        *)            die "unknown app '$item' (expected: --regenerate|all|extras|nethunter|orbot|firefoxfocus|torbrowser|protonvpn|molly|simplex|mms|gallery|camera|pcapdroid|wifianalyzer|airguard|keepassdx|aegis|appmanager|urlcheck|gpstest|obtainium|whisperplus|termux|termuxapi)" ;;
     esac
 done
 fi
@@ -305,9 +341,10 @@ catalog = [
     ("AppManager.apk",      "KaeruAppManager",      "MuntashirAkon/AppManager (GPL-3.0)"),
     ("URLCheck.apk",        "KaeruURLCheck",        "TrianguloY/URLCheck (GPL-3.0)"),
     ("Obtainium.apk",       "KaeruObtainium",       "ImranR98/Obtainium (GPL-3.0)"),
-    ("Termux.apk",          "KaeruTermux",          "termux/termux-app (GPL-3.0), GitHub build"),
-    ("TermuxAPI.apk",       "KaeruTermuxAPI",       "termux/termux-api (MIT), GitHub build, same key as Termux"),
+    ("Termux.apk",          "KaeruTermux",          "Termux (GPL-3.0), F-Droid"),
+    ("TermuxAPI.apk",       "KaeruTermuxAPI",       "Termux:API (MIT), F-Droid"),
     ("GrapheneApps.apk",    "KaeruGrapheneApps",    "GrapheneOS/AppStore (MIT), installs sandboxed Google Play"),
+    ("WhisperPlus.apk",    "KaeruWhisperPlus",    "Whisper+ (GPL-3.0-only), offline speech input from F-Droid"),
     ("QRieux.apk",          "KaeruQRieux",          "QRieux QR/barcode scanner from F-Droid (no INTERNET)"),
 ]
 

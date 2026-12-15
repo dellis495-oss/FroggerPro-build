@@ -95,11 +95,16 @@ touch_drv=$(sh_adb 'lsmod | grep -iE "focaltech|touch|fts" | head -n 2')
 [ -n "$touch_drv" ] && ok "Touch driver loaded ($(echo "$touch_drv" | awk '{print $1}' | paste -sd,))" || warn "Touch module not in lsmod (may be built-in)"
 
 say "5. Audio & Haptics (Vibration)"
-sound_cards=$(sh_adb 'cat /proc/asound/cards | grep -E "^ [0-9]"')
-if [ -n "$sound_cards" ]; then
-    ok "ALSA sound card online: $(echo "$sound_cards" | head -n 1 | xargs)"
+if sound_cards=$(sh_adb 'cat /proc/asound/cards'); then
+    if grep -qE '^[[:space:]]*[0-9]+[[:space:]]' <<< "$sound_cards"; then
+        ok "ALSA sound card listed"
+    else
+        fail "No ALSA sound cards in /proc/asound/cards"
+    fi
+elif sh_adb 'dumpsys media.audio_flinger' | grep '^Output thread ' >/dev/null; then
+    ok "AudioFlinger output thread present (ALSA list inaccessible)"
 else
-    fail "No ALSA sound cards in /proc/asound/cards"
+    warn "Cannot verify ALSA cards or AudioFlinger output"
 fi
 audio_hal=$(sh_adb 'ps -A | grep -i "audio.*service" | head -n 1')
 [ -n "$audio_hal" ] && ok "Audio HAL running" || fail "Audio HAL not running"
@@ -168,7 +173,11 @@ usb_state=$(sh_adb getprop sys.usb.state)
 if [ -n "$usb_state" ]; then
     ok "USB state: $usb_state"
 else
-    warn "USB gadget state unavailable (ADB connected)"
+    if sh_adb 'dumpsys usb' | grep -E '^[[:space:]]*configured=true$' >/dev/null; then
+        ok "USB gadget configured (USB manager)"
+    else
+        warn "USB gadget state unavailable (ADB connected)"
+    fi
 fi
 
 say "10. Ryū KaeruOS Suite, Launcher, F-Droid Repos & Chroots"
@@ -194,12 +203,15 @@ fi
 fd_json=$(sh_adb 'ls -lh /product/etc/org.fdroid.fdroid/additional_repos.json 2>/dev/null')
 [ -n "$fd_json" ] && ok "F-Droid additional_repos.json present in /product/etc/org.fdroid.fdroid/" || fail "additional_repos.json missing"
 
+store_extras=()
+if [[ ${KAERU_PRIVILEGED_STORES:-false} == true ]]; then
+    store_extras+=(org.fdroid.fdroid.privileged)
+fi
 missing=0
 for pkg in \
     org.froggerpro.ryuheart org.froggerpro.files org.froggerpro.osint \
-    org.froggerpro.privacyaudit org.froggerpro.recon com.rifsxd.ksunext \
-    org.fdroid.fdroid org.fdroid.fdroid.privileged \
-    com.offsec.nethunter.store com.offsec.nethunter.store.privileged \
+    org.froggerpro.privacyaudit org.froggerpro.glyph org.froggerpro.keyboard com.rifsxd.ksunext \
+    org.fdroid.fdroid "${store_extras[@]}" \
     org.mozilla.focus im.molly.app chat.simplex.app org.torproject.android \
     org.torproject.torbrowser ch.protonvpn.android com.kunzisoft.keepass.libre \
     com.beemdevelopment.aegis io.github.muntashirakon.AppManager \
@@ -215,8 +227,13 @@ if [ "$missing" -eq 0 ]; then
     ok "Expected Kaeru and bundled app packages present"
 fi
 
-kaeru_mode=$(sh_adb '/system_ext/bin/kaeru-mode status 2>/dev/null | head -n 3 | xargs')
-[ -n "$kaeru_mode" ] && ok "kaeru-mode: $kaeru_mode" || warn "kaeru-mode status unavailable"
+if kaeru_mode=$(sh_adb '/system_ext/bin/kaeru-mode status 2>&1'); then
+    ok "kaeru-mode: $(head -n 3 <<< "$kaeru_mode" | xargs)"
+elif [[ $kaeru_mode == *"run as root"* ]]; then
+    warn "kaeru-mode installed, status requires root"
+else
+    warn "kaeru-mode status unavailable"
+fi
 
 printf '\n\033[1mSummary: \033[32m%d PASS\033[0m  \033[33m%d WARN\033[0m  \033[31m%d FAIL\033[0m\n' "$PASS" "$WARN" "$FAIL"
 exit "$FAIL"
