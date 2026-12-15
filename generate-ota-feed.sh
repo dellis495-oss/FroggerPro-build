@@ -35,54 +35,72 @@ if [[ "$BASE_URL" =~ ^https://(www\.)?github\.com/.*/releases/download(/|$) ]]; 
 fi
 
 if [ -z "$ZIP" ]; then
-    ZIP=$(ls "$ROOT/out/target/product/FroggerPro"/RyuKaeruOS-*-FroggerPro.zip 2>/dev/null | sort -V | tail -n 1 || true)
+    ZIP=$(bash "$ROOT/frogger-build/select-built-ota.sh" "$ROOT/out/target/product/FroggerPro")
 fi
 [ -f "$ZIP" ] || { echo "ERROR: no RyuKaeruOS-*.zip found (pass path as arg 2)" >&2; exit 1; }
 
 mkdir -p "$OUT_DIR"
 python3 -I - "$ZIP" "$BASE_URL" "$OUT_DIR/FroggerPro.json" <<'PY'
-import hashlib, json, os, re, sys, zipfile
+import hashlib, json, os, re, stat, sys, tempfile, zipfile
+from urllib.parse import quote, urlsplit
 
 zip_path, base_url, out_json = sys.argv[1:4]
 fname = os.path.basename(zip_path)
-size = os.path.getsize(zip_path)
+base = urlsplit(base_url)
+if not base.hostname or base.username or base.password or base.query or base.fragment:
+    sys.exit("Base URL must be an HTTPS directory URL without credentials, query, or fragment")
+
 with open(zip_path, "rb") as f:
-    if hasattr(hashlib, "file_digest"):
-        sha256 = hashlib.file_digest(f, "sha256").hexdigest()
-    else:
-        h = hashlib.sha256()
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-        sha256 = h.hexdigest()
+    before = os.fstat(f.fileno())
+    size = before.st_size
+    try:
+        with zipfile.ZipFile(f) as z:
+            meta = z.read("META-INF/com/android/metadata").decode("utf-8")
+            for entry in ("payload.bin", "payload_properties.txt"):
+                if z.getinfo(entry).file_size <= 0:
+                    sys.exit(f"OTA has an empty {entry}")
+    except (zipfile.BadZipFile, KeyError, UnicodeDecodeError) as exc:
+        sys.exit(f"Cannot read OTA metadata or payload: {exc}")
 
-datetime_val = int(os.path.getmtime(zip_path))
+    kv = dict(
+        (key.strip(), value.strip())
+        for key, value in (line.split("=", 1) for line in meta.splitlines()
+                           if "=" in line and not line.lstrip().startswith("#"))
+    )
+    devices = kv.get("pre-device", "").lower().split(",")
+    if kv.get("ota-type") != "AB" or "froggerpro" not in devices:
+        sys.exit("Expected a FroggerPro A/B OTA")
+    timestamp = kv.get("post-timestamp", "")
+    if not timestamp.isascii() or not timestamp.isdigit() or int(timestamp) <= 0:
+        sys.exit("OTA metadata is missing a valid post-timestamp")
+    datetime_val = int(timestamp)
+
+    tokens = [token.strip() for token in kv.get("ota-property-files", "").split(",") if token.strip()]
+    names = set()
+    for token in tokens:
+        match = re.fullmatch(r"([^:]+):([0-9]+):([0-9]+)", token)
+        if not match:
+            sys.exit(f"Malformed OTA file range: {token}")
+        name, offset, length = match[1], int(match[2]), int(match[3])
+        if name in names or length <= 0 or offset + length > size:
+            sys.exit(f"Invalid or duplicate OTA file range: {token}")
+        names.add(name)
+
+    f.seek(0)
+    h = hashlib.sha256()
+    for chunk in iter(lambda: f.read(1024 * 1024), b""):
+        h.update(chunk)
+    sha256 = h.hexdigest()
+    after = os.fstat(f.fileno())
+    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        sys.exit("OTA changed while generating the feed")
+
 version = "24.0"
-romtype = os.environ.get("KAERU_ROMTYPE", "").strip()
-os_sdk_level = None
-os_patch_level = None
-ota_property_files = None
-
-with zipfile.ZipFile(zip_path) as z:
-    if "META-INF/com/android/metadata" in z.namelist():
-        meta = z.read("META-INF/com/android/metadata").decode("utf-8", "replace")
-        kv = {}
-        for line in meta.splitlines():
-            if "=" in line and not line.lstrip().startswith("#"):
-                k, v = line.split("=", 1)
-                kv[k.strip()] = v.strip()
-        if "post-timestamp" in kv and kv["post-timestamp"].isdigit():
-            datetime_val = int(kv["post-timestamp"])
-        if not romtype and kv.get("ro.lineage.releasetype"):
-            romtype = kv["ro.lineage.releasetype"]
-        if "post-sdk-level" in kv and kv["post-sdk-level"].isdigit():
-            os_sdk_level = int(kv["post-sdk-level"])
-        if kv.get("post-security-patch-level"):
-            os_patch_level = kv["post-security-patch-level"]
-        if kv.get("ota-property-files"):
-            # Normalize out any trailing/empty comma tokens so NetworkUpdate.parsePackageFileRanges() never fails.
-            tokens = [t.strip() for t in kv["ota-property-files"].split(",") if t.strip()]
-            if tokens:
-                ota_property_files = ",".join(tokens)
+romtype = os.environ.get("KAERU_ROMTYPE", "").strip() or kv.get("ro.lineage.releasetype")
+sdk = kv.get("post-sdk-level", "")
+os_sdk_level = int(sdk) if sdk.isascii() and sdk.isdigit() else None
+os_patch_level = kv.get("post-security-patch-level")
+ota_property_files = ",".join(tokens) or None
 
 if not romtype:
     romtype = "UNOFFICIAL"
@@ -95,7 +113,7 @@ file_entry = {
     "filename": fname,
     "sha256": sha256,
     "size": size,
-    "url": f"{base_url}/{fname}",
+    "url": f"{base_url}/{quote(fname)}",
 }
 if os_sdk_level is not None:
     file_entry["os_sdk_level"] = os_sdk_level
@@ -114,9 +132,20 @@ feed = [
     }
 ]
 
-with open(out_json, "w") as f:
-    json.dump(feed, f, indent=2)
-    f.write("\n")
+mode = stat.S_IMODE(os.stat(out_json).st_mode) if os.path.exists(out_json) else 0o644
+with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=os.path.dirname(out_json), delete=False) as f:
+    temp_path = f.name
+    try:
+        os.fchmod(f.fileno(), mode)
+        json.dump(feed, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+        f.close()
+        os.replace(temp_path, out_json)
+    finally:
+        if os.path.exists(temp_path):
+            os.unlink(temp_path)
 
 print(f"Wrote {out_json}:")
 print(json.dumps(feed, indent=2))

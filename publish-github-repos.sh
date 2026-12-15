@@ -21,7 +21,7 @@
 set -euo pipefail
 
 OWNER="dellis495-oss"
-ROOT="/mnt/frogger/FroggerPro"
+ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 DT="$ROOT/device/nothing/FroggerPro"
 K="$ROOT/device/nothing/FroggerPro-kernel/android_kernel_msm-6.6_nothing_sm7750"
 GO=0

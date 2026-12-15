@@ -6,7 +6,7 @@
 #
 # Network & Anonymity:
 #   - orbot       (org.torproject.android)    : Android-wide Tor VPN for Dark mode
-#   - cromite     (org.cromite.cromite)       : Hardened Chromium (adblock + anti-fingerprinting)
+#   - firefoxfocus (org.mozilla.focus)       : Mozilla Firefox Focus
 #   - torbrowser  (org.torproject.torbrowser) : Official Tor Browser (arm64-v8a)
 #   - protonvpn   (ch.protonvpn.android)      : Official ProtonVPN Android client
 #
@@ -30,9 +30,14 @@
 #   - gpstest      (com.android.gpstest.osmdroid) : GNSS constellation & raw satellite signal monitor
 #   - obtainium    (dev.imranr.obtainium)         : Direct GitHub/GitLab/F-Droid release updater
 #
+# Terminal and API use the same pinned F-Droid signer for their shared UID.
+# Install on a clean device. Existing GitHub installations cannot be updated in place.
+#   - termux       (com.termux)                   : Termux terminal and package environment
+#   - termuxapi    (com.termux.api)               : Termux:API, exposes device APIs to Termux scripts
+#
 # Usage:
 #   frogger-build/fetch-privacy-apps.sh --regenerate   # re-verify staged APKs offline & rebuild Android.bp/privacy.mk
-#   frogger-build/fetch-privacy-apps.sh [all|extras|nethunter|orbot|cromite|...|pcapdroid|wifianalyzer|airguard|keepassdx|aegis|appmanager|urlcheck|gpstest|obtainium]
+#   frogger-build/fetch-privacy-apps.sh [all|extras|nethunter|orbot|firefoxfocus|...|pcapdroid|wifianalyzer|airguard|keepassdx|aegis|appmanager|urlcheck|gpstest|obtainium|whisperplus|termux|termuxapi]
 #
 # Every APK (fetched or already staged) must match frogger-build/privacy-app-pins.tsv
 # (package name + signer cert SHA-256) or the run fails; a rejected download never replaces
@@ -40,7 +45,7 @@
 # Developers key. apksigner, aapt2 and (for Tor Browser) gpg are required.
 set -euo pipefail
 
-ROOT="/mnt/frogger/FroggerPro"
+ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 DEST="$ROOT/device/nothing/FroggerPro/prebuilts/privacy"
 APKSIGNER="$(command -v apksigner || find /opt/android-sdk "$HOME/Android/Sdk" "$ROOT/out/host/linux-x86" -name apksigner 2>/dev/null | head -n 1 || true)"
 AAPT2="$(command -v aapt2 || find "$ROOT/out/host/linux-x86" /opt/android-sdk "$HOME/Android/Sdk" -name aapt2 2>/dev/null | head -n 1 || true)"
@@ -74,6 +79,15 @@ $out"
   Possible key rotation or a tampered release. Do not update the pin without checking upstream."
     pkg=$("$AAPT2" dump badging "$apk" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
     [ "$pkg" = "$pin_pkg" ] || die "$name package mismatch: expected $pin_pkg, got ${pkg:-<none>}"
+    case "$name" in
+        Termux.apk|TermuxAPI.apk|WhisperPlus.apk)
+            local flags
+            flags=$("$AAPT2" dump badging "$apk") || die "cannot inspect $name"
+            if grep -q '^application-debuggable' <<<"$flags"; then
+                die "debuggable release input: $name"
+            fi
+            ;;
+    esac
     echo "  pinned OK: $name ($pkg, cert ${pin_cert:0:16}...)"
 }
 
@@ -116,12 +130,13 @@ WANTED=()
 if [ "${#RAW_ARGS[@]}" -eq 1 ] && [ "${RAW_ARGS[0]}" = "--regenerate" ]; then
     REGENERATE_ONLY=1
 elif [ "${#RAW_ARGS[@]}" -eq 0 ]; then
-    WANTED=(orbot cromite torbrowser protonvpn molly simplex mms gallery camera)
+    WANTED=(orbot firefoxfocus torbrowser protonvpn molly simplex mms gallery camera)
 else
     for arg in "${RAW_ARGS[@]}"; do
         case "$arg" in
-            all)    WANTED+=(orbot cromite torbrowser protonvpn molly simplex mms gallery camera) ;;
+            all)    WANTED+=(orbot firefoxfocus torbrowser protonvpn molly simplex mms gallery camera) ;;
             extras) WANTED+=(pcapdroid wifianalyzer airguard keepassdx aegis appmanager urlcheck obtainium) ;;
+            termux|termuxapi) WANTED+=(termux) ;;
             *)      WANTED+=("$arg") ;;
         esac
     done
@@ -169,6 +184,17 @@ PY
     install_verified "$out_apk.new" "$out_apk"
 }
 
+fetch_firefox_focus() {
+    local version=162.0 out_apk="$DEST/FirefoxFocus.apk" asset url
+    asset="focus-${version}.multi.android-arm64-v8a.apk"
+    url="https://archive.mozilla.org/pub/focus/releases/$version/android/focus-$version-android-arm64-v8a/$asset"
+    say "Fetching Firefox Focus $version (arm64-v8a) from archive.mozilla.org"
+    curl --fail --silent --show-error --location --max-time 300 "$url" -o "$out_apk.new"
+    printf '{"repo": "", "tag": "%s", "asset": "%s", "url": "%s"}\n' \
+        "$version" "$asset" "$url" > "$out_apk.new.meta"
+    install_verified "$out_apk.new" "$out_apk"
+}
+
 # gpg_verify_tor <file> <file.asc>: detached signature must be a good signature whose primary
 # key is the pinned Tor Browser Developers key. Uses a throwaway keyring.
 gpg_verify_tor() {
@@ -181,7 +207,7 @@ gpg_verify_tor() {
     gpgout=$(GNUPGHOME="$gh" gpg --batch --status-fd 1 --verify "$sig" "$file" 2>/dev/null || true)
     rm -rf "$gh"
     # VALIDSIG <subkey-fpr> ... <primary-key-fpr>: the last field is the primary key.
-    printf '%s\n' "$gpgout" | awk '$2 == "VALIDSIG" {print $NF}' | grep -qx "$TOR_SIGNING_FPR" \
+    printf '%s\n' "$gpgout" | awk '$2 == "VALIDSIG" {print $NF}' | grep >/dev/null -x "$TOR_SIGNING_FPR" \
         || die "Tor Browser GPG signature is not a valid signature by $TOR_SIGNING_FPR"
     echo "  GPG OK: signed by Tor Browser Developers ($TOR_SIGNING_FPR)"
 }
@@ -225,13 +251,31 @@ PY
     install_verified "$out_apk.new" "$out_apk"
 }
 
+# Keep the pair together. Verify both before replacing either staged APK.
+fetch_termux_pair() (
+    local tmp name asset version sha url
+    tmp=$(mktemp -d "$DEST/.termux.XXXXXXXX")
+    trap 'rm -rf -- "$tmp"' EXIT
+    while read -r name asset version sha; do
+        url="https://f-droid.org/repo/$asset"
+        curl -fsSL --max-time 300 "$url" -o "$tmp/$name"
+        echo "$sha  $tmp/$name" | sha256sum --check --status || die "$name checksum mismatch"
+        verify_apk "$tmp/$name" "$name"
+        printf '{"repo":"","tag":"%s","asset":"%s","url":"%s"}\n' "$version" "$asset" "$url" > "$tmp/$name.meta"
+    done <<'PAIR'
+Termux.apk com.termux_1002.apk 0.118.3 e6265a57eb5ca363808488e3b01955958bed93bc0c8a0d281849b363b11027ec
+TermuxAPI.apk com.termux.api_1004.apk 0.54.1 db1c0f87fa09453566ed3298a505a6dbac4817b0606351a68964ab921c03baf4
+PAIR
+    mv -f "$tmp"/* "$DEST/"
+)
+
 if [ "$REGENERATE_ONLY" -eq 0 ]; then
 for item in "${WANTED[@]}"; do
     case "$item" in
         # Plain fullperm build only: the "-fullperm-play-" assets pull in Google Play billing/GMS.
         nethunter)  stage_nethunter ;;
         orbot)      fetch_gh_apk "guardianproject/orbot-android" '-fullperm-(arm64-v8a|universal)-release\.apk$' "$DEST/Orbot.apk" "Orbot (Tor VPN)" ;;
-        cromite)    fetch_gh_apk "uazo/cromite" 'arm64_ChromePublic\.apk$' "$DEST/Cromite.apk" "Cromite (Hardened Browser)" ;;
+        firefoxfocus) fetch_firefox_focus ;;
         torbrowser) fetch_torbrowser "$DEST/TorBrowser.apk" ;;
         protonvpn)  fetch_gh_apk "ProtonVPN/android-app" '^ProtonVPN-.*-vanilla-direct-release\.apk$' "$DEST/ProtonVPN.apk" "ProtonVPN" ;;
         molly)      fetch_gh_apk "mollyim/mollyim-android" 'Molly-FOSS.*(arm64|universal).*\.apk$' "$DEST/MollyFOSS.apk" "Molly FOSS (Encrypted Line)" ;;
@@ -248,7 +292,18 @@ for item in "${WANTED[@]}"; do
         urlcheck)     fetch_gh_apk "TrianguloY/URLCheck" 'URLCheck.*\.apk$' "$DEST/URLCheck.apk" "URLCheck (URL OSINT & Sanitizer)" ;;
         gpstest)      fetch_gh_apk "barbeau/gpstest" 'osmdroid.*\.apk$' "$DEST/GPSTest.apk" "GPSTest (GNSS Recon)" ;;
         obtainium)    fetch_gh_apk "ImranR98/Obtainium" 'app-arm64-v8a-release\.apk$' "$DEST/Obtainium.apk" "Obtainium (Direct Release Updater)" ;;
-        *)            die "unknown app '$item' (expected: --regenerate|all|extras|nethunter|orbot|cromite|torbrowser|protonvpn|molly|simplex|mms|gallery|camera|pcapdroid|wifianalyzer|airguard|keepassdx|aegis|appmanager|urlcheck|gpstest|obtainium)" ;;
+        whisperplus)
+            asset=org.woheller69.whisperplus_21.apk
+            url="https://f-droid.org/repo/$asset"
+            target="$DEST/WhisperPlus.apk"
+            curl -fsSL --max-time 180 "$url" -o "$target.new"
+            echo "9bfbbfaebf9960e29c84838850c6789489160a7bcf5fd028038e7713e59b84db  $target.new" |
+                sha256sum --check --status || die "Whisper+ checksum mismatch"
+            printf '{"repo":"","tag":"2.1","asset":"%s","url":"%s"}\n' "$asset" "$url" > "$target.new.meta"
+            install_verified "$target.new" "$target"
+            ;;
+        termux)       fetch_termux_pair ;;
+        *)            die "unknown app '$item' (expected: --regenerate|all|extras|nethunter|orbot|firefoxfocus|torbrowser|protonvpn|molly|simplex|mms|gallery|camera|pcapdroid|wifianalyzer|airguard|keepassdx|aegis|appmanager|urlcheck|gpstest|obtainium|whisperplus|termux|termuxapi)" ;;
     esac
 done
 fi
@@ -271,7 +326,7 @@ catalog = [
     ("NetHunterTerminal.apk", "KaeruNetHunterTerminal", "OffSec NetHunter Terminal (GPL-3.0), from the NetHunter installer"),
     ("NetHunterKeX.apk",    "KaeruNetHunterKeX",    "OffSec NetHunter KeX (GPL-3.0), from the NetHunter installer"),
     ("Orbot.apk",           "KaeruOrbot",           "Guardian Project / Tor Project (GPL-3.0)"),
-    ("Cromite.apk",         "KaeruCromite",         "uazo/cromite (GPL-3.0)"),
+    ("FirefoxFocus.apk",    "KaeruFirefoxFocus",    "Mozilla Firefox Focus (MPL-2.0)"),
     ("TorBrowser.apk",      "KaeruTorBrowser",      "The Tor Project (MPL-2.0 / GPL)"),
     ("ProtonVPN.apk",       "KaeruProtonVPN",       "Proton AG (GPL-3.0)"),
     ("SimpleXChat.apk",     "KaeruSimpleXChat",     "simplex-chat/simplex-chat (AGPL-3.0)"),
@@ -286,11 +341,16 @@ catalog = [
     ("AppManager.apk",      "KaeruAppManager",      "MuntashirAkon/AppManager (GPL-3.0)"),
     ("URLCheck.apk",        "KaeruURLCheck",        "TrianguloY/URLCheck (GPL-3.0)"),
     ("Obtainium.apk",       "KaeruObtainium",       "ImranR98/Obtainium (GPL-3.0)"),
+    ("Termux.apk",          "KaeruTermux",          "Termux (GPL-3.0), F-Droid"),
+    ("TermuxAPI.apk",       "KaeruTermuxAPI",       "Termux:API (MIT), F-Droid"),
+    ("GrapheneApps.apk",    "KaeruGrapheneApps",    "GrapheneOS/AppStore (MIT), installs sandboxed Google Play"),
+    ("WhisperPlus.apk",    "KaeruWhisperPlus",    "Whisper+ (GPL-3.0-only), offline speech input from F-Droid"),
+    ("QRieux.apk",          "KaeruQRieux",          "QRieux QR/barcode scanner from F-Droid (no INTERNET)"),
 ]
 
-# Replace duplicate stock LineageOS/AOSP apps when the hardened equivalent is staged in /product/app.
+# Replace duplicate stock LineageOS/AOSP apps when the replacement is included in the product.
 MODULE_OVERRIDES = {
-    "KaeruCromite": ["Jelly", "Browser2"],
+    "KaeruFirefoxFocus": ["Jelly", "Browser2"],
     "KaeruFossifyGallery": ["Glimpse", "Gallery2"],
     "KaeruFossifyMessages": ["messaging"],
     "KaeruGrapheneCamera": ["Aperture", "ApertureLensLauncher", "ApertureFrameworksBaseOverlay"],
@@ -386,6 +446,7 @@ for apk_name, mod_name, lic in catalog:
 
     needs_data_install = (comp_so > 0) or fails_check_prebuilt or has_shared_uid
 
+    ov = MODULE_OVERRIDES.get(mod_name, [])
     if needs_data_install:
         etc_mod = f"{mod_name}_apk"
         bp_lines += [
@@ -395,9 +456,12 @@ for apk_name, mod_name, lic in catalog:
             "    filename_from_src: true,",
             '    sub_dir: "kaeru-apps",',
             "    product_specific: true,",
-            "}",
-            "",
         ]
+        if ov:
+            bp_lines.append("    overrides: [")
+            bp_lines += [f'        "{o}",' for o in ov]
+            bp_lines.append("    ],")
+        bp_lines += ["}", ""]
         preinstall_mods.append(etc_mod)
         apps_list_lines.append(f"{apk_name}|{pkg_name}")
         mode_label = "/data/app (post-boot)"
@@ -418,7 +482,6 @@ for apk_name, mod_name, lic in catalog:
             "    preprocessed: true,",
             "    product_specific: true,",
         ]
-        ov = MODULE_OVERRIDES.get(mod_name, [])
         if ov:
             bp_lines.append("    overrides: [")
             bp_lines += [f'        "{o}",' for o in ov]

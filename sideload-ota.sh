@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
-# Install the newest RyuKaeruOS OTA zip through AERA recovery's ADB sideload (2026-11-23).
+# Install the current build's RyuKaeruOS OTA zip through AERA recovery's ADB sideload.
 # The default way to update the phone from now on; flash-lineage.sh stays for fastboot
 # recovery work (wipes, broken boots, first install).
 #
-#   frogger-build/sideload-ota.sh            # newest out/.../RyuKaeruOS-*.zip
+#   frogger-build/sideload-ota.sh            # OTA matching the local build
 #   frogger-build/sideload-ota.sh some.zip   # a specific OTA zip
+#   frogger-build/sideload-ota.sh --check-only [some.zip]  # preflight without connecting to the phone
 #
 # What it does: preflight (same checks as flash-lineage.sh --check, plus "the OTA carries AERA"),
 # reboot to recovery, start sideload with AERA's `twrp sideload` (or asks you to tap
@@ -14,80 +15,148 @@
 # An A/B OTA installs to the other slot and keeps /data (chroots, apps, settings).
 set -euo pipefail
 
-ROOT=/mnt/frogger/FroggerPro
+ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 OUT=$ROOT/out/target/product/FroggerPro
 FB=$ROOT/frogger-build
 say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
 state() { adb get-state 2>/dev/null || true; }
+phone_prop() { adb shell getprop "$1" 2>/dev/null | tr -d '\r'; }
+check_phone_device() {
+    local phone_device
+    phone_device=$(phone_prop ro.product.device) || die "could not read the connected device model"
+    case "$phone_device" in
+        FroggerPro|froggerPro) ;;
+        *) die "connected device is not FroggerPro (${phone_device:-unknown})" ;;
+    esac
+    case ",$ota_devices," in
+        *,"$phone_device",*) ;;
+        *) die "OTA does not list the connected device ($phone_device)" ;;
+    esac
+}
+check_installed_build() {
+    local current_timestamp current_fingerprint
+    current_timestamp=$(phone_prop ro.build.date.utc) || die "could not read the installed build timestamp"
+    [[ "$current_timestamp" =~ ^[0-9]+$ ]] || die "invalid installed build timestamp"
+    if (( 10#$current_timestamp > 10#$expected_timestamp )) &&
+        ! grep -Fxq 'ota-downgrade=yes' <<< "$metadata"; then
+        die "OTA is older than the installed build ($expected_timestamp < $current_timestamp)"
+    fi
+    current_fingerprint=$(phone_prop ro.build.fingerprint) || die "could not read the installed build fingerprint"
+    if [[ "$current_timestamp" = "$expected_timestamp" && "$current_fingerprint" = "$expected_fingerprint" ]]; then
+        say "This OTA is already installed."
+        exit 0
+    fi
+}
+
 wait_state() {   # wait_state <state> <seconds>
     local s=$1 t=$2 i
     for ((i = 0; i < t; i += 2)); do [ "$(state)" = "$s" ] && return 0; sleep 2; done
     return 1
 }
 
+CHECK_ONLY=0
+if [ "${1:-}" = --check-only ]; then
+    CHECK_ONLY=1
+    shift
+fi
+[ "$#" -le 1 ] || die "usage: $0 [--check-only] [OTA.zip]"
+
 EXPLICIT_ZIP=0
 if [ -n "${1:-}" ]; then
     ZIP="$1"
     EXPLICIT_ZIP=1
 else
-    ZIP=$(ls "$OUT"/RyuKaeruOS-*-FroggerPro.zip 2>/dev/null | sort -V | tail -n 1 || true)
+    ZIP=$(bash "$FB/select-built-ota.sh" "$OUT")
 fi
-[ -n "$ZIP" ] && [ -f "$ZIP" ] || die "no OTA zip (build first: brunch FroggerPro)"
-unzip -p "$ZIP" META-INF/com/android/metadata 2>/dev/null | grep -qx 'ota-type=AB' \
+[ -n "$ZIP" ] && [ -f "$ZIP" ] || die "no OTA zip (build first: lunch ryukaeruos_FroggerPro-cp2a-user && m bacon)"
+metadata=$(python3 -I - "$ZIP" <<'PY_META'
+import sys
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    print(archive.read("META-INF/com/android/metadata").decode("utf-8"))
+PY_META
+) || die "cannot read OTA metadata"
+grep -Fxq 'ota-type=AB' <<< "$metadata" \
     || die "$ZIP is not an A/B OTA package"
+if grep -Fxq 'ota-wipe=yes' <<< "$metadata"; then
+    die "OTA requests a data wipe; this helper only supports updates that preserve /data"
+fi
+ota_devices=$(awk -F= '$1 == "pre-device" { print $2 }' <<< "$metadata")
+case ",$ota_devices," in
+    *,FroggerPro,*|*,froggerPro,*) ;;
+    *) die "OTA does not target FroggerPro (pre-device: ${ota_devices:-missing})" ;;
+esac
+expected_fingerprint=$(awk -F= '$1 == "post-build" { print $2 }' <<< "$metadata")
+expected_timestamp=$(awk -F= '$1 == "post-timestamp" { print $2 }' <<< "$metadata")
+[[ -n "$expected_fingerprint" && "$expected_timestamp" =~ ^[0-9]+$ ]] \
+    || die "OTA metadata is missing the target fingerprint or timestamp"
 
 say "Preflight: $ZIP ($(date -r "$ZIP" '+%F %T'))"
-# The payload must carry exactly the stock firmware listed in proprietary-firmware.txt
-# (xbl/abl/tz/modem/...): a partial set would leave the target slot with mismatched firmware.
-python3 -I - "$ZIP" "$ROOT/device/nothing/FroggerPro/proprietary-firmware.txt" <<'PY' || die "OTA firmware check failed"
-import re, struct, sys, zipfile
-zf, fl = sys.argv[1:3]
-want = {l.split(".img")[0] for l in open(fl).read().split("\n") if l.strip() and not l.startswith("#")}
-p = zipfile.ZipFile(zf).open("payload.bin")
-h = p.read(24)
-if h[:4] != b"CrAU": sys.exit("payload.bin has no CrAU header")
-m = p.read(struct.unpack(">Q", h[12:20])[0])
-def varint(b, i):
-    r = s = 0
-    while True:
-        c = b[i]; i += 1; r |= (c & 0x7f) << s; s += 7
-        if c < 0x80: return r, i
-names, i = set(), 0
-while i < len(m):
-    k, i = varint(m, i); f, t = k >> 3, k & 7
-    if t == 0: _, i = varint(m, i)
-    elif t == 1: i += 8
-    elif t == 5: i += 4
-    elif t == 2:
-        n, i = varint(m, i); sub = m[i:i + n]; i += n
-        if f == 13:
-            j = 0
-            while j < len(sub):
-                kk, j = varint(sub, j); ff, tt = kk >> 3, kk & 7
-                if tt == 2:
-                    ll, j = varint(sub, j)
-                    if ff == 1: names.add(sub[j:j + ll].decode())
-                    j += ll
-                elif tt == 0: _, j = varint(sub, j)
-                elif tt == 1: j += 8
-                elif tt == 5: j += 4
-missing = sorted(want - names)
-if missing: sys.exit("payload lacks firmware: " + " ".join(missing))
-print(f"  ok  payload: {len(names)} partitions, incl. all {len(want)} stock firmware images")
-PY
+# Check that every required stock firmware partition is in the selected payload.
+python3 -I - "$ZIP" "$ROOT" <<'PY_PAYLOAD' || die "OTA firmware check failed"
+from pathlib import Path
+import sys
+import zipfile
+
+from google.protobuf.message import DecodeError
+
+zip_path, tree = sys.argv[1:]
+root = Path(tree)
+sys.path.insert(0, str(root / "system/update_engine/scripts"))
+import update_payload
+
+firmware = root / "device/nothing/FroggerPro/proprietary-firmware.txt"
+required = {
+    line.strip().split(".img", 1)[0]
+    for line in firmware.read_text().splitlines()
+    if line.strip() and not line.lstrip().startswith("#")
+}
+try:
+    with zipfile.ZipFile(zip_path) as archive, archive.open("payload.bin") as stream:
+        payload = update_payload.Payload(stream)
+        payload.Init()
+        names = {part.partition_name for part in payload.manifest.partitions}
+except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile,
+        update_payload.PayloadError, DecodeError) as exc:
+    sys.exit(f"Cannot read OTA payload manifest: {exc}")
+
+missing = sorted(required - names)
+if missing:
+    sys.exit("payload lacks firmware: " + " ".join(missing))
+print(f"  ok  payload: {len(names)} partitions, incl. all {len(required)} stock firmware images")
+PY_PAYLOAD
 "$FB/flash-lineage.sh" --check | tail -n 3
 if [ "$EXPLICIT_ZIP" -eq 0 ]; then
     # The auto-picked zip must come from the build that produced the checked images.
     [ "$ZIP" -nt "$OUT/system_ext.img" ] || [ "$(stat -c %Y "$ZIP")" -ge "$(stat -c %Y "$OUT/system_ext.img")" ] \
         || die "$ZIP is older than the built images; rebuild or pass the right zip"
 fi
-"$FB/finish-chroots.sh" check-ota | tail -n 1
+(
+    recovery_check_dir=$(mktemp -d) || die "could not create an OTA recovery check directory"
+    trap 'rm -rf -- "$recovery_check_dir"' EXIT
+    python3 "$FB/extract-payload-images.py" "$ZIP" "$recovery_check_dir" recovery || exit 1
+    "$FB/finish-chroots.sh" check-ota "$recovery_check_dir/recovery.img"
+) || die "selected OTA failed recovery verification"
+if [ "$CHECK_ONLY" -eq 1 ]; then
+    say "OTA preflight passed. No device changes made."
+    exit 0
+fi
 
 say "Phone"
+phone_serial=$(adb get-serialno 2>/dev/null | tr -d '\r') || die "could not select a single ADB device"
+[[ -n "$phone_serial" && "$phone_serial" != unknown ]] || die "ADB did not identify the connected device"
+export ANDROID_SERIAL="$phone_serial"
+source_slot=
 case "$(state)" in
-    device) echo "Android is up; rebooting to recovery"; adb reboot recovery ;;
-    recovery) echo "already in recovery" ;;
+    device)
+        check_phone_device
+        check_installed_build
+        source_slot=$(phone_prop ro.boot.slot_suffix || true)
+        echo "Android is up; rebooting to recovery"
+        adb reboot recovery ;;
+    recovery) check_phone_device; echo "already in recovery" ;;
     sideload) echo "already in sideload mode" ;;
     *) die "phone not on adb (boot Android or AERA recovery, USB debugging allowed)" ;;
 esac
@@ -104,35 +173,44 @@ if [ "$(state)" != sideload ]; then
 fi
 
 say "Sideloading (installs to the other slot; this takes a few minutes)"
-adb sideload "$ZIP" || {
-    # adb reports the transfer end as an error on some recoveries even when the install worked.
-    echo "adb sideload returned an error; checking the phone..."
-}
+if ! adb sideload "$ZIP"; then
+    # Some recoveries reboot themselves even though adb reports a transfer error.
+    # Only continue in that case. Leave recovery available to inspect a rejected update.
+    [[ "$(state)" = device ]] || die "adb sideload failed; check the installation result in recovery"
+fi
 
 say "Rebooting"
 for _ in $(seq 1 240); do
     case "$(state)" in
-        recovery) adb reboot >/dev/null 2>&1 || true; break ;;
+        recovery) adb reboot >/dev/null 2>&1 || die "adb could not reboot from recovery"; break ;;
         device) break ;;
     esac
     sleep 3
 done
 echo "waiting for Android (first boot after an update takes longer)..."
 for _ in $(seq 1 120); do
-    [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+    [ "$(phone_prop sys.boot_completed || true)" = 1 ] && break
     sleep 5
 done
-[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] || die "Android did not finish booting in 10 min"
+[ "$(phone_prop sys.boot_completed || true)" = 1 ] || die "Android did not finish booting in 10 min"
 
 say "Post-boot"
+installed_fingerprint=$(phone_prop ro.build.fingerprint || true)
+installed_timestamp=$(phone_prop ro.build.date.utc || true)
+[[ "$installed_fingerprint" = "$expected_fingerprint" && "$installed_timestamp" = "$expected_timestamp" ]] \
+    || die "phone booted a different build; expected $expected_fingerprint ($expected_timestamp), got ${installed_fingerprint:-unknown} (${installed_timestamp:-unknown})"
+if [[ "$source_slot" = _a || "$source_slot" = _b ]]; then
+    installed_slot=$(phone_prop ro.boot.slot_suffix || true)
+    [[ "$installed_slot" = _a || "$installed_slot" = _b ]] && [[ "$installed_slot" != "$source_slot" ]] \
+        || die "phone did not boot the other slot; started on $source_slot, now ${installed_slot:-unknown}"
+fi
 adb shell 'echo "build: $(getprop ro.build.date)  slot: $(getprop ro.boot.slot_suffix)  $(getprop ro.kaeru.name) $(getprop ro.kaeru.version)"' | tr -d '\r'
 crashes=$(adb shell 'logcat -b crash -d 2>/dev/null | grep -c "FATAL EXCEPTION IN SYSTEM PROCESS" || true' | tr -d '\r')
 [ "${crashes:-0}" = 0 ] && echo "system_server: no crashes" || echo "WARNING: $crashes system_server crashes (adb logcat -b crash -d)"
-# Hand-installed updates into /data hide the ROM's newer copy at the same versionCode.
+# A /data update can take precedence over the OTA's copy of a system app.
 for upkg in org.froggerpro.ryuheart com.android.launcher3; do
-    if adb shell dumpsys package "$upkg" 2>/dev/null | grep -q UPDATED_SYSTEM_APP; then
-        echo "$upkg: removing hand-installed /data update so the ROM copy runs"
-        adb shell pm uninstall-system-updates "$upkg" | tr -d '\r'
+    if adb shell dumpsys package "$upkg" 2>/dev/null | grep -F -e UPDATED_SYSTEM_APP >/dev/null; then
+        echo "WARNING: $upkg is using an installed app update. Post-boot tests may exercise that version."
     fi
 done
 for p in org.froggerpro.ryuheart com.termux.x11 org.fdroid.fdroid com.offsec.nethunter.store; do

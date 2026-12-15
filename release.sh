@@ -7,7 +7,7 @@
 #   frogger-build/release.sh [options] [path/to/RyuKaeruOS-*.zip]
 #
 # Options:
-#   --build                Run `lunch lineage_FroggerPro-cp2a-user && RELEASE_TYPE=RELEASE m -j12 bacon` first
+#   --build                Run `lunch ryukaeruos_FroggerPro-cp2a-user && RELEASE_TYPE=RELEASE m -j12 bacon` first
 #   --base-url <https://>  Direct HTTPS directory URL for OTA zip downloads
 #                          (default: https://ota.reapingonline.org/ryukaeruos/FroggerPro)
 #   --gpg-sign [key-id]    Create detached ASCII-armored GPG signatures (.asc) for SHA256SUMS & FroggerPro.json
@@ -101,25 +101,16 @@ if [ "$DO_BUILD" -eq 1 ]; then
         set +u
         # shellcheck disable=SC1091
         source build/envsetup.sh
-        lunch lineage_FroggerPro-cp2a-user
+        lunch ryukaeruos_FroggerPro-cp2a-user
+        [ "${TARGET_PRODUCT:-}" = ryukaeruos_FroggerPro ] && [ "${TARGET_BUILD_VARIANT:-}" = user ] \
+            || die "lunch selected an unexpected product or variant"
         set -u
         m "-j$JOBS" bacon
     )
 fi
 
 if [ -z "$ZIP_PATH" ]; then
-    # bacon hardlinks every RyuKaeruOS-*.zip name to lineage_FroggerPro-ota.zip, which is
-    # rewritten in place, so old-dated names share the newest build's inode and mtime and
-    # `ls -t` picks one at random. Pick the name matching this build's ro.lineage.version date.
-    OUT_DIR="$ROOT/out/target/product/FroggerPro"
-    BUILD_DATE=$(awk -F= '$1=="ro.lineage.version"{print $2}' "$OUT_DIR/product/etc/build.prop" 2>/dev/null \
-        | tail -n 1 | cut -d- -f2)
-    if [ -n "$BUILD_DATE" ]; then
-        ZIP_PATH=$(ls "$OUT_DIR"/RyuKaeruOS-*-"$BUILD_DATE"-FroggerPro.zip 2>/dev/null | head -n 1 || true)
-    fi
-    if [ -z "$ZIP_PATH" ]; then
-        ZIP_PATH=$(ls "$OUT_DIR"/RyuKaeruOS-*-FroggerPro.zip 2>/dev/null | sort -V | tail -n 1 || true)
-    fi
+    ZIP_PATH=$(bash "$ROOT/frogger-build/select-built-ota.sh" "$ROOT/out/target/product/FroggerPro")
 fi
 [ -f "$ZIP_PATH" ] || die "No RyuKaeruOS-*.zip found (pass path or run with --build)"
 
@@ -146,6 +137,10 @@ if [ -f "$SYS_PROP" ]; then
     LOCAL_TIMESTAMP=$(awk -F= '$1=="ro.build.date.utc"{print $2}' "$SYS_PROP" | tail -n 1)
     if [ -n "$LOCAL_TIMESTAMP" ] && [ "$POST_TIMESTAMP" != "$LOCAL_TIMESTAMP" ]; then
         die "OTA post-timestamp (${POST_TIMESTAMP:-missing}) differs from the local system build ($LOCAL_TIMESTAMP). Package the OTA from the same build as out/."
+    fi
+    LOCAL_FINGERPRINT=$(awk -F= '$1=="ro.build.fingerprint"{print $2}' "$SYS_PROP" | tail -n 1)
+    if [ -n "$LOCAL_FINGERPRINT" ] && [ "$POST_BUILD" != "$LOCAL_FINGERPRINT" ]; then
+        die "OTA fingerprint differs from the local system build. Package the OTA from the same build as out/."
     fi
 fi
 if [ -z "${ROM_TYPE:-}" ] && [ -f "$PROD_PROP" ]; then
@@ -235,6 +230,8 @@ EOF
 say "5. Generating LineageOS 24 Updater JSON feed"
 KAERU_ROMTYPE="${ROM_TYPE:-RELEASE}" "$ROOT/frogger-build/generate-ota-feed.sh" "$BASE_URL" "$REL_DIR/$ZIP_NAME"
 cp -f "$ROOT/frogger-build/ota/FroggerPro.json" "$REL_DIR/FroggerPro.json"
+# Same-origin mirror for the site's "Check for Updates" widget (site/assets/ota-check.js reads this).
+cp -f "$ROOT/frogger-build/ota/FroggerPro.json" "$ROOT/frogger-build/site/updates.json"
 
 git_rev() { git -C "$1" rev-parse --short=12 HEAD 2>/dev/null || echo "unknown"; }
 git_dirty() { git -C "$1" diff --quiet 2>/dev/null && echo "clean" || echo "dirty"; }
@@ -293,3 +290,6 @@ echo "  1. Push tagged public GPL source commits (kernel, KernelSU-Next, rtl8812
 echo "  2. Upload $REL_DIR/$ZIP_NAME and $KIT_NAME to $BASE_URL/"
 echo "  3. Upload $REL_DIR/FroggerPro.json to https://ota.reapingonline.org/ryukaeruos/FroggerPro.json"
 echo "  4. Publish SHA256SUMS (and .asc signatures) on https://reapingonline.org"
+echo "  5. Re-run the Cloudflare hardening review: docs/CLOUDFLARE_HARDENING.md"
+echo "     (verify DNSSEC/SSL/HSTS/CAA/Bot Fight Mode/WAF + R2 r2.dev-disabled still hold;"
+echo "      rotate the cf-r2 R2 token and re-check its bucket scoping)."

@@ -62,21 +62,38 @@
       </thead>
       <tbody>
         <tr>
-          <td><strong>Ryū KaeruOS 1.0</strong><br><code>RELEASE</code></td>
-          <td>2026-12-10</td>
+          <td><strong>Ryū KaeruOS 1.0.1</strong><br><code>RELEASE</code></td>
+          <td>2026-12-12</td>
           <td>Android 17 (SDK 37)<br>LineageOS 24.0 · <code>2026-11-01</code></td>
           <td>
             <div class="actions mb-sm">
-              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/FroggerPro/RyuKaeruOS-1.0-20261210-FroggerPro.zip">Download ROM (.zip · 4.46 GiB)</a>
-              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/FroggerPro/RyuKaeruOS-1.0-20261210-FroggerPro-fastboot-images.zip">Fastboot Images (from stock · 109 MiB)</a>
+              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/FroggerPro/RyuKaeruOS-1.0.1-20261212-FroggerPro.zip">Download ROM (.zip · 4.52 GiB)</a>
+              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/FroggerPro/RyuKaeruOS-1.0.1-20261212-FroggerPro-fastboot-images.zip">Fastboot Images (from stock · 109 MiB)</a>
               <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/FroggerPro/SHA256SUMS">SHA256SUMS</a>
               <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/FroggerPro.json">OTA Feed (.json)</a>
             </div>
-            <div><small>SHA-256: <code>5743776067a2a0f723f3f2032122560209c9845d9aadb9b1681fe4d8228c6543</code></small></div>
+            <div><small>SHA-256: <code>e497bf29e6026fde045f40ed21dd6c5c1c409461d82def9bd4ea8e0048f21394</code></small></div>
           </td>
         </tr>
       </tbody>
     </table>
+
+    <div class="card card-accent" id="ota-check"
+      data-feed="/updates.json" data-current-version="1.0.1" data-current-date="2026-12-12">
+      <h3>Check for Updates</h3>
+      <p>
+        Pull the latest official build straight from the release feed. This reads a same-origin
+        mirror of <code>ota.reapingonline.org/ryukaeruos/FroggerPro.json</code> — no third parties,
+        no cookies, no tracking.
+      </p>
+      <div class="actions mb-sm">
+        <button type="button" class="btn btn-primary" id="ota-check-btn">Check now</button>
+      </div>
+      <div id="ota-check-result" role="status" aria-live="polite">
+        <noscript><small>Enable JavaScript, or open the
+          <a href="https://ota.reapingonline.org/ryukaeruos/FroggerPro.json">live OTA feed</a> directly.</small></noscript>
+      </div>
+    </div>
 
     <h2 id="ryuheart">Standalone Kaeru Suite 1.0.1 for ARM64</h2>
     <p class="lead mb-md">
@@ -236,7 +253,7 @@ fastboot flash dtbo dtbo.img</code></pre></li>
           <li>Reboot to recovery: <code>fastboot reboot recovery</code></li>
           <li>In AERA recovery, choose <strong>Format data</strong>, then start
             <strong>ADB Sideload</strong>.</li>
-          <li>Sideload the ROM zip: <code>adb sideload RyuKaeruOS-1.0-20261210-FroggerPro.zip</code></li>
+          <li>Sideload the ROM zip: <code>adb sideload RyuKaeruOS-1.0.1-20261212-FroggerPro.zip</code></li>
           <li>Reboot, then optionally install Sandboxed Google Play (or sideload GApps), as in <strong>Clean Install</strong>.</li>
         </ol>
       </div>
@@ -245,7 +262,7 @@ fastboot flash dtbo dtbo.img</code></pre></li>
         <ol>
           <li>Reboot to recovery: <code>adb reboot recovery</code></li>
           <li>In AERA recovery, start <strong>ADB Sideload</strong>.</li>
-          <li>Sideload the ROM zip: <code>adb sideload RyuKaeruOS-1.0-20261210-FroggerPro.zip</code></li>
+          <li>Sideload the ROM zip: <code>adb sideload RyuKaeruOS-1.0.1-20261212-FroggerPro.zip</code></li>
         </ol>
         <p>Your data and chroots (Kali, BlackArch, Alpine &amp; Parrot under <code>/data/local/chroots</code>) are preserved across sideload upgrades. For clean wipes, back up and restore all four images with <code>frogger-build/preserve-chroots.sh</code>.</p>
       </div>
@@ -258,7 +275,7 @@ fastboot flash dtbo dtbo.img</code></pre></li>
           <li>Reboot to recovery: <code>adb reboot recovery</code></li>
           <li>In AERA recovery, choose <strong>Format data</strong>, then start
             <strong>ADB Sideload</strong>.</li>
-          <li>Sideload the ROM zip: <code>adb sideload RyuKaeruOS-1.0-20261210-FroggerPro.zip</code></li>
+          <li>Sideload the ROM zip: <code>adb sideload RyuKaeruOS-1.0.1-20261212-FroggerPro.zip</code></li>
           <li><strong>Optional Google Apps:</strong> Ryū KaeruOS includes <strong>Sandboxed Google Play
             (GrapheneOS GmsCompat)</strong> — install unprivileged Play Services on demand after boot via
             the GrapheneOS App Store with full per-profile isolation. If you prefer traditional sideloaded
@@ -290,5 +307,6 @@ fastboot flash dtbo dtbo.img</code></pre></li>
       </span>
     </div>
   </footer>
+  <script src="/assets/ota-check.js" defer></script>
 </body>
 </html>
