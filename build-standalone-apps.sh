@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Build, align, sign, and verify ALL 7 standalone Kaeru Suite APKs for any ARM64 Android phone
+# Build, align, sign, and verify ALL 10 standalone Kaeru Suite APKs for any ARM64 Android phone
 # (each with its own `.standalone` package ID and dedicated standalone signing key — never the
 # ROM releasekey and never the public AOSP testkey):
 #
@@ -13,6 +13,9 @@
 #   - KaeruPrivacyAudit (org.froggerpro.privacyaudit.standalone)
 #   - KaeruRecon        (org.froggerpro.recon.standalone)
 #   - KaeruKeyboard     (org.froggerpro.keyboard.standalone)
+#   - KaeruCamera       (org.froggerpro.camera.standalone)
+#   - KaeruQR           (org.froggerpro.qr.standalone)
+#   - KaeruLauncher     (org.froggerpro.launcher.standalone)
 #
 # Usage:
 #   frogger-build/build-standalone-apps.sh [version] [--repack] [--variant user|userdebug] [--out-dir DIR]
@@ -57,7 +60,7 @@ if [ "$REPACK" -eq 0 ]; then
         [ -r "$f" ] || { echo "Broken asset link: $f" >&2; exit 1; }
     done
 
-    echo "== Building all 7 standalone Kaeru Suite APKs (variant: $VARIANT, out: $APK_OUT_DIR)"
+    echo "== Building all 10 standalone Kaeru Suite APKs (variant: $VARIANT, out: $APK_OUT_DIR)"
     (
         cd "$ROOT"
         unset -f grep || true
@@ -81,6 +84,9 @@ if [ "$REPACK" -eq 0 ]; then
             KaeruPrivacyAuditStandalone
             KaeruReconStandalone
             KaeruKeyboardStandalone
+            KaeruCameraStandalone
+            KaeruQRStandalone
+            KaeruLauncherStandalone
         )
         if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && systemd-run --user --scope --quiet --collect true 2>/dev/null; then
             ./frogger-build/mem-limit.sh "${build_cmd[@]}"
@@ -90,7 +96,7 @@ if [ "$REPACK" -eq 0 ]; then
     )
 fi
 
-TOTAL_APPS=7
+TOTAL_APPS=10
 
 # 1. Pack & sign RyuHeart (includes JNI libtermux + PRoot/XZ .so injection)
 echo
@@ -173,12 +179,15 @@ pack_pure_app() {
     fi
 }
 
-pack_pure_app 2 KaeruFilesStandalone        KaeruFiles        org.froggerpro.files
-pack_pure_app 3 KaeruDolphyStandalone       KaeruDolphy       org.froggerpro.dolphy
-pack_pure_app 4 KaeruOSINTStandalone        KaeruOSINT        org.froggerpro.osint
-pack_pure_app 5 KaeruPrivacyAuditStandalone KaeruPrivacyAudit org.froggerpro.privacyaudit
-pack_pure_app 6 KaeruReconStandalone        KaeruRecon        org.froggerpro.recon
-pack_pure_app 7 KaeruKeyboardStandalone     KaeruKeyboard     org.froggerpro.keyboard libjni_latinime.so
+pack_pure_app 2  KaeruFilesStandalone        KaeruFiles        org.froggerpro.files
+pack_pure_app 3  KaeruDolphyStandalone       KaeruDolphy       org.froggerpro.dolphy
+pack_pure_app 4  KaeruOSINTStandalone        KaeruOSINT        org.froggerpro.osint
+pack_pure_app 5  KaeruPrivacyAuditStandalone KaeruPrivacyAudit org.froggerpro.privacyaudit
+pack_pure_app 6  KaeruReconStandalone        KaeruRecon        org.froggerpro.recon
+pack_pure_app 7  KaeruKeyboardStandalone     KaeruKeyboard     org.froggerpro.keyboard libjni_latinime.so
+pack_pure_app 8  KaeruCameraStandalone       KaeruCamera       org.froggerpro.camera
+pack_pure_app 9  KaeruQRStandalone           KaeruQR           org.froggerpro.qr       libzxingcpp_android.so
+pack_pure_app 10 KaeruLauncherStandalone     KaeruLauncher     org.froggerpro.launcher libtermux.so
 
 # Generate unified SHA256SUMS + Obtainium / F-Droid-R2 latest.json
 python3 - "$APK_OUT_DIR" "$VER" <<'PY'
@@ -186,13 +195,16 @@ import datetime, hashlib, json, os, sys
 
 out_dir, ver = sys.argv[1], sys.argv[2]
 apps_spec = [
-    ("RyuHeart",          "org.froggerpro.ryuheart.standalone",     "Linux chroot manager (Kali, BlackArch, Parrot, Alpine) + embedded terminal + PRoot/XZ"),
-    ("KaeruFiles",        "org.froggerpro.files.standalone",        "Zero-INTERNET hardened file, ZIP/TAR.GZ, APK, SAF cloud & LUKS2 vault manager"),
+    ("RyuHeart",          "org.froggerpro.ryuheart.standalone",     "Linux chroots (Kali, BlackArch, Parrot, Alpine), Built-in GUI Viewer, NetHunter Arsenal, Root Takeover Mode & 23-signal IDS"),
+    ("KaeruFiles",        "org.froggerpro.files.standalone",        "Zero-INTERNET hardened file manager: ZIP/TAR.GZ, AES-256-GCM .kaeru reports, EXIF scrubber, forensics & LUKS2 vaults"),
     ("KaeruDolphy",       "org.froggerpro.dolphy.standalone",       "Flipper Zero BLE/USB, UART, BLE, IR, NFC/HCE, HID & LAN field toolkit"),
-    ("KaeruOSINT",        "org.froggerpro.osint.standalone",        "Passive OSINT & TLS/RDAP/DoH workbench with true SOCKS5h Tor DNS"),
-    ("KaeruPrivacyAudit", "org.froggerpro.privacyaudit.standalone", "Zero-INTERNET tracker scanner, app permission/posture auditor & Diceware generator"),
+    ("KaeruOSINT",        "org.froggerpro.osint.standalone",        "Passive OSINT workbench: 50 social & dev platforms, 23-network Social Pivots, DoH/RDAP/BGP/PGP & true SOCKS5h Tor DNS"),
+    ("KaeruPrivacyAudit", "org.froggerpro.privacyaudit.standalone", "Zero-INTERNET tracker scanner, full App Control Engine (App Ops, component blocker, Freeze, APK export) & Diceware"),
     ("KaeruRecon",        "org.froggerpro.recon.standalone",        "Wi-Fi/BLE tracker radar, cellular 2G detector, GNSS & LAN recon suite"),
-    ("KaeruKeyboard",     "org.froggerpro.keyboard.standalone",     "Privacy-hardened Obsidian+Emerald keyboard with terminal key row & Kaeru Suite drawer"),
+    ("KaeruKeyboard",     "org.froggerpro.keyboard.standalone",     "Zero-INTERNET Obsidian+Emerald keyboard with terminal key row, live RyuHeart target vars & Kaeru Suite drawer"),
+    ("KaeruCamera",       "org.froggerpro.camera.standalone",       "Zero-INTERNET/LOCATION multi-lens CameraX privacy camera with lossless EXIF/GPS scrub, Night/HDR/Bokeh & 4K video"),
+    ("KaeruQR",           "org.froggerpro.qr.standalone",           "Zero-INTERNET zxing-cpp QR/barcode scanner & offline generator with URL tracker stripping, phishing alerts & ephemeral mode"),
+    ("KaeruLauncher",     "org.froggerpro.launcher.standalone",     "Privacy-first Compose Home Launcher with swipe-up T-UI terminal, Kaeru security/suite panel, Notes & Burn Cleanup"),
 ]
 
 sha_lines = []
