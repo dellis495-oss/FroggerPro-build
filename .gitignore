@@ -39,3 +39,6 @@ backups/
 archive/
 misc/
 screenshots/
+
+# Keep project documentation local
+/docs/
