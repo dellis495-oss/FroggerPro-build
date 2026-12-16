@@ -49,11 +49,12 @@
       <div class="card card-accent">
         <h3>Kaeru Applications &amp; Security Tooling — GPL-3.0-only</h3>
         <p>
-          All original Ryū KaeruOS apps (<code>RyuHeart</code>, <code>KaeruDolphy</code>,
-          <code>KaeruPrivacyAudit</code>, <code>KaeruFiles</code>, <code>KaeruRecon</code>,
-          <code>KaeruOSINT</code>, <code>KaeruGlyph</code>, <code>KaeruCommon</code>,
-          <code>FroggerEsimMode</code>, plus Ryū KaeruOS UI additions in <code>KaeruKeyboard</code>),
-          native daemons &amp; scripts (<code>kaeru-mode</code>,
+          All original Ryū KaeruOS apps (<code>RyuHeart</code>, <code>KaeruLauncher</code>,
+          <code>KaeruAssistant</code>, <code>KaeruCamera</code>, <code>KaeruQR</code>,
+          <code>KaeruDolphy</code>, <code>KaeruPrivacyAudit</code>, <code>KaeruFiles</code>,
+          <code>KaeruRecon</code>, <code>KaeruOSINT</code>, <code>KaeruGlyph</code>,
+          <code>KaeruCommon</code>, <code>FroggerEsimMode</code>, plus Ryū KaeruOS UI additions in
+          <code>KaeruKeyboard</code>), native daemons &amp; scripts (<code>kaeru-mode</code>,
           <code>kaeru-button</code>, <code>kaeru-duress</code>, <code>kaeru-bfu</code>,
           <code>kaeru-vault</code>, <code>kaeru-compartment</code>, <code>kaeru-glyph</code>,
           <code>selinux-switch</code>), and release tooling (<code>frogger-build</code>) are
@@ -143,9 +144,13 @@
       Ryū KaeruOS builds upon the <strong>Android Open Source Project (AOSP)</strong> (Apache-2.0,
       including LatinIME base in <code>KaeruKeyboard</code>),
       <strong>LineageOS</strong> (Apache-2.0 / GPL-2.0), <strong>GrapheneOS</strong>
-      (<code>hardened_malloc</code> MIT, Vanadium WebView BSD/Chromium, GmsCompat &amp; Camera Apache-2.0,
+      (<code>hardened_malloc</code> MIT, Vanadium WebView BSD/Chromium, GmsCompat Apache-2.0,
       hardening patches), the <strong>Linux Kernel</strong> (GPL-2.0-only),
-      <strong>Termux</strong> terminal emulator (GPL-3.0-only), and pinned upstream FOSS apps
+      <strong>Termux</strong> terminal emulator (GPL-3.0-only), <strong>llama.cpp</strong>
+      (MIT, on-device inference in <code>KaeruAssistant</code>), <strong>zxing-cpp</strong>
+      (Apache-2.0, native barcode/QR decoder in <code>KaeruQR</code>),
+      <strong>AndroidX CameraX</strong> (Apache-2.0, in <code>KaeruCamera</code> &amp;
+      <code>KaeruQR</code>), and pinned upstream FOSS apps
       documented in <code>prebuilts/privacy/SOURCE.md</code>. Optional user-staged Linux chroot
       images (<a href="https://www.kali.org" rel="noopener noreferrer"><strong>Kali Linux</strong></a>,
       <a href="https://blackarch.org" rel="noopener noreferrer"><strong>BlackArch Linux</strong></a>,

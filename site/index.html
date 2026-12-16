@@ -8,7 +8,7 @@
   <title>Ryū KaeruOS™ — Hardened Android 17 Security OS | reapingonline.org</title>
   <meta name="description" content="Ryū KaeruOS is a hardened Android 17 security, privacy, and authorized field-diagnostics operating system built for Nothing Phone (4a) Pro (FroggerPro).">
   <meta property="og:title" content="Ryū KaeruOS™ — Steady Reaping Inc (SRI) | reapingonline.org">
-  <meta property="og:description" content="Hardened Android 17 security OS &amp; 7 standalone Kaeru Suite apps (RyuHeart™, KaeruKeyboard, KaeruDolphy, KaeruFiles, KaeruRecon, KaeruOSINT, KaeruPrivacyAudit) by Steady Reaping Inc (ReapinOnline).">
+  <meta property="og:description" content="Hardened Android 17 security OS with 12 native Kaeru Suite apps (RyuHeart™, KaeruCamera, KaeruQR, KaeruAssistant, KaeruLauncher, KaeruKeyboard, KaeruDolphy, KaeruFiles, KaeruRecon, KaeruOSINT, KaeruPrivacyAudit, KaeruGlyph) by Steady Reaping Inc (ReapinOnline).">
   <meta property="og:image" content="https://reapingonline.org/assets/kaeru-samurai-release.jpg">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="canonical" href="https://reapingonline.org/">
@@ -88,13 +88,15 @@
         </p>
       </div>
       <div class="card card-accent">
-        <h3>Hardware Side Button &amp; Duress PIN</h3>
+        <h3>Hardware Side Button, Duress PIN &amp; 23-Signal IDS</h3>
         <p>
           Native <code>kaeru-button</code> daemon maps Nothing Phone (4a) Pro's side key
           (<code>EV_KEY 250</code>): short-press cycles posture (Ops / Hardened / Dark),
           double-press locks down Dark + Tor + USB, and a 4s hold or 5× rapid press triggers
           Hardware Panic. Lock-screen Duress PIN (PBKDF2-HMAC-SHA256) supports instant 16 MiB
-          LUKS2 vault header shred.
+          LUKS2 vault header shred, paired with a <strong>23-signal Intrusion Detection</strong>
+          monitor (KernelSU module diff, ADB keys, <code>LD_PRELOAD</code>, proxy/Private DNS
+          hijack, cross-boot history &amp; 1-tap remediation).
         </p>
       </div>
       <div class="card">
@@ -102,20 +104,26 @@
         <p>
           Auto-reboot to Before-First-Unlock (BFU) evicts FBE keys from RAM when left locked.
           Lock-screen USB data lockdown forces charging-only USB. Qubes-style secondary user
-          compartments and standalone LUKS2 encrypted containers isolate sensitive workflows.
+          compartments, standalone LUKS2 encrypted containers, and unified Burn Cleanup isolate
+          and wipe sensitive workflows cleanly.
         </p>
       </div>
       <div class="card">
-        <h3>Native Kaeru Suite (Kotlin / Compose)</h3>
+        <h3>Native Kaeru Suite (12 First-Party Apps)</h3>
         <p>
-          Eight first-party, zero-tracker system apps unified in Obsidian Midnight-Blue &amp; Emerald
-          (7 also shipped as <a href="/downloads#ryuheart">standalone APKs</a> for any ARM64 Android):
-          <code>RyuHeart</code> (Settings Security Center, Mobile ADB / Fastboot OTG workbench &amp;
-          Kali / BlackArch / Alpine / Parrot chroots), <code>KaeruKeyboard</code> (zero-INTERNET
-          hardened keyboard with terminal key row &amp; Suite drawer), <code>KaeruFiles</code>
-          (ZIP/TAR.GZ, APK, SAF cloud &amp; LUKS2 vaults), <code>KaeruPrivacyAudit</code>,
+          Twelve zero-tracker Kotlin/Compose system apps unified in Obsidian &amp; Emerald
+          (10 also shipped as <a href="/downloads#ryuheart">standalone APKs</a> for any ARM64 Android):
+          <code>RyuHeart</code> (Settings Security Center, NetHunter Arsenal, Mobile ADB/Fastboot
+          OTG &amp; 4 Linux chroots), <code>KaeruLauncher</code> (unified Burn Cleanup &amp; Notes),
+          <code>KaeruKeyboard</code> (zero-INTERNET terminal keyboard with live target vars),
+          <code>KaeruAssistant</code> (on-device Qwen2.5 &amp; custom GGUF <code>llama.cpp</code> AI),
+          <code>KaeruCamera</code> (zero-INTERNET/LOCATION multi-lens CameraX with lossless EXIF/GPS scrub),
+          <code>KaeruQR</code> (zero-INTERNET <code>zxing-cpp</code> scanner &amp; generator),
+          <code>KaeruFiles</code> (AES-256-GCM <code>.kaeru</code> &amp; LUKS2 vaults),
+          <code>KaeruPrivacyAudit</code> (App Control Engine, App Ops &amp; 1-tap tracker component blocker),
           <code>KaeruDolphy</code> (Flipper/UART/BLE/IR/NFC/HCE/HID/LAN), <code>KaeruRecon</code>,
-          <code>KaeruOSINT</code> (true SOCKS5h Tor DNS), and <code>KaeruGlyph</code>.
+          <code>KaeruOSINT</code> (50 social &amp; dev platforms, Social Pivots &amp; SOCKS5h Tor DNS),
+          and <code>KaeruGlyph</code>.
         </p>
       </div>
       <div class="card">
@@ -132,9 +140,11 @@
     <h2>Integrated Linux Chroot Environments</h2>
     <p class="lead mb-md">
       <strong>RyuHeart™</strong> manages four isolated, ext4 image-backed Linux chroots under
-      <code>/data/local/chroots/</code> — with embedded root terminal tabs, Termux:X11 &amp; VNC
-      desktop sessions under SELinux Enforcing, amnesic RAM-backed <code>overlayfs</code> mounts in
-      Dark mode, and full backup/restore across clean flashes via <code>preserve-chroots.sh</code>.
+      <code>/data/local/chroots/</code> — with embedded root terminal tabs, Termux:X11 clipboard
+      sync &amp; External 1080p Monitor desktop sessions under SELinux Enforcing, native
+      <strong>NetHunter Arsenal</strong> controls (Services, USB ConfigFS/DuckHunter HID, MAC
+      changer &amp; monitor mode, SearchSploit), amnesic RAM-backed <code>overlayfs</code> mounts
+      in Dark mode, and multi-chroot USB backup/restore.
     </p>
     <div class="grid">
       <div class="card card-accent">
@@ -191,7 +201,7 @@
           <td><code>FroggerPro</code></td>
           <td>Qualcomm SM7750 (<code>kera</code>) · GKI 6.6</td>
           <td><code>RELEASE</code> (<code>user/release-keys</code>)</td>
-          <td><a href="/downloads">Active (1.0 RELEASE)</a></td>
+          <td><a href="/downloads">Active (1.0.x RELEASE)</a></td>
         </tr>
       </tbody>
     </table>

@@ -39,6 +39,7 @@ backups/
 archive/
 misc/
 screenshots/
+.build-and-publish.stamp
 
 # Keep project documentation local
 /docs/

@@ -12,10 +12,8 @@
 
 set -euo pipefail
 
-SRC_DIR="${1:-${STANDALONE_OUT_DIR:-/home/reaper/frogger/android/lineage-24.0/out-standalone}}"
-if [[ ! -d "$SRC_DIR" && -d "/home/reaper/frogger/android/lineage-24.0/out/standalone" ]]; then
-  SRC_DIR="/home/reaper/frogger/android/lineage-24.0/out/standalone"
-fi
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SRC_DIR="${1:-${STANDALONE_OUT_DIR:-$ROOT/out-standalone}}"
 ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID:-2fc505ec562f5ee29f24a9b720476391}"
 ENDPOINT="https://${ACCOUNT_ID}.r2.cloudflarestorage.com"
 PROFILE="${AWS_PROFILE:-cf-r2}"
@@ -34,17 +32,25 @@ fi
 
 mirror_dir=$(mktemp -d)
 trap 'rm -rf -- "$mirror_dir"' EXIT
-if [[ -f "$SRC_DIR/latest.json" ]]; then
-  jq --arg url "$OTA_APP_URL" '.url = $url | .apps |= map(.url = .otaUrl)' \
-    "$SRC_DIR/latest.json" > "$mirror_dir/latest.json"
-fi
+# Publish ONLY the APKs this build's latest.json lists (never stale/old files left in SRC_DIR),
+# and refuse if any listed APK is missing or does not match its recorded SHA-256/size.
+[[ -f "$SRC_DIR/latest.json" ]] || { echo "error: $SRC_DIR/latest.json missing" >&2; exit 1; }
+mapfile -t NEW_APKS < <(jq -r '.apps[].filename' "$SRC_DIR/latest.json")
+[[ ${#NEW_APKS[@]} -gt 0 ]] || { echo "error: latest.json lists no apps" >&2; exit 1; }
+for base in "${NEW_APKS[@]}"; do
+  [[ "$base" =~ ^[A-Za-z0-9]+-v[0-9.]+-arm64\.apk$ ]] || { echo "error: bad filename $base" >&2; exit 1; }
+  want=$(jq -r --arg f "$base" '.apps[] | select(.filename==$f) | "\(.sha256) \(.size)"' "$SRC_DIR/latest.json")
+  have="$(sha256sum "$SRC_DIR/$base" | cut -d' ' -f1) $(stat -c %s "$SRC_DIR/$base")"
+  [[ "$want" == "$have" ]] || { echo "error: $base does not match latest.json" >&2; exit 1; }
+done
+jq -e 'all(.apps[]; .otaUrl | type == "string")' "$SRC_DIR/latest.json" >/dev/null ||
+  { echo "error: latest.json app missing otaUrl" >&2; exit 1; }
+jq --arg url "$OTA_APP_URL" '.url = $url | .apps |= map(.url = .otaUrl)' \
+  "$SRC_DIR/latest.json" > "$mirror_dir/latest.json"
 
 echo "[1/3] Uploading standalone APKs to s3://$FDROID_BUCKET/repo/ and s3://$OTA_BUCKET/ryukaeruos/apps/ ..."
-for apk in "$SRC_DIR"/*-arm64.apk; do
-  [[ -f "$apk" ]] || continue
-  base=$(basename "$apk")
-  # Skip legacy KaeruChroots alias when publishing clean suite
-  [[ "$base" == KaeruChroots-* ]] && continue
+for base in "${NEW_APKS[@]}"; do
+  apk="$SRC_DIR/$base"
   aws --profile "$PROFILE" --region auto --endpoint-url "$ENDPOINT" s3 cp \
     "$apk" "s3://$FDROID_BUCKET/repo/$base" \
     --content-type "application/vnd.android.package-archive" \
