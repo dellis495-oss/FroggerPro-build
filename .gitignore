@@ -39,3 +39,4 @@ backups/
 archive/
 misc/
 screenshots/
+.build-and-publish.stamp
