@@ -1,0 +1,241 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: ReapinOnline <reaper@reapingonline.org>
+"""FroggerPro slot b call audio: a drop-in for callaudiod.
+
+Owns org.mobian_project.CallAudio on the session bus (the API gnome-calls uses),
+so the call screen's mode, speaker and mute buttons drive the AGM voice path:
+  SelectMode(1)      -> start /usr/local/bin/ryu-voice (modem voice graphs)
+  SelectMode(0)      -> stop it (media playback goes back to the speaker)
+  EnableSpeaker(b)   -> SIGUSR2 (speaker) / SIGUSR1 (earpiece) to ryu-voice
+  MuteMic(b)         -> WCD9378 AMIC1/AMIC3 mixer switches
+ModemManager is watched too: voice starts when a call goes active even if
+nobody called SelectMode, and stops when no call is left.
+"""
+import os
+import signal
+import subprocess
+import sys
+
+import dbus
+import dbus.service
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+NAME = "org.mobian_project.CallAudio"
+PATH = "/org/mobian_project/CallAudio"
+IFACE = NAME
+VOICE = "/usr/local/bin/ryu-voice"
+MM = "org.freedesktop.ModemManager1"
+MM_CALL = MM + ".Call"
+# MMCallState: dialing, ringing-out, active, held, waiting keep the voice path up
+LIVE_STATES = {1, 2, 4, 5, 6}
+
+
+def log(*a):
+    print("ryu-call-audio:", *a, flush=True)
+
+
+def amixer(name, value):
+    subprocess.run(["amixer", "-q", "-c", "0", "cset", f"name={name}", str(value)],
+                   check=False)
+
+
+class CallAudio(dbus.service.Object):
+    def __init__(self, bus, sysbus):
+        super().__init__(bus, PATH)
+        self.mode = 0
+        self.speaker = 0
+        self.mic = 1
+        self.proc = None
+        self.sysbus = sysbus
+        self.calls = {}
+        self.was_live = False
+        if sysbus is not None:
+            sysbus.add_signal_receiver(self._mm_props, "PropertiesChanged",
+                                       "org.freedesktop.DBus.Properties", MM,
+                                       path_keyword="path")
+            sysbus.add_signal_receiver(self._mm_state, "StateChanged", MM_CALL, MM,
+                                       path_keyword="path")
+            sysbus.add_signal_receiver(self._mm_removed, "CallDeleted",
+                                       MM + ".Modem.Voice", MM)
+        GLib.timeout_add_seconds(5, self._poll_mm)
+
+    # ---- voice process -------------------------------------------------
+    def _voice_running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def _start_voice(self):
+        if self._voice_running():
+            return True
+        args = [VOICE] + (["-s"] if self.speaker else [])
+        log("start", " ".join(args))
+        self.proc = subprocess.Popen(args, stdout=sys.stdout, stderr=sys.stderr)
+        return True
+
+    def _stop_voice(self):
+        if not self._voice_running():
+            self.proc = None
+            return
+        log("stop voice")
+        self.proc.send_signal(signal.SIGTERM)
+        try:
+            self.proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        self.proc = None
+
+    def _set_mode(self, mode):
+        if mode == 1:
+            self._start_voice()
+        else:
+            self._stop_voice()
+            if not self.mic:
+                self._mute(False)
+        if mode != self.mode:
+            self.mode = mode
+            self._changed("AudioMode", mode)
+
+    def _mute(self, mute):
+        for sw in ("AMIC1_MIXER Switch", "AMIC3_MIXER Switch"):
+            amixer(sw, 0 if mute else 1)
+        self.mic = 0 if mute else 1
+        self._changed("MicState", self.mic)
+
+    def _changed(self, prop, value):
+        self.PropertiesChanged(IFACE, {prop: dbus.UInt32(value)}, [])
+
+    # ---- ModemManager --------------------------------------------------
+    def _call_state(self, path, state):
+        self.calls[path] = int(state)
+        self._sync_calls()
+
+    def _sync_calls(self):
+        live = any(s in LIVE_STATES for s in self.calls.values())
+        if live and self.mode != 1:
+            log("modem call live, entering call mode")
+            self._set_mode(1)
+        elif not live and self.was_live and self.mode == 1:
+            log("modem call ended, leaving call mode")
+            self._set_mode(0)
+        self.was_live = live
+
+    def _mm_props(self, iface, changed, invalidated, path=None):
+        if iface == MM_CALL and "State" in changed:
+            self._call_state(path, changed["State"])
+
+    def _mm_state(self, old, new, reason, path=None):
+        self._call_state(path, new)
+
+    def _mm_removed(self, path):
+        self.calls.pop(str(path), None)
+        self._sync_calls()
+
+    def _poll_mm(self):
+        """Catch calls that existed before we started or missed signals."""
+        if self.sysbus is None:
+            return False
+        try:
+            om = dbus.Interface(self.sysbus.get_object(MM, "/org/freedesktop/ModemManager1"),
+                                "org.freedesktop.DBus.ObjectManager")
+            seen = {}
+            for path, ifaces in om.GetManagedObjects().items():
+                voice = ifaces.get(MM + ".Modem.Voice")
+                if not voice:
+                    continue
+                for call in voice.get("Calls", []):
+                    props = dbus.Interface(self.sysbus.get_object(MM, call),
+                                           "org.freedesktop.DBus.Properties")
+                    seen[str(call)] = int(props.Get(MM_CALL, "State"))
+            if seen != self.calls:
+                self.calls = seen
+                self._sync_calls()
+        except dbus.DBusException:
+            pass
+        if self.mode == 1 and not self._voice_running():
+            log("voice path exited, restarting")
+            self._start_voice()
+        return True
+
+    # ---- org.mobian_project.CallAudio ----------------------------------
+    @dbus.service.method(IFACE, in_signature="u", out_signature="b")
+    def SelectMode(self, mode):
+        if mode not in (0, 1):
+            raise dbus.exceptions.DBusException(
+                "mode must be 0 or 1", name="org.freedesktop.DBus.Error.InvalidArgs")
+        if mode == 0 and any(s in LIVE_STATES for s in self.calls.values()):
+            log("SelectMode(0) ignored: a modem call is still live")
+            return True
+        self._set_mode(int(mode))
+        return True
+
+    @dbus.service.method(IFACE, in_signature="b", out_signature="b")
+    def EnableSpeaker(self, enable):
+        self.speaker = 1 if enable else 0
+        if self._voice_running():
+            self.proc.send_signal(signal.SIGUSR2 if enable else signal.SIGUSR1)
+        self._changed("SpeakerState", self.speaker)
+        return True
+
+    @dbus.service.method(IFACE, in_signature="b", out_signature="b")
+    def MuteMic(self, mute):
+        self._mute(bool(mute))
+        return True
+
+    @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="ss", out_signature="v")
+    def Get(self, iface, prop):
+        return self.GetAll(iface)[prop]
+
+    @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="s", out_signature="a{sv}")
+    def GetAll(self, iface):
+        if iface != IFACE:
+            raise dbus.exceptions.DBusException(
+                "no such interface", name="org.freedesktop.DBus.Error.UnknownInterface")
+        return {"AudioMode": dbus.UInt32(self.mode),
+                "SpeakerState": dbus.UInt32(self.speaker),
+                "MicState": dbus.UInt32(self.mic)}
+
+    @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="ssv")
+    def Set(self, iface, prop, value):
+        raise dbus.exceptions.DBusException(
+            "read-only property", name="org.freedesktop.DBus.Error.PropertyReadOnly")
+
+    @dbus.service.signal(dbus.PROPERTIES_IFACE, signature="sa{sv}as")
+    def PropertiesChanged(self, iface, changed, invalidated):
+        pass
+
+
+def main():
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+    try:
+        sysbus = dbus.SystemBus()
+    except dbus.DBusException:
+        sysbus = None
+    # Take the name from callaudiod if it got activated first.
+    req = bus.request_name(NAME, dbus.bus.NAME_FLAG_REPLACE_EXISTING |
+                           dbus.bus.NAME_FLAG_DO_NOT_QUEUE)
+    if req not in (dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER,
+                   dbus.bus.REQUEST_NAME_REPLY_ALREADY_OWNER):
+        subprocess.run(["pkill", "-x", "callaudiod"], check=False)
+        GLib.usleep(500000)
+        req = bus.request_name(NAME, dbus.bus.NAME_FLAG_DO_NOT_QUEUE)
+        if req != dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER:
+            log("could not own", NAME)
+            return 1
+    svc = CallAudio(bus, sysbus)
+    loop = GLib.MainLoop()
+
+    def quit_(*_):
+        svc._stop_voice()
+        loop.quit()
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, quit_)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, quit_)
+    log("ready")
+    loop.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

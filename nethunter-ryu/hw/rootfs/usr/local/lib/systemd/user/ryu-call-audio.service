@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: ReapinOnline <reaper@reapingonline.org>
+# Call audio for gnome-calls: owns org.mobian_project.CallAudio in place of
+# callaudiod and drives the AGM voice path (ryu-voice).
+[Unit]
+Description=FroggerPro call audio (callaudiod replacement)
+After=dbus.service pipewire.service
+
+[Service]
+Type=dbus
+BusName=org.mobian_project.CallAudio
+ExecStart=/usr/local/libexec/ryu-call-audio
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

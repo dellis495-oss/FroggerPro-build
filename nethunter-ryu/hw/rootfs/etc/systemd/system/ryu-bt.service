@@ -1,0 +1,15 @@
+[Unit]
+Description=FroggerPro Bluetooth: power WCN6750 via btpower, then bring up the UART (serdev hci_qca)
+After=systemd-modules-load.service
+Before=bluetooth.service
+ConditionPathExists=/dev/btpower
+
+[Service]
+TimeoutStartSec=300
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ryu-bt-attach
+ExecStop=/usr/libexec/ryu-bt-detach
+
+[Install]
+WantedBy=bluetooth.target multi-user.target

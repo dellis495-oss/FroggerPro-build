@@ -1,0 +1,2 @@
+# msm_sharedmem exposes the rmtfs carveout as UIO; rmtfs looks for /dev/qcom_rmtfs_uio1
+SUBSYSTEM=="uio", ATTR{name}=="rmtfs", SYMLINK+="qcom_rmtfs_uio1"

@@ -1,0 +1,79 @@
+"""Offline tests for the 45 GiB ryu_linux slot b layout (no device, no donor image)."""
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import uuid
+import zlib
+from pathlib import Path
+
+FB = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(FB))
+import dualboot_bundle as bundle  # noqa: E402
+import ryu_linux_layout as layout  # noqa: E402
+
+
+class RyuLinuxLayout(unittest.TestCase):
+    def test_geometry_matches_live_partition(self):
+        # sda14 49594112-61390591 (4 KiB LBAs) and the nested table slot b boots from.
+        self.assertEqual(layout.DISK_BLOCKS, 61390591 - 49594112 + 1)
+        self.assertEqual(layout.BOOT, (2048, 124927))
+        self.assertEqual(layout.ROOT, (124928, 11796474))
+        self.assertEqual(layout.ROOT_BLOCKS, 11671547)
+        self.assertEqual(bundle.RYU_LINUX_BYTES, layout.DISK_BYTES)
+        self.assertEqual(bundle.RYU_LINUX_PARTS,
+                         [(layout.BOOT[0], layout.BOOT[1] - layout.BOOT[0] + 1),
+                          (layout.ROOT[0], layout.ROOT_BLOCKS)])
+        out = subprocess.run([sys.executable, FB / "ryu_linux_layout.py", "--geometry"],
+                             capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(out, [layout.BOOT_ID, layout.ROOT_ID, str(layout.ROOT_BLOCKS)])
+
+    def test_gpt_tables_are_valid(self):
+        start, end = layout.gpt_tables(uuid.uuid5(uuid.NAMESPACE_URL, "test"))
+        self.assertEqual(len(start), 6 * layout.BLOCK)
+        self.assertEqual(len(end), 5 * layout.BLOCK)
+        self.assertEqual(start[510:512], b"\x55\xaa")
+        for header, table in ((start[4096:8192], start[8192:]), (end[16384:], end[:16384])):
+            h = bytearray(header[:92])
+            crc, = struct.unpack_from("<I", h, 16)
+            struct.pack_into("<I", h, 16, 0)
+            self.assertEqual(zlib.crc32(h), crc)
+            self.assertEqual(struct.unpack_from("<I", header, 88)[0], zlib.crc32(table))
+            parts = [struct.unpack_from("<QQ", table, n * 128 + 32) for n in range(3)]
+            self.assertEqual(parts, [layout.BOOT, layout.ROOT, (0, 0)])
+            self.assertEqual(table[:16], layout.TYPES[0].bytes_le)
+            self.assertEqual(table[128:144], layout.TYPES[1].bytes_le)
+
+    def test_bundle_layout_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            self.assertEqual(bundle.layout(path), "super")
+            self.assertEqual(bundle.root_image(path).name, "ryu-linux-rootfs.img")
+            (path / "LAYOUT.txt").write_text("ryu_linux\n")
+            self.assertEqual(bundle.root_image(path).name, "ryu_linux.img")
+            (path / "LAYOUT.txt").write_text("other\n")
+            with self.assertRaises(ValueError):
+                bundle.layout(path)
+
+    def test_build_and_flash_wiring(self):
+        build = (FB / "combined-build-only.sh").read_text()
+        self.assertIn('--layout=super|--layout=ryu_linux)', build)
+        self.assertIn('ryu_linux_layout.py" --assemble', build)
+        self.assertIn("VENDOR_DTB=$BT_DTB", build)
+        self.assertIn("PMOS_ROOT_UUID=$ROOT_ID", build)
+        flash = (FB / "flash-dualboot-clean.sh").read_text()
+        self.assertIn("partition-size:ryu_linux", flash)
+        self.assertIn('fb flash ryu_linux "$RYU_DIR/ryu_linux.simg"', flash)
+        self.assertIn("verify-ryu-linux.sh", flash)
+        # In ryu_linux layout, super must not carry a ryu_rootfs.
+        self.assertIn('if [[ $LAYOUT == super ]]; then\n    lp_args+=(', flash)
+        verify = (FB / "verify-ryu-linux.sh").read_text()
+        self.assertIn("Type REPAIR", verify)
+        pack = (FB.parents[2] / "ryu-linux/pack-boot-images.sh").read_text()
+        self.assertIn("PMOS_ROOT_UUID", pack)
+        self.assertIn("VENDOR_DTB_SHA256", pack)
+
+
+if __name__ == "__main__":
+    unittest.main()

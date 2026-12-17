@@ -1,0 +1,11 @@
+[Unit]
+Description=Kaeru app folder updates
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/ryu-layout first-login
+ExecStart=/usr/bin/ryu-layout watch
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes

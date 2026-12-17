@@ -1,0 +1,271 @@
+#!/usr/bin/env bash
+# Local Android + standalone apps + Debian ARM64/Phosh. Never delegate to publishing or flashing.
+# Parse the entire job before any prompt. Edits during an interactive run must
+# never shift Bash's next read into the middle of another command.
+{
+set -euo pipefail
+FB=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+TOP=$(dirname "$FB")
+CFG=$FB/debian-ryu
+DEBIAN_CFG=$FB/debian-ryu
+LINUX=${RYU_ROOT:-$(dirname "$(dirname "$TOP")")/ryu-linux}
+KALI_NH_PRO=${KALI_NH_PRO:-$(dirname "$(dirname "$TOP")")/kali-nethunter-pro}
+NH=${NETHUNTER_ROOT:-/run/media/reaper/b8ff3f6e-4641-4766-bd1d-71557acd1ce8/Nethunter}
+OVERLAY=$NH/nethunter-pro-bringup/kali-rootfs/device-overlay
+KVER=6.6.143-4k-ryu-gccb19b2cecea-dirty
+HW=$LINUX/pmb-work/chroot_rootfs_nothing-froggerpro
+DEVICE=$LINUX/pmaports/device/downstream/device-nothing-froggerpro
+DONOR=$LINUX/images/ryu-linux-20261216-174430
+ROM_OUT=$TOP/out/target/product/FroggerPro
+VENDOR_BOOT=$LINUX/images/vendor_boot-$KVER.img
+DTBO=$LINUX/images/dtbo-$KVER.img
+AVB_KEY=${AVB_KEY:-$TOP/vendor/lineage-priv/keys/avb_rsa4096.pem}
+# Slot b DTB with the WCN6750 Bluetooth serdev node (the vendor_boot_b live since 2026-12-17).
+BT_DTB=${BT_DTB:-$FB/dualboot-45g/bt-dtb/dtb.slow}
+BT_DTB_SHA256=38d9103e7926eb1de838ae7becda48de3ba22b37139f8de8167f7c28e9faae6c
+export TOP ROM_OUT LINUX KALI_NH_PRO DEVICE OVERLAY KVER HW VENDOR_BOOT DTBO AVB_KEY
+export PATH="/usr/sbin:/sbin:$PATH"
+fail() { echo "Stopped: $*" >&2; exit 1; }
+mode=plan
+reuse=0
+clean=0
+distro=debian
+distro_set=0
+layout=""
+for arg in "$@"; do
+    case "$arg" in
+        --build|--check|--plan)
+            [[ -z ${selected:-} ]] || fail "Choose one of --build, --check or --plan"
+            mode=${arg#--}; selected=yes ;;
+        --debian|--nethunter)
+            (( ! distro_set )) || fail "Choose one of --debian or --nethunter"
+            distro=${arg#--}; distro_set=1 ;;
+        --reuse-android) reuse=1 ;;
+        --clean) clean=1 ;;
+        --layout=super|--layout=ryu_linux)
+            [[ -z $layout ]] || fail "Choose one --layout"
+            layout=${arg#--layout=} ;;
+        --help|-h) echo "Usage: $0 [--plan | --check | --build] [--debian | --nethunter] [--reuse-android] [--clean] [--layout=ryu_linux|super]"
+            echo "  --clean   full m clean (deletes out/) before the Android build, after every preflight passes"
+            echo "  --layout  ryu_linux: 45 GiB sda14 partition (NetHunter default); super: ryu_rootfs in super (Debian default)"
+            exit 0 ;;
+        *) fail "Unknown option: $arg" ;;
+    esac
+done
+if [[ $distro == nethunter ]]; then
+    CFG=$FB/nethunter-ryu
+    KALI_KEYRING=$KALI_NH_PRO/kali-archive-keyring.gpg
+fi
+[[ -n $layout ]] || { [[ $distro == nethunter ]] && layout=ryu_linux || layout=super; }
+(( ! (clean && reuse) )) || fail "--clean rebuilds Android; it cannot be combined with --reuse-android"
+if (( reuse )); then echo "RyuKaeru Android: use existing product images, skip ROM and APK builds"
+elif (( clean )); then echo "RyuKaeru Android: FULL CLEAN (m clean deletes out/), then user OTA and standalone apps"
+else echo "RyuKaeru Android: user OTA and standalone apps at current source versions"; fi
+if [[ $distro == nethunter ]]; then
+    echo "RyuKaeru Linux: NetHunter Pro (Kali Rolling arm64 + Phosh), $KVER, signed boot chain"
+    echo "Read-only donors: $DONOR, $OVERLAY and $KALI_NH_PRO"
+else
+    echo "RyuKaeru Linux: Debian 13 arm64 + Phosh, $KVER, signed boot chain"
+    echo "Read-only donors: $DONOR and $OVERLAY"
+fi
+if [[ $layout == ryu_linux ]]; then
+    echo "Slot b root: 45 GiB ryu_linux partition (sda14), nested GPT, Bluetooth DTB in vendor_boot"
+else
+    echo "Slot b root: ryu_rootfs inside super (2,869 MiB)"
+fi
+echo "Output: $FB/local-builds/RyuKaeru-FroggerPro-<unique run>/$distro/"
+[[ $mode != plan ]] || exit 0
+
+cd "$TOP"
+[[ $EUID != 0 ]] || fail "Run as a regular build user"
+# arch-test is optional: mmdebstrap uses it when present; the binfmt check below is what matters.
+for tool in python3 mmdebstrap newuidmap newgidmap openssl mkfs.ext4 e2fsck dumpe2fs \
+            flock cpio lz4 zstd systemctl sha256sum; do
+    command -v "$tool" >/dev/null || fail "Missing host tool: $tool"
+done
+if [[ $(uname -m) != aarch64 ]]; then
+    binfmt=/proc/sys/fs/binfmt_misc/qemu-aarch64
+    grep -qx enabled "$binfmt" && grep -q '^flags: .*F' "$binfmt" || fail "Need enabled ARM64 binfmt with F flag"
+fi
+req_files=(
+    "$CFG"/{customize.sh,packages,brand.py,inputs.sh} "$DEBIAN_CFG"/{layout.py,boot.sha256,ryukaeru-tools.py}
+    "$LINUX/pack-boot-images.sh"
+    "$LINUX/ryu-linux-base"/{install.sh,apps/ryu-control.py} "$AVB_KEY" "$DTBO" "$VENDOR_BOOT"
+    "$HW"/{boot/boot.img,boot/initramfs-extra,usr/bin/qbootctl,lib/ld-musl-aarch64.so.1}
+    "$HW/usr/lib/modules/$KVER/modules.dep" "$DEVICE"/{phoc.ini,ryu-adsp,froggerpro-wifi-init}
+    "$OVERLAY"/etc/systemd/system/phosh.service.d/{device-layout,froggerpro,native-session}.conf
+    "$OVERLAY"/etc/systemd/system/{seatd.service.d/froggerpro.conf,froggerpro-display-setup.service}
+    "$OVERLAY/usr/libexec/froggerpro-display-setup" "$OVERLAY/usr/share/froggerpro/display-panels/nothing,froggerpro.json"
+)
+if [[ $distro == nethunter ]]; then
+    req_files+=(
+        "$KALI_KEYRING" "$CFG/fossfrog.gpg"
+        "$KALI_NH_PRO/overlays/skel/.local/share/squeekboard/keyboards/terminal/us.yaml"
+        "$KALI_NH_PRO/overlays/kali-motd/disable-minimal-warning"
+    )
+else
+    req_files+=(/usr/share/keyrings/debian-archive-keyring.gpg)
+fi
+for file in "${req_files[@]}"; do
+    [[ -r $file && ( -s $file || $file == *disable-minimal-warning ) ]] || fail "Missing input: $file"
+done
+(cd "$LINUX" && sha256sum -c --quiet "$DEBIAN_CFG/boot.sha256")
+grep -qx CONFIG_DEVTMPFS=y "$HW/boot/config-nothing-froggerpro" || fail "Kernel needs devtmpfs"
+python3 "$CFG/brand.py" --check
+bash "$CFG/inputs.sh" "$CFG" --check
+[[ -w /tmp && -x /tmp ]] || fail "Need a traversable, writable /tmp"
+[[ $(df -PB1 /tmp | awk 'NR==2 {print $4}') -ge 4294967296 ]] || fail "Need 4 GiB free in /tmp"
+geometry=$(python3 "$DEBIAN_CFG/layout.py" "$DONOR" --verify)
+read -r BOOT_ID ROOT_ID blocks <<< "$geometry"
+export BOOT_ID ROOT_ID
+grep -qF "UUID=$ROOT_ID / ext4 " "$HW/etc/fstab" || fail "Mismatched root export"
+grep -qF "UUID=$BOOT_ID /boot ext2 " "$HW/etc/fstab" || fail "Mismatched boot export"
+if [[ $layout == ryu_linux ]]; then
+    # The donor's IDs prove the export pairing above; the 45 GiB partition uses its own.
+    read -r BOOT_ID ROOT_ID blocks <<< "$(python3 "$FB/ryu_linux_layout.py" --geometry)"
+    export BOOT_ID ROOT_ID PMOS_BOOT_UUID=$BOOT_ID PMOS_ROOT_UUID=$ROOT_ID
+    echo "$BT_DTB_SHA256  $BT_DTB" | sha256sum -c --quiet || fail "Bluetooth DTB missing or changed: $BT_DTB"
+    export VENDOR_DTB=$BT_DTB VENDOR_DTB_SHA256=$BT_DTB_SHA256
+    [[ -x $TOP/out/host/linux-x86/bin/img2simg ]] || fail "Missing Android host tool: img2simg"
+fi
+check_android() {
+    for file in "$ROM_OUT"/{vbmeta,pvmfw,recovery}.img "$TOP"/out/host/linux-x86/bin/{mkbootimg,unpack_bootimg,avbtool}; do
+        [[ -s $file ]] || fail "Missing Android output: $file"
+    done
+    # ryu_linux keeps Linux out of super, so only the super layout has a shared budget.
+    [[ $layout == ryu_linux ]] || python3 "$DEBIAN_CFG/layout.py" "$DONOR" --android "$ROM_OUT"
+}
+if [[ $mode == check ]]; then
+    check_android
+    echo "Read-only preflight passed. No builds or device operations."
+    exit 0
+fi
+mkdir -p "$FB/local-builds"
+exec 8>"$FB/local-builds/.lock"
+flock -n 8 || fail "Another combined build is running"
+pgrep -f '[s]oong_ui --build-mode' >/dev/null && fail "Android build already running"
+RUN=$(mktemp -d "$FB/local-builds/RyuKaeru-FroggerPro-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
+WORK=$(mktemp -d "$RUN/.work-XXXXXX")
+KEYDIR=""
+export WORK
+trap 'rm -rf -- "$WORK" ${KEYDIR:+"$KEYDIR"}' EXIT
+echo "Run directory: $RUN"
+# No preset login or source-controlled password. Keep prompts outside build logs.
+if [[ -n ${RYU_PASSWORD_HASH_FILE:-} ]]; then
+    install -m600 "$RYU_PASSWORD_HASH_FILE" "$WORK/credential"
+else
+    echo "Set the local ryu account password (use a strong numeric PIN for the touch keyboard)"
+    openssl passwd -6 > "$WORK/credential"
+fi
+[[ $(wc -l < "$WORK/credential") == 1 ]] && grep -Eq '^\$6\$[./a-zA-Z0-9]{1,16}\$[./a-zA-Z0-9]{86}$' "$WORK/credential" || fail "Expected one SHA-512 crypt hash"
+exec > >(tee "$RUN/build.log") 2>&1
+if (( ! reuse )); then
+    export BUILD_NUMBER="kaeru.$(date -u +%Y%m%d%H%M%S)" RELEASE_TYPE=RELEASE KAERU_RELEASE_HARDEN=true
+    export FROGGER_RECOVERY=aera FROGGER_GAPPS=sandboxed
+    python3 "$TOP/device/nothing/FroggerPro/tools/check-kaeru-packaging.py"
+    FULL_CLEAN=$clean SKIP_INSTALLCLEAN=1 bash "$FB/combined-build.sh" || fail "Android build failed"
+    ota=$(bash "$FB/select-built-ota.sh" "$ROM_OUT")
+    cp --reflink=auto "$ota" "$RUN/"
+    app_version=$(sed -nE 's/.*"--version-name", "([^"]+)".*/\1/p' "$TOP/device/nothing/FroggerPro/apps/KaeruCommon/Android.bp")
+    [[ $app_version =~ ^[0-9]+(\.[0-9]+)+$ ]] || fail "Unreadable standalone version"
+    bash "$FB/build-standalone-apps.sh" "$app_version" --variant user --out-dir "$RUN/apps"
+    python3 - "$RUN/apps/latest.json" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+feed = Path(sys.argv[1])
+data = json.loads(feed.read_text())
+data["name"] = "RyuKaeru Standalone App Suite"
+feed.write_text(json.dumps(data, indent=2) + "\n")
+PYTHON
+    (cd "$RUN/apps" && sha256sum -c SHA256SUMS)
+fi
+check_android
+# libarchive must decode UTF-8 paths while mkfs.ext4 reads the Debian tarball.
+export LC_ALL=C.UTF-8
+packages=$(xargs < "$CFG/packages" | tr ' ' ',')
+# Namespace root has a subordinate UID. Only the outer process accesses
+# /run/media, including the private input archive and output redirection.
+bash "$CFG/inputs.sh" "$CFG" --transfer
+if [[ $distro == nethunter ]]; then
+    KEYDIR=$(mktemp -d /tmp/ryukaeru-keys-XXXXXX)
+    chmod 755 "$KEYDIR"
+    install -m 644 "$KALI_KEYRING" "$KEYDIR/kali-archive-keyring.gpg"
+    install -m 644 "$CFG/fossfrog.gpg" "$KEYDIR/fossfrog.gpg"
+fi
+(
+cd /tmp
+export TMPDIR=/tmp
+if [[ $distro == nethunter ]]; then
+    mmdebstrap --mode=unshare --format=tar --variant=minbase --architectures=arm64 \
+        --keyring="$KEYDIR" \
+        --aptopt='APT::Install-Recommends "false"' --include="$packages" \
+        --setup-hook='mkdir -p "$1/etc/apt/preferences.d" && printf "Package: *\nPin: release o=fossfrog\nPin-Priority: 100\n" > "$1/etc/apt/preferences.d/10-fossfrog-priority"' \
+        --customize-hook='mkdir -m 700 "$1/tmp/ryukaeru-input"' \
+        --customize-hook="tar-in $WORK/inputs.tar /tmp/ryukaeru-input" \
+        --customize-hook='bash "$1/tmp/ryukaeru-input/customize.sh" "$1" >&2' \
+        kali-rolling - \
+        'deb https://kali.download/kali kali-rolling main contrib non-free non-free-firmware' \
+        'deb https://raw.githubusercontent.com/Shubhamvis98/deb/repo rolling main'
+else
+    mmdebstrap --mode=unshare --format=tar --variant=minbase --architectures=arm64 \
+        --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
+        --aptopt='APT::Install-Recommends "false"' --include="$packages" \
+        --customize-hook='mkdir -m 700 "$1/tmp/ryukaeru-input"' \
+        --customize-hook="tar-in $WORK/inputs.tar /tmp/ryukaeru-input" \
+        --customize-hook='bash "$1/tmp/ryukaeru-input/customize.sh" "$1" >&2' \
+        trixie - \
+        'deb https://deb.debian.org/debian trixie main' \
+        'deb https://deb.debian.org/debian trixie-updates main' \
+        'deb https://deb.debian.org/debian-security trixie-security main'
+fi
+) > "$WORK/root.tar"
+pkg_tsv="./usr/share/ryu-debian-packages.tsv"
+[[ $distro == nethunter ]] && pkg_tsv="./usr/share/ryu-nethunter-packages.tsv"
+tar -xOf "$WORK/root.tar" "$pkg_tsv" > "$RUN/packages.tsv"
+mkfs.ext4 -q -b 4096 -m 1 -L pmOS_root -U "$ROOT_ID" -d "$WORK/root.tar" "$WORK/root.ext4" "$blocks"
+e2fsck -fn "$WORK/root.ext4"
+dumpe2fs -h "$WORK/root.ext4" > "$RUN/filesystem.txt"
+awk '/^Free blocks:/ {ok=($3 >= 65536)} END {exit !ok}' "$RUN/filesystem.txt" || fail "Less than 256 MiB free"
+mkdir "$WORK/export"
+cp "$HW/boot/boot.img" "$WORK/export/boot.img"
+unset ROLLBACK_INDEX
+export PVMFW="$ROM_OUT/pvmfw.img"
+candidate=$RUN/$distro.partial
+bash "$LINUX/pack-boot-images.sh" "$WORK/export" "$candidate"
+if [[ $layout == ryu_linux ]]; then
+    python3 "$FB/ryu_linux_layout.py" --assemble "$DONOR" "$WORK/root.ext4" "$candidate/ryu_linux.img"
+    "$TOP/out/host/linux-x86/bin/img2simg" "$candidate/ryu_linux.img" "$candidate/ryu_linux.simg"
+    rootimg=ryu_linux
+else
+    python3 "$DEBIAN_CFG/layout.py" "$DONOR" --android "$ROM_OUT" --assemble "$WORK/root.ext4" "$candidate/ryu-linux-rootfs.img"
+    rootimg=ryu-linux-rootfs
+fi
+echo "$layout" > "$candidate/LAYOUT.txt"
+avb=$TOP/out/host/linux-x86/bin/avbtool
+rollback() { "$avb" info_image --image "$1" | awk '/^Rollback Index:/ {print $3}'; }
+rb=$(rollback "$ROM_OUT/vbmeta.img")
+[[ $rb =~ ^[0-9]+$ && $rb != 0 ]] || fail "Invalid Android rollback index"
+for img in boot vbmeta; do
+    [[ $(rollback "$candidate/$img.img") == "$rb" ]] || fail "Rollback index mismatch"
+done
+info=$("$avb" info_image --image "$candidate/vbmeta.img")
+for name in dtbo init_boot pvmfw vendor_boot; do
+    grep -Eq "Partition Name: +${name}$" <<< "$info" || fail "Missing AVB descriptor: $name"
+done
+for img in boot init_boot vendor_boot dtbo pvmfw recovery vbmeta vbmeta_system vbmeta_vendor $rootimg; do
+    [[ -s $candidate/$img.img ]] || fail "Missing $img.img"
+done
+(cd "$candidate" && "$avb" verify_image --image vbmeta.img --follow_chain_partitions &&
+    sha256sum *.img $( [[ $layout == ryu_linux ]] && echo ryu_linux.simg ) > SHA256SUMS && sha256sum -c SHA256SUMS)
+if [[ $distro == nethunter ]]; then
+    printf 'RyuKaeru NetHunter Pro · FroggerPro\nKali Rolling ARM64 · Phosh\nKernel %s\n' "$KVER" > "$candidate/PRODUCT.txt"
+else
+    printf 'RyuKaeru Linux 13 · FroggerPro\nDebian ARM64 · Phosh\nKernel %s\n' "$KVER" > "$candidate/PRODUCT.txt"
+fi
+mv "$candidate" "$RUN/$distro"
+(cd "$RUN" && find . -type f ! -path './.work-*/*' ! -name build.log ! -name SHA256SUMS -print0 |
+    sort -z | xargs -0 sha256sum > SHA256SUMS)
+echo "RyuKaeru local build complete: $RUN"
+exit 0
+}
