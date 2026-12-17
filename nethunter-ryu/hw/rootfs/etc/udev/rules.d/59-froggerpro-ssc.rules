@@ -1,0 +1,2 @@
+# FroggerPro: SSC on the ADSP (secure fastrpc node) also has an accelerometer and proximity sensor
+SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp-secure", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel ssc-proximity"

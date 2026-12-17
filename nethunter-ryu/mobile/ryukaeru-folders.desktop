@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=RyuKaeru app folders
+Exec=/usr/bin/systemctl --user start ryu-layout.service
+OnlyShowIn=Phosh;
+NoDisplay=true
+Terminal=false

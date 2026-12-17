@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+if command -v gnome-software >/dev/null && command -v flatpak >/dev/null && flatpak remotes --columns=name | grep -qx flathub; then
+    exec gnome-software
+fi
+exec kgx -- bash -c '
+echo "Set up GNOME Software and Flathub using your configured package sources."
+read -r -p "Download and install now? [y/N] " choice
+case "$choice" in y|Y) ;; *) exit 0 ;; esac
+if sudo apt-get update &&
+   sudo apt-get --no-remove --no-install-recommends install gnome-software flatpak gnome-software-plugin-flatpak &&
+   sudo flatpak remote-add --system --if-not-exists flathub /usr/share/ryukaeru/flathub.flatpakrepo; then
+    echo "Ready. Tap App store to open it."
+else
+    echo "Install incomplete. Review the messages above."
+fi
+read -r -p "Press Enter to close"
+'

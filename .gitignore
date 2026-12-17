@@ -43,3 +43,14 @@ screenshots/
 
 # Keep project documentation local
 /docs/
+
+# Private combined Debian/Android build artifacts
+/local-builds/
+
+# 45 GiB repartition work: disk images (slot b root, unencrypted), partition backups,
+# vendor DTB/boot builds, cloned AudioReach repos and phone screenshots stay local.
+/dualboot-45g/build/
+/dualboot-45g/backup-*/
+/dualboot-45g/bt-dtb/
+/dualboot-45g/audioreach/
+/dualboot-45g/*.png

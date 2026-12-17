@@ -1,0 +1,18 @@
+[Unit]
+Description=FroggerPro audio: serve the ADSP static audio PD (dynamic SPF modules from dsp_b)
+# The fastrpc node appears late in boot (a path condition checked at ~9 s skipped this
+# unit for the whole boot): wait for the device unit instead.
+BindsTo=dev-fastrpc\x2dadsp\x2dsecure.device
+# Not after hexagonrpcd.service: the distro orders that after multi-user.target (cycle).
+After=dev-fastrpc\x2dadsp\x2dsecure.device msm-firmware-loader.service
+Wants=msm-firmware-loader.service
+
+[Service]
+# dsp_b (the SPF dynamic modules) is mounted by msm-firmware-loader.
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do [ -d /run/msm-firmware-loader/mnt/dsp_b ] && exit 0; sleep 1; done; echo "dsp_b not mounted" >&2; exit 1'
+ExecStart=/usr/local/bin/hexagonrpcd -a -f /dev/fastrpc-adsp-secure -d adsp -R /var/lib/ryu-audio/dsproot/
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=dev-fastrpc\x2dadsp\x2dsecure.device multi-user.target

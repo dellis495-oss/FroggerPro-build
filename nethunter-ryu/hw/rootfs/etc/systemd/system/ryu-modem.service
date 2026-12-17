@@ -1,0 +1,14 @@
+[Unit]
+Description=Start FroggerPro modem (MSS) after rmtfs and tqftpserv
+After=rmtfs.service tqftpserv.service pd-mapper.service msm-firmware-loader-unpack.service
+Wants=rmtfs.service tqftpserv.service pd-mapper.service
+Before=ModemManager.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/sleep 2
+ExecStart=/usr/libexec/ryu-modem
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

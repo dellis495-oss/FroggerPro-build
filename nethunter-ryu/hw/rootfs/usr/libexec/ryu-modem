@@ -1,0 +1,14 @@
+#!/bin/sh
+# Start the FroggerPro modem (MSS) once rmtfs/tqftpserv/pd-mapper are up
+set -u
+for r in /sys/class/remoteproc/remoteproc*; do
+    [ "$(cat "$r/name")" = 4080000.remoteproc-mss ] || continue
+    case "$(cat "$r/state")" in
+        offline) echo start > "$r/state" ;;
+        running) ;;
+        *) echo "ryu-modem: unexpected state $(cat "$r/state")" >&2; exit 1 ;;
+    esac
+    for i in $(seq 1 30); do [ "$(cat "$r/state")" = running ] && exit 0; sleep 1; done
+    echo "ryu-modem: mss did not reach running" >&2; exit 1
+done
+echo "ryu-modem: mss remoteproc not found" >&2; exit 1

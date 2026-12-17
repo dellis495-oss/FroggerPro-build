@@ -1,0 +1,49 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: ReapinOnline <reaper@reapingonline.org>
+# Bring up WCN6750 BT on FroggerPro slot b.
+#  - power the chip through the vendor btpower driver
+#  - load the GENI UART driver (hci_qca binds to the DT serdev node)
+#  - stretch the UART runtime-PM autosuspend: at the default 150 ms the port
+#    suspends between HCI events and its wakeup-byte logic drops RX bytes, so
+#    firmware download times out. Android's HAL holds the port with TIOCPMGET.
+#    It is kept while BT is on (see the end of this script).
+#  - set the public address from the modem (QMI DMS, BT MAC is stored reversed)
+set -eu
+U=/sys/bus/platform/devices/a94000.qcom,qup_uart
+S=serial0-0
+# Setup done = controller answered with an address and is no longer in INIT.
+ready() {
+    h=$(hciconfig hci0 2>/dev/null) || return 1
+    echo "$h" | grep -q "BD Address: 00:00:00:00:00:00" && return 1
+    echo "$h" | grep -q "INIT" && return 1
+    return 0
+}
+/usr/libexec/ryu-btpower on
+sleep 2
+modprobe msm_geni_serial
+for i in $(seq 1 20); do [ -e $U/power/autosuspend_delay_ms ] && break; sleep 0.5; done
+echo 3600000 > $U/power/autosuspend_delay_ms
+for i in $(seq 1 20); do ready && break; sleep 1; done
+if ! ready; then
+    [ -e /sys/bus/serial/devices/$S/driver ] && echo $S > /sys/bus/serial/drivers/hci_uart_qca/unbind || true
+    /usr/libexec/ryu-btpower off; sleep 1; /usr/libexec/ryu-btpower on; sleep 2
+    echo $S > /sys/bus/serial/drivers/hci_uart_qca/bind || true
+    for i in $(seq 1 40); do ready && break; sleep 1; done
+fi
+ready || { echo 150 > $U/power/autosuspend_delay_ms; echo "hci0 did not finish setup" >&2; exit 1; }
+# The modem may still be starting at boot: retry the MAC read for up to 2 minutes.
+M=
+for i in $(seq 1 24); do
+    M=$(qmicli -d qrtr://0 --device-open-proxy --dms-get-mac-address=bt 2>/dev/null | grep -E -o "([0-9A-F]{2}:){5}[0-9A-F]{2}" | tr ':' '\n' | tac | paste -sd:) || true
+    [ -n "$M" ] && break
+    sleep 5
+done
+if [ -n "$M" ]; then
+    btmgmt --index 0 public-addr "$M" >/dev/null 2>&1 || true
+else
+    echo "no BT MAC from modem; hci0 stays unconfigured" >&2
+fi
+# The UART stays awake while BT is on: with the default 150 ms autosuspend the
+# port drops HCI responses after idle (seen: 0x0c56 and 0xfc14 timeouts). This
+# holds the UART wakeup source, so deep sleep needs `systemctl stop ryu-bt`.
