@@ -1,0 +1,3 @@
+RyuKaeru Linux 13 · FroggerPro
+Debian ARM64 · Phosh
+Kernel 6.6.143-4k-ryu-gccb19b2cecea-dirty

@@ -1,0 +1,26 @@
+Footer version:           1.0
+Image size:               100663296 bytes
+Original image size:      39264256 bytes
+VBMeta offset:            39264256
+VBMeta size:              2240 bytes
+--
+Minimum libavb version:   1.0
+Header Block:             256 bytes
+Authentication Block:     576 bytes
+Auxiliary Block:          1408 bytes
+Public key (sha1):        3eac0e988de96465ce1755c27c434bcc66e6ce1d
+Algorithm:                SHA256_RSA4096
+Rollback Index:           1793491200
+Flags:                    0
+Rollback Index Location:  0
+Release String:           'avbtool 1.4.0'
+Descriptors:
+    Hash descriptor:
+      Image Size:            39264256 bytes
+      Hash Algorithm:        sha256
+      Partition Name:        boot
+      Salt:                  548f63376342647f17eda3eeec8b022faf9778aa64d62b8f4c9cb673834d825a
+      Digest:                450f0e5ba0afd990784628c7b7fed980db885151112517494dbfbbb85977a8df
+      Flags:                 0
+    Prop: com.android.build.boot.os_version -> '17'
+    Prop: com.android.build.boot.security_patch -> '2026-11-01'

@@ -1,0 +1,1 @@
+quiet splash plymouth.ignore-serial-consoles plymouth.prefer-fbcon loglevel=7 panic=30 selinux=0 androidboot.hardware=qcom androidboot.usbcontroller=a600000.dwc3 cgroup.memory=nokmem,nosocket loop.max_part=7 pmos_boot_uuid=e0572073-d58d-42ca-8dd4-4a537ab52518 pmos_root_uuid=16f3b6dd-8777-4e04-87f2-78cdc2fccd76 pmos_rootfsopts=defaults

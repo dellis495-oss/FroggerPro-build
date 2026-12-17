@@ -1,0 +1,62 @@
+Minimum libavb version:   1.0
+Header Block:             256 bytes
+Authentication Block:     576 bytes
+Auxiliary Block:          6784 bytes
+Public key (sha1):        3eac0e988de96465ce1755c27c434bcc66e6ce1d
+Algorithm:                SHA256_RSA4096
+Rollback Index:           1793491200
+Flags:                    0
+Rollback Index Location:  0
+Release String:           'avbtool 1.4.0'
+Descriptors:
+    Chain Partition descriptor:
+      Partition Name:          boot
+      Rollback Index Location: 3
+      Public key (sha1):       3eac0e988de96465ce1755c27c434bcc66e6ce1d
+      Flags:                   0
+    Chain Partition descriptor:
+      Partition Name:          recovery
+      Rollback Index Location: 1
+      Public key (sha1):       3eac0e988de96465ce1755c27c434bcc66e6ce1d
+      Flags:                   0
+    Chain Partition descriptor:
+      Partition Name:          vbmeta_system
+      Rollback Index Location: 2
+      Public key (sha1):       3eac0e988de96465ce1755c27c434bcc66e6ce1d
+      Flags:                   0
+    Chain Partition descriptor:
+      Partition Name:          vbmeta_vendor
+      Rollback Index Location: 4
+      Public key (sha1):       3eac0e988de96465ce1755c27c434bcc66e6ce1d
+      Flags:                   0
+    Prop: com.android.build.init_boot.os_version -> '17'
+    Prop: com.android.build.init_boot.security_patch -> '2026-11-01'
+    Prop: com.android.build.dtbo.fingerprint -> 'Nothing/ryukaeruos_FroggerPro/FroggerPro:17/CP2A.260605.016/eng.kaeru:user/release-keys'
+    Hash descriptor:
+      Image Size:            29241344 bytes
+      Hash Algorithm:        sha256
+      Partition Name:        dtbo
+      Salt:                  bd6f03b2360120a6964939d78f2c51eb24e5625d1e6144089760957d3a68b48355f340880e24d4804cdc04b2de9551cfdee840bfc031fa5f3ce5e9f83a18e960
+      Digest:                5da317fdd7f1c4674ca9994ec11036bf73dcc535cb1108f4e20be2bb4190ec48
+      Flags:                 0
+    Hash descriptor:
+      Image Size:            4767744 bytes
+      Hash Algorithm:        sha256
+      Partition Name:        init_boot
+      Salt:                  2f0ff6a8f223e7cc6d1188a53ba3d96ecc37a2fd8177054a9af55aeae360fd6d
+      Digest:                d6bd1e9f38de25919d0e7e9fa2fb14e83ed6868fcac26de660564072667faa04
+      Flags:                 0
+    Hash descriptor:
+      Image Size:            765952 bytes
+      Hash Algorithm:        sha256
+      Partition Name:        pvmfw
+      Salt:                  e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+      Digest:                1b828bcdf49a668ceb87bb772746ace230fdee4b0824d664737f1f17300619a3
+      Flags:                 0
+    Hash descriptor:
+      Image Size:            8306688 bytes
+      Hash Algorithm:        sha256
+      Partition Name:        vendor_boot
+      Salt:                  5bc8698d6db56a480419f4239dc0f64141491dbec65b8418ac06c5cc7cef5c2a
+      Digest:                b95552f6005c800cbff3202d56d5b8038e82b72124333e5e479349d93ee189dd
+      Flags:                 0

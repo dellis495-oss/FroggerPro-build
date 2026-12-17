@@ -42,3 +42,5 @@ screenshots/
 
 # Keep project documentation local
 /docs/
+local-builds/RyuKaeru-FroggerPro-20261217T025318Z-cRYnUb/debian/ryu-linux-rootfs.img
+local-builds/RyuKaeru-FroggerPro-20261217T034500Z-NJ16mK/nethunter/ryu-linux-rootfs.img
