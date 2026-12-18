@@ -126,12 +126,14 @@ if [[ $layout == ryu_linux ]]; then
     export BOOT_ID ROOT_ID PMOS_BOOT_UUID=$BOOT_ID PMOS_ROOT_UUID=$ROOT_ID
     echo "$BT_DTB_SHA256  $BT_DTB" | sha256sum -c --quiet || fail "Bluetooth DTB missing or changed: $BT_DTB"
     export VENDOR_DTB=$BT_DTB VENDOR_DTB_SHA256=$BT_DTB_SHA256
-    [[ -x $TOP/out/host/linux-x86/bin/img2simg ]] || fail "Missing Android host tool: img2simg"
 fi
 check_android() {
     for file in "$ROM_OUT"/{vbmeta,pvmfw,recovery}.img "$TOP"/out/host/linux-x86/bin/{mkbootimg,unpack_bootimg,avbtool}; do
         [[ -s $file ]] || fail "Missing Android output: $file"
     done
+    # img2simg comes from the Android build (m img2simg), so check it with the other outputs:
+    # a preflight check would always fail after --clean has deleted out/.
+    [[ $layout != ryu_linux || -x $TOP/out/host/linux-x86/bin/img2simg ]] || fail "Missing Android host tool: img2simg"
     # ryu_linux keeps Linux out of super, so only the super layout has a shared budget.
     [[ $layout == ryu_linux ]] || python3 "$DEBIAN_CFG/layout.py" "$DONOR" --android "$ROM_OUT"
 }
