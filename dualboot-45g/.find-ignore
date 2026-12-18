@@ -1,0 +1,3 @@
+# Soong's finder skips this directory. dualboot-45g holds slot B (Linux) sources,
+# including upstream clones such as audioreach/hexagonrpc whose own Android.bp
+# files are stale and break the Android build. None of it is an Android module.
