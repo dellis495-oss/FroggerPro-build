@@ -55,6 +55,18 @@ class NetHunterTests(unittest.TestCase):
             for source in ("ac", "battery"):
                 self.assertIn(f"sleep-inactive-{source}-type='nothing'", schema)
             self.assertNotIn("lock-enabled=false", schema)
+            self.assertIn("show-battery-percentage=true", schema)
+            # Phosh scale 3 leaves Console ~42 columns; 0.6 fits Kali's 80-column help and TUIs.
+            self.assertIn("[org.gnome.Console]\nfont-scale=0.6", schema)
+            packages = (FB / "nethunter-ryu/packages").read_text().split()
+            for name in ("fonts-noto-core", "fonts-noto-cjk"):  # U+2B7E (keyboard), U+327F (Kali prompt)
+                self.assertIn(name, packages)
+            # GNOME Settings' About page reads these through systemd-hostnamed.
+            info = (root / "etc/machine-info").read_text()
+            self.assertIn("HARDWARE_VENDOR=Nothing\n", info)
+            self.assertIn('HARDWARE_MODEL="Phone (4a) Pro"\n', info)
+            hook = (FB / "nethunter-ryu/customize.sh").read_text()
+            self.assertIn("update-locale LANG=en_US.UTF-8", hook)
             for path in desktop.glob("*.desktop"):
                 self.assertIn("Icon=/usr/share/ryukaeru/icons/kaeru-", path.read_text())
                 if shutil.which("desktop-file-validate"):
