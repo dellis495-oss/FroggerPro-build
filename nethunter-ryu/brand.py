@@ -124,6 +124,10 @@ color-scheme='prefer-dark'
 show-battery-percentage=true
 [org.gnome.Console]
 font-scale=0.6
+# Phosh blanks/wakes on the power key itself, and claims it only if gsd-media-keys
+# has not grabbed XF86PowerOff first (2026-12-18: the key did nothing until both were set).
+[org.gnome.settings-daemon.plugins.media-keys:Phosh]
+power-static=['']
 [org.gnome.desktop.background]
 picture-uri='{WALLPAPER}'
 picture-uri-dark='{WALLPAPER}'
@@ -134,6 +138,7 @@ picture-options='zoom'
 [org.gnome.desktop.session:Phosh]
 idle-delay=0
 [org.gnome.settings-daemon.plugins.power:Phosh]
+power-button-action='nothing'
 idle-dim=false
 sleep-inactive-ac-type='nothing'
 sleep-inactive-battery-type='nothing'
