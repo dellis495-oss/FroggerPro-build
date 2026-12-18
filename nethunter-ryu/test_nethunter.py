@@ -85,6 +85,10 @@ class NetHunterTests(unittest.TestCase):
         packages = (FB / "nethunter-ryu/packages").read_text().split()
         for name in ("podman", "crun", "fuse-overlayfs", "netavark"):
             self.assertIn(name, packages)
+        # Recommends are off, and iputils-ping only Recommends the sysctl that lets
+        # the ryu user ping (net.ipv4.ping_group_range); without it ping needs root.
+        for cfg in ("nethunter-ryu", "debian-ryu"):
+            self.assertIn("linux-sysctl-defaults", (FB / cfg / "packages").read_text().split())
         self.assertIn("bin/ryu-box", (BASE / "install.sh").read_text())
         box = (BASE / "bin/ryu-box").read_text()
         self.assertIn("DisableSandboxFilesystem", box)
