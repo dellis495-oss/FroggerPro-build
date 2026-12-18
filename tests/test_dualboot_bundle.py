@@ -68,6 +68,8 @@ class Dualboot(unittest.TestCase):
         fb.mkdir()
         script = fb / "flash-dualboot-clean.sh"
         script.write_bytes((FB / script.name).read_bytes())
+        # The flash script reads the sda14 size from the layout tool next to it.
+        (fb / "ryu_linux_layout.py").write_bytes((FB / "ryu_linux_layout.py").read_bytes())
         # Point the mocked selection at our private fixture.
         (fb / "dualboot_bundle.py").write_text(f'import sys; print(sys.argv[1]); print({str(fb)!r})')
         tools = self.root / "out/host/linux-x86/bin"
@@ -98,6 +100,8 @@ class Dualboot(unittest.TestCase):
         fb.mkdir()
         script = fb / "flash-dualboot-clean.sh"
         script.write_bytes((FB / script.name).read_bytes())
+        # The flash script reads the sda14 size from the layout tool next to it.
+        (fb / "ryu_linux_layout.py").write_bytes((FB / "ryu_linux_layout.py").read_bytes())
         for args in ([], ["--wipe"], ["--debian", "--wipe"], ["--debian", "--alpine"],
                      ["--debian", "--nethunter"], ["--nethunter", "--alpine"],
                      ["--check", "--flash", "--alpine"], ["--ryu-dir"],

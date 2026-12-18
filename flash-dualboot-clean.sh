@@ -15,7 +15,7 @@
 #   --boot-linux      Select slot B after flashing (default A).
 #   --with-chroots    Run Android chroot setup after booting A.
 # A flash replaces ALL of super, including Linux files, even without --wipe.
-# Bundles with LAYOUT.txt = ryu_linux put Linux on the 45 GiB sda14 partition instead:
+# Bundles with LAYOUT.txt = ryu_linux put Linux on the 55 GiB sda14 partition instead:
 # super then holds Android only, and ryu_linux is overwritten (verify it afterwards with
 # verify-ryu-linux.sh from Android slot a; the bootloader has dropped regions before).
 # Selection never falls back to another distro. Check the printed path before flashing.
@@ -76,7 +76,8 @@ esac
 LAYOUT=super
 [[ -f $RYU_DIR/LAYOUT.txt ]] && LAYOUT=$(<"$RYU_DIR/LAYOUT.txt")
 [[ $LAYOUT == super || $LAYOUT == ryu_linux ]] || fail "Unknown bundle layout: $LAYOUT"
-RYU_LINUX_BYTES=48318382080
+RYU_LINUX_BYTES=$(python3 "$(dirname "${BASH_SOURCE[0]}")/ryu_linux_layout.py" --bytes) || fail "cannot read the ryu_linux geometry"
+RYU_LINUX_GIB=$((RYU_LINUX_BYTES >> 30))
 ok "$LINUX_NAME: image checksums, GPT and boot/root UUIDs verified (layout $LAYOUT)"
 echo "  Slot B bundle: $RYU_DIR"
 
@@ -139,7 +140,7 @@ for p in "${LOGICAL[@]}"; do
 done
 
 if [[ $LAYOUT == ryu_linux ]]; then
-    [ "$(stat -c %s "$RYU_DIR/ryu_linux.img")" -eq "$RYU_LINUX_BYTES" ] || fail "ryu_linux.img is not 45 GiB"
+    [ "$(stat -c %s "$RYU_DIR/ryu_linux.img")" -eq "$RYU_LINUX_BYTES" ] || fail "ryu_linux.img is not $RYU_LINUX_GIB GiB"
     [ -s "$RYU_DIR/ryu_linux.simg" ] || fail "missing ryu_linux.simg"
     RYU_PART_SIZE=0
 else
@@ -152,7 +153,7 @@ FREE_BYTES=$((GROUP_MAX - COMBINED_TOTAL))
 
 echo "  Android slot A logical total: $((ANDROID_TOTAL / 1048576)) MiB"
 if [[ $LAYOUT == ryu_linux ]]; then
-    echo "  $LINUX_NAME: ryu_linux partition (45 GiB), not in super"
+    echo "  $LINUX_NAME: ryu_linux partition ($RYU_LINUX_GIB GiB), not in super"
 else
     echo "  $LINUX_NAME ryu_rootfs aligned: $((RYU_PART_SIZE / 1048576)) MiB"
 fi
@@ -197,7 +198,7 @@ TARGET_ACTIVE=a
 if [[ $LAYOUT == ryu_linux ]]; then
     part_size="$(fb getvar partition-size:ryu_linux 2>&1 | tr -d '\r' | awk '/partition-size:ryu_linux:/{print $2; exit}')"
     [[ -n $part_size && $((part_size)) -eq $RYU_LINUX_BYTES ]] \
-        || fail "phone has no 45 GiB ryu_linux partition (got '${part_size:-none}'); repartition first (dualboot-45g/PLAN.md)"
+        || fail "phone has no $RYU_LINUX_GIB GiB ryu_linux partition (got '${part_size:-none}'); repartition first (dualboot-45g/grow-55g/README.md)"
 fi
 
 echo
@@ -206,7 +207,7 @@ echo "  - Slot A: RyuKaeru Android ($OUT)"
 echo "  - Slot B: $LINUX_NAME           ($RYU_DIR)"
 if [[ $LAYOUT == ryu_linux ]]; then
     echo "  - super:  Android slot A only ($((COMBINED_TOTAL / 1048576)) MiB)"
-    echo "  - REPLACE: all existing Linux files on ryu_linux (45 GiB, sda14) will be erased"
+    echo "  - REPLACE: all existing Linux files on ryu_linux ($RYU_LINUX_GIB GiB, sda14) will be erased"
 else
     echo "  - super:  Android slot A + ryu_rootfs ($((COMBINED_TOTAL / 1048576)) MiB)"
     echo "  - REPLACE: all existing Linux files on ryu_rootfs will be erased"
@@ -265,7 +266,7 @@ done
 echo "== Flashing combined super (Android Slot A + ryu_rootfs)"
 fb flash super "$SUPER"
 if [[ $LAYOUT == ryu_linux ]]; then
-    echo "== Flashing $LINUX_NAME root to ryu_linux (45 GiB)"
+    echo "== Flashing $LINUX_NAME root to ryu_linux ($RYU_LINUX_GIB GiB)"
     fb flash ryu_linux "$RYU_DIR/ryu_linux.simg"
 fi
 
@@ -279,7 +280,7 @@ fi
 echo
 echo "== Dual-Boot Clean Flash COMPLETE! Phone is in fastboot (slot $TARGET_ACTIVE active). =="
 if [[ $LAYOUT == ryu_linux ]]; then
-    echo "  NEXT: boot Android (slot a), then verify the 45 GiB partition before using slot b:"
+    echo "  NEXT: boot Android (slot a), then verify the $RYU_LINUX_GIB GiB partition before using slot b:"
     echo "        frogger-build/verify-ryu-linux.sh $RYU_DIR            (read-only)"
     echo "        frogger-build/verify-ryu-linux.sh $RYU_DIR --repair   (rewrites only bad chunks)"
 fi

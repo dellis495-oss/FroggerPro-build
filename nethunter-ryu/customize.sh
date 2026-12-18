@@ -120,7 +120,7 @@ install -d "$r/etc/systemd/journald.conf.d"
 cat > "$r/etc/systemd/journald.conf.d/70-ryukaeru.conf" <<'JOURNAL'
 [Journal]
 Storage=persistent
-# 45 GiB root: keep enough history that Wi-Fi driver noise
+# 55 GiB root: keep enough history that Wi-Fi driver noise
 # (qca6750 cld80211 errors, ~25/min) cannot rotate away crash evidence.
 SystemMaxUse=512M
 SystemMaxFileSize=64M
