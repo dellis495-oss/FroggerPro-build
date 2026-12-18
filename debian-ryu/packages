@@ -4,7 +4,7 @@ phosh phoc phosh-mobile-settings squeekboard gnome-session-bin seatd
 libgl1-mesa-dri gnome-console gnome-control-center gnome-text-editor nautilus
 fonts-dejavu-core adwaita-icon-theme gsettings-desktop-schemas
 python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
-network-manager wpasupplicant bluez upower rfkill iproute2 iputils-ping
+network-manager wpasupplicant bluez upower rfkill iproute2 iputils-ping linux-sysctl-defaults
 usbutils picocom tmux curl nftables cryptsetup-bin tor procps util-linux
 e2fsprogs libinput-tools evtest ethtool xz-utils zstd
 gir1.2-vte-3.91 man-db
