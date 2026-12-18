@@ -78,6 +78,29 @@ class RyuLinuxLayout(unittest.TestCase):
         self.assertIn("PMOS_ROOT_UUID", pack)
         self.assertIn("VENDOR_DTB_SHA256", pack)
 
+    def test_copy_sparse_keeps_every_data_byte(self):
+        # Regression: buffered reads mixed with os.lseek lost data (corrupt root, 2026-12-17).
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "src", Path(tmp) / "dst"
+            with src.open("wb") as f:
+                f.truncate(64 * 2**20)
+                # The real failure: 552960 bytes of data, a 4 KiB hole, then a long extent.
+                f.write(os.urandom(552960))
+                f.seek(557056)
+                f.write(os.urandom(15 * 2**20))
+                f.seek(40 * 2**20)
+                f.write(os.urandom(2**20 + 777))
+            with src.open("rb") as r, dst.open("wb+") as o:
+                o.truncate(64 * 2**20 + 8192)
+                layout.copy_sparse(r, o, 8192)
+                o.flush()
+                self.assertTrue(layout.same_data(r, o, 8192))
+            a, b = src.read_bytes(), dst.read_bytes()
+            self.assertEqual(a, b[8192:])
+            self.assertEqual(b[:8192], bytes(8192))
+
 
 if __name__ == "__main__":
     unittest.main()

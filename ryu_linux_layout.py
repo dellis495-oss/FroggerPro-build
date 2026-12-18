@@ -88,25 +88,47 @@ def ext_info(f, offset):
     return sb[120:136].rstrip(b"\0"), str(uuid.UUID(bytes=sb[104:120])), count, 1024 << log
 
 
-def copy_sparse(src, dst, offset):
-    """Copy src into dst at offset, keeping holes (SEEK_DATA/SEEK_HOLE)."""
-    size = os.fstat(src.fileno()).st_size
+def data_ranges(fd):
+    """(start, end) of every data extent in fd (SEEK_DATA/SEEK_HOLE)."""
+    size = os.fstat(fd).st_size
     pos = 0
     while pos < size:
         try:
-            data = os.lseek(src.fileno(), pos, os.SEEK_DATA)
+            data = os.lseek(fd, pos, os.SEEK_DATA)
         except OSError:
             break
-        hole = os.lseek(src.fileno(), data, os.SEEK_HOLE)
-        src.seek(data)
-        dst.seek(offset + data)
-        left = hole - data
-        while left:
-            chunk = src.read(min(left, 8 * 2**20))
-            require(chunk, "short read")
-            dst.write(chunk)
-            left -= len(chunk)
+        hole = os.lseek(fd, data, os.SEEK_HOLE)
+        yield data, hole
         pos = hole
+
+
+def copy_sparse(src, dst, offset):
+    """Copy src into dst at offset, keeping holes.
+
+    Raw pread/pwrite only: mixing os.lseek with Python's buffered file objects on the same
+    descriptor lost data (2026-12-17: 16 MiB of a 1 GiB ext4, a corrupt slot b root).
+    """
+    sfd, dfd = src.fileno(), dst.fileno()
+    dst.flush()
+    for data, hole in data_ranges(sfd):
+        while data < hole:
+            chunk = os.pread(sfd, min(hole - data, 8 * 2**20), data)
+            require(chunk, "short read")
+            written = os.pwrite(dfd, chunk, offset + data)
+            require(written == len(chunk), "short write")
+            data += written
+
+
+def same_data(src, dst, offset):
+    """Every data byte of src equals dst at offset (dst holes elsewhere read as zero)."""
+    sfd, dfd = src.fileno(), dst.fileno()
+    for data, hole in data_ranges(sfd):
+        while data < hole:
+            n = min(hole - data, 8 * 2**20)
+            if os.pread(sfd, n, data) != os.pread(dfd, n, offset + data):
+                return False
+            data += n
+    return True
 
 
 def chunk_sums(path):
@@ -159,6 +181,8 @@ def assemble(donor, root, new):
             copy_sparse(r, out, ROOT[0] * BLOCK)
             out.seek((DISK_BLOCKS - 5) * BLOCK)
             out.write(end)
+            out.flush()
+            require(same_data(r, out, ROOT[0] * BLOCK), "root copy differs from the root filesystem")
     require(new.stat().st_size == DISK_BYTES, "image size changed")
     Path(f"{new}.chunks").write_text(chunk_sums(new))
     verify(new)
@@ -185,6 +209,11 @@ def verify(img):
     sums = Path(f"{img}.chunks")
     if sums.exists():
         require(sums.read_text() == chunk_sums(img), "chunk checksums differ")
+    # Both filesystems in place (e2fsck reads at the offset; -n never writes).
+    for name, (first, _) in (("pmOS_boot", BOOT), ("pmOS_root", ROOT)):
+        rc = subprocess.run(["e2fsck", "-fn", f"{img}?offset={first * BLOCK}"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+        require(rc == 0, f"{name} filesystem has errors (e2fsck -fn returned {rc})")
     print(f"ryu_linux image OK: {img}")
 
 
