@@ -28,7 +28,7 @@ fail() { echo "VERIFY FAIL: $*" >&2; exit 1; }
 [[ $(wc -l < "$SUMS") -eq $COUNT ]] || fail "$SUMS should list $COUNT chunks"
 [[ $("$ADB" get-state 2>/dev/null) == device ]] || fail "no Android device over adb (boot slot a)"
 su() { "$ADB" shell "su -c '$1'" | tr -d '\r'; }
-[[ $(su id -u) == 0 ]] || fail "no root over adb (allow Shell in KernelSU)"
+[[ $(su "id -u") == 0 ]] || fail "no root over adb (allow Shell in KernelSU)"
 [[ $(su "blockdev --getsize64 $DEV") == "$BYTES" ]] || fail "$DEV is missing or not $GIB GiB"
 su "grep -q \$(readlink -f $DEV) /proc/mounts" && fail "$DEV is mounted on the phone"
 

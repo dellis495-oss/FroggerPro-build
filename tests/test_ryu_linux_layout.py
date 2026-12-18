@@ -101,6 +101,40 @@ class RyuLinuxLayout(unittest.TestCase):
             self.assertEqual(a, b[8192:])
             self.assertEqual(b[:8192], bytes(8192))
 
+    def test_simg_has_no_fill_chunks_and_round_trips(self):
+        # Regression: the bootloader wrote img2simg FILL chunks (0xff bitmaps) as zeros.
+        import os
+        import struct
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            img, simg = Path(tmp) / "img", Path(tmp) / "img.simg"
+            with img.open("wb") as f:
+                f.truncate(16 * 2**20)
+                f.write(os.urandom(8192))
+                f.seek(2**20)
+                f.write(b"\xff" * 65536)          # img2simg turns this into a FILL chunk
+                f.seek(9 * 2**20 + 4096)
+                f.write(os.urandom(3 * 2**20))
+            layout.write_simg(img, simg, max_raw=2**20)
+            raw = simg.read_bytes()
+            magic, _, _, fh, ch, bs, blocks, count, _ = struct.unpack_from("<IHHHHIIII", raw)
+            self.assertEqual((magic, fh, ch, bs, blocks), (layout.SPARSE_MAGIC, 28, 12, 4096, 4096))
+            out, at, block = bytearray(16 * 2**20), 28, 0
+            for _ in range(count):
+                kind, _, n, total = struct.unpack_from("<HHII", raw, at)
+                self.assertIn(kind, (layout.CHUNK_RAW, layout.CHUNK_DONT_CARE))
+                if kind == layout.CHUNK_RAW:
+                    out[block * 4096:(block + n) * 4096] = raw[at + 12:at + total]
+                at += total
+                block += n
+            self.assertEqual((at, block), (len(raw), 4096))
+            self.assertEqual(bytes(out), img.read_bytes())
+            tool = FB.parent / "out/host/linux-x86/bin/simg2img"
+            if tool.exists():
+                back = Path(tmp) / "back"
+                subprocess.run([tool, simg, back], check=True)
+                self.assertEqual(back.read_bytes(), img.read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()
