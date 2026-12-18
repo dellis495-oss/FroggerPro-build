@@ -102,7 +102,8 @@ def install(root, assets):
         "os-release": release(vendor.read_text()),
         "hostname": "ryukaeru-nethunter\n",
         "hosts": "127.0.0.1 localhost\n127.0.1.1 ryukaeru-nethunter\n::1 localhost\n",
-        "machine-info": 'PRETTY_HOSTNAME="RyuKaeru NetHunter Pro · FroggerPro"\nCHASSIS=handset\nICON_NAME=ryukaeru\n',
+        "machine-info": 'PRETTY_HOSTNAME="RyuKaeru NetHunter Pro · FroggerPro"\nCHASSIS=handset\nICON_NAME=ryukaeru\n'
+                        'HARDWARE_VENDOR=Nothing\nHARDWARE_MODEL=\"Phone (4a) Pro\"\n',
         "issue": r"RyuKaeru NetHunter Pro (Kali Rolling)  ·  FroggerPro  ·  \m" + "\n",
         "motd": "RyuKaeru NetHunter Pro  ·  Kali Rolling ARM64  ·  Phosh\n",
     }
@@ -120,6 +121,9 @@ def install(root, assets):
     schema = root / "usr/share/glib-2.0/schemas/99_ryukaeru.gschema.override"
     schema.write_text(f"""[org.gnome.desktop.interface]
 color-scheme='prefer-dark'
+show-battery-percentage=true
+[org.gnome.Console]
+font-scale=0.6
 [org.gnome.desktop.background]
 picture-uri='{WALLPAPER}'
 picture-uri-dark='{WALLPAPER}'

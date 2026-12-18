@@ -178,6 +178,11 @@ useradd -m -u 1000 -s /bin/bash -G sudo,video,input,render,dialout,netdev,blueto
 ldconfig
 # hexagonrpcd (sensors PD) reads the SSC registry as user fastrpc.
 if getent passwd fastrpc >/dev/null; then chown -R fastrpc:fastrpc /var/lib/droid-juicer/sensors; fi
+# Settings showed "Unspecified [ANSI_X3.4-1968]": only C.utf8 existed and LANG was unset.
+sed -i 's/^# *\(en_US.UTF-8 UTF-8\)$/\1/' /etc/locale.gen
+locale-gen
+update-locale LANG=en_US.UTF-8
+locale -a | grep -qx en_US.utf8
 passwd -l root
 # Kali's desktop override can reference Mutter keys missing on mobile.
 # Strictly validate our own overrides, then compile vendor defaults as GLib does.

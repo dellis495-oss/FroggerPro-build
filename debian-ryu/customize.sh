@@ -70,6 +70,11 @@ for group in input render video dialout netdev; do
     getent group "$group" >/dev/null || groupadd --system "$group"
 done
 useradd -m -u 1000 -s /bin/bash -G sudo,video,input,render,dialout,netdev ryu
+# Settings showed "Unspecified [ANSI_X3.4-1968]": only C.utf8 existed and LANG was unset.
+sed -i 's/^# *\(en_US.UTF-8 UTF-8\)$/\1/' /etc/locale.gen
+locale-gen
+update-locale LANG=en_US.UTF-8
+locale -a | grep -qx en_US.utf8
 passwd -l root
 glib-compile-schemas --strict /usr/share/glib-2.0/schemas
 python3 -c 'import gi; gi.require_version("Adw","1"); from gi.repository import Adw; assert hasattr(Adw,"PreferencesDialog")'
