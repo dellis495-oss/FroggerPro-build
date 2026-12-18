@@ -1,9 +1,44 @@
 #!/usr/bin/python3
 import subprocess
+import threading
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gtk
+from gi.repository import Adw, GLib, Gtk
+
+SWITCH = ["pkexec", "/usr/libexec/froggerpro-switch-android"]
+
+
+def start_switch(app, page, confirm, run=subprocess.run, thread=threading.Thread):
+    """Run the slot switch and keep the app alive until pkexec returns.
+
+    pkexec gives up without a word if the process that started it exits
+    first, so the window must not close while it is waiting for polkit.
+    """
+    confirm.set_sensitive(False)
+    page.set_description("Waiting for authorization…")
+    app.hold()
+
+    def finish(text, retry):
+        page.set_description(text)
+        confirm.set_sensitive(retry)
+        app.release()
+
+    def work():
+        try:
+            result = run(SWITCH, capture_output=True, text=True)
+        except OSError as error:
+            GLib.idle_add(finish, f"Could not start the switch: {error}", True)
+            return
+        if result.returncode == 0:
+            GLib.idle_add(finish, "Restarting in Android…", False)
+            return
+        lines = (result.stderr or result.stdout or "").strip().splitlines()
+        reason = lines[-1] if lines else f"exit {result.returncode}"
+        GLib.idle_add(finish, f"Still in Linux: {reason}", True)
+
+    thread(target=work).start()
+
 
 def show(app):
     win = Adw.ApplicationWindow(application=app, title="Switch to Android")
@@ -16,16 +51,7 @@ def show(app):
     cancel.connect("clicked", lambda *_: win.close())
     confirm = Gtk.Button(label="Restart in Android", height_request=52)
     confirm.add_css_class("destructive-action")
-    def switch(*_):
-        confirm.set_sensitive(False)
-        try:
-            subprocess.Popen(["pkexec", "/usr/libexec/froggerpro-switch-android"])
-        except OSError as error:
-            page.set_description(str(error))
-            confirm.set_sensitive(True)
-        else:
-            win.close()
-    confirm.connect("clicked", switch)
+    confirm.connect("clicked", lambda *_: start_switch(app, page, confirm))
     box.append(cancel)
     box.append(confirm)
     page.set_child(box)
@@ -33,6 +59,8 @@ def show(app):
     win.present()
     cancel.grab_focus()
 
-app = Adw.Application(application_id="org.froggerpro.bootandroid")
-app.connect("activate", show)
-app.run(None)
+
+if __name__ == "__main__":
+    app = Adw.Application(application_id="org.froggerpro.bootandroid")
+    app.connect("activate", show)
+    app.run(None)
