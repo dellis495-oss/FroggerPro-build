@@ -1,11 +1,95 @@
 from pathlib import Path
+from unittest import mock
 import runpy
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
 import xml.etree.ElementTree as ET
 
 MOBILE = Path(__file__).resolve().parent / "mobile"
+
+
+def load_android_confirm():
+    """Load ryu-android-confirm with stub GTK modules (no display needed)."""
+    gi = types.ModuleType("gi")
+    gi.require_version = lambda *_: None
+    repo = types.ModuleType("gi.repository")
+    repo.Adw = repo.Gtk = types.SimpleNamespace()
+    repo.GLib = types.SimpleNamespace(idle_add=lambda fn, *args: fn(*args))
+    gi.repository = repo
+    with mock.patch.dict(sys.modules, {"gi": gi, "gi.repository": repo}):
+        return runpy.run_path(str(MOBILE / "ryu-android-confirm"))
+
+
+class FakeApp:
+    def __init__(self):
+        self.held = 0
+
+    def hold(self):
+        self.held += 1
+
+    def release(self):
+        self.held -= 1
+
+
+class FakeWidget:
+    def __init__(self):
+        self.description = ""
+        self.sensitive = True
+
+    def set_description(self, text):
+        self.description = text
+
+    def set_sensitive(self, value):
+        self.sensitive = value
+
+
+class AndroidConfirmTests(unittest.TestCase):
+    """pkexec gives up silently if the process that started it exits first.
+
+    Seen on slot b: Popen(pkexec) followed by closing the only window made the
+    Boot Android launcher do nothing, while the same pkexec from a waiting
+    parent switched fine.
+    """
+
+    def setUp(self):
+        self.start = load_android_confirm()["start_switch"]
+        self.app, self.page, self.button = FakeApp(), FakeWidget(), FakeWidget()
+
+    def run_switch(self, result):
+        seen = {}
+        def fake_run(cmd, **kwargs):
+            seen["cmd"] = cmd
+            seen["held_while_running"] = self.app.held
+            seen["button_while_running"] = self.button.sensitive
+            if isinstance(result, Exception):
+                raise result
+            return subprocess.CompletedProcess(cmd, *result)
+        self.start(self.app, self.page, self.button, run=fake_run,
+                   thread=lambda target: types.SimpleNamespace(start=target))
+        return seen
+
+    def test_app_stays_alive_until_pkexec_returns(self):
+        seen = self.run_switch((0, "", ""))
+        self.assertEqual(seen["cmd"], ["pkexec", "/usr/libexec/froggerpro-switch-android"])
+        self.assertEqual(seen["held_while_running"], 1)
+        self.assertFalse(seen["button_while_running"])
+        self.assertEqual(self.app.held, 0)
+        self.assertIn("Restarting", self.page.description)
+
+    def test_refused_authorization_is_shown_and_retry_allowed(self):
+        self.run_switch((126, "", "Error executing command as another user: Not authorized"))
+        self.assertIn("Not authorized", self.page.description)
+        self.assertTrue(self.button.sensitive)
+        self.assertEqual(self.app.held, 0)
+
+    def test_missing_pkexec_is_shown(self):
+        self.run_switch(FileNotFoundError("No such file or directory: 'pkexec'"))
+        self.assertIn("pkexec", self.page.description)
+        self.assertTrue(self.button.sensitive)
+        self.assertEqual(self.app.held, 0)
 
 
 class MobileTests(unittest.TestCase):
