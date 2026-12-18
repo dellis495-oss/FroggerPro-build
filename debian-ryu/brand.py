@@ -94,6 +94,11 @@ color-scheme='prefer-dark'
 show-battery-percentage=true
 [org.gnome.Console]
 font-scale=0.6
+# Leave the power key to Phosh (blank/wake); see nethunter-ryu/brand.py.
+[org.gnome.settings-daemon.plugins.media-keys:Phosh]
+power-static=['']
+[org.gnome.settings-daemon.plugins.power:Phosh]
+power-button-action='nothing'
 [org.gnome.desktop.background]
 picture-uri='{WALLPAPER}'
 picture-uri-dark='{WALLPAPER}'

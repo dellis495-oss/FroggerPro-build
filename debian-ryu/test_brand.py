@@ -48,8 +48,10 @@ class Branding(unittest.TestCase):
                 self.assertGreater((root / dest).stat().st_size, 0)
             info = (root / "etc/machine-info").read_text()
             self.assertIn('HARDWARE_MODEL="Phone (4a) Pro"\n', info)
-            self.assertIn("show-battery-percentage=true",
-                          (root / "usr/share/glib-2.0/schemas/99_ryukaeru.gschema.override").read_text())
+            schema = (root / "usr/share/glib-2.0/schemas/99_ryukaeru.gschema.override").read_text()
+            self.assertIn("show-battery-percentage=true", schema)
+            self.assertIn("power-static=['']", schema)
+            self.assertIn("power-button-action='nothing'", schema)
             self.assertIn("update-locale LANG=en_US.UTF-8", (Path(__file__).with_name("customize.sh")).read_text())
             for path in desktop.glob("*.desktop"):
                 self.assertIn("Name=RyuKaeru", path.read_text())

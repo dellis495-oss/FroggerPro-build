@@ -58,6 +58,9 @@ class NetHunterTests(unittest.TestCase):
             self.assertIn("show-battery-percentage=true", schema)
             # Phosh scale 3 leaves Console ~42 columns; 0.6 fits Kali's 80-column help and TUIs.
             self.assertIn("[org.gnome.Console]\nfont-scale=0.6", schema)
+            # The power key did nothing until gsd stopped grabbing/acting on it.
+            self.assertIn("[org.gnome.settings-daemon.plugins.media-keys:Phosh]\npower-static=['']", schema)
+            self.assertIn("power-button-action='nothing'", schema)
             packages = (FB / "nethunter-ryu/packages").read_text().split()
             for name in ("fonts-noto-core", "fonts-noto-cjk"):  # U+2B7E (keyboard), U+327F (Kali prompt)
                 self.assertIn(name, packages)
