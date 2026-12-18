@@ -13,9 +13,12 @@ BASE_IMAGES = {"boot", "init_boot", "dtbo", "vendor_boot", "pvmfw", "vbmeta",
                "recovery", "vbmeta_system", "vbmeta_vendor"}
 IMAGES = BASE_IMAGES | {"ryu-linux-rootfs"}
 BLOCK = 4096
-# 45 GiB sda14 layout (ryu_linux_layout.py): must match the slot b initramfs lookup exactly.
-RYU_LINUX_BYTES = 11796480 * BLOCK
-RYU_LINUX_PARTS = [(2048, 122880), (124928, 11671547)]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ryu_linux_layout as _layout  # noqa: E402  single source of the sda14 geometry
+# 55 GiB sda14 layout: must match the slot b initramfs lookup exactly.
+RYU_LINUX_BYTES = _layout.DISK_BYTES
+RYU_LINUX_PARTS = [(_layout.BOOT[0], _layout.BOOT[1] - _layout.BOOT[0] + 1),
+                   (_layout.ROOT[0], _layout.ROOT_BLOCKS)]
 
 
 def layout(path):
@@ -81,7 +84,7 @@ def identify(path):
     if layout(path) == "ryu_linux":
         require(image.stat().st_size == RYU_LINUX_BYTES and
                 [(p["start"], p["size"]) for p in (boot, root)] == RYU_LINUX_PARTS,
-                "ryu_linux image does not match the 45 GiB sda14 geometry")
+                f"ryu_linux image does not match the {RYU_LINUX_BYTES >> 30} GiB sda14 geometry")
         require((path / "ryu_linux.img.chunks").is_file(), "Missing ryu_linux.img.chunks")
     with (path / "boot.img").open("rb") as f:
         header = f.read(1580)

@@ -47,7 +47,7 @@ for arg in "$@"; do
             layout=${arg#--layout=} ;;
         --help|-h) echo "Usage: $0 [--plan | --check | --build] [--debian | --nethunter] [--reuse-android] [--clean] [--layout=ryu_linux|super]"
             echo "  --clean   full m clean (deletes out/) before the Android build, after every preflight passes"
-            echo "  --layout  ryu_linux: 45 GiB sda14 partition (NetHunter default); super: ryu_rootfs in super (Debian default)"
+            echo "  --layout  ryu_linux: 55 GiB sda14 partition (NetHunter default); super: ryu_rootfs in super (Debian default)"
             exit 0 ;;
         *) fail "Unknown option: $arg" ;;
     esac
@@ -69,7 +69,7 @@ else
     echo "Read-only donors: $DONOR and $OVERLAY"
 fi
 if [[ $layout == ryu_linux ]]; then
-    echo "Slot b root: 45 GiB ryu_linux partition (sda14), nested GPT, Bluetooth DTB in vendor_boot"
+    echo "Slot b root: 55 GiB ryu_linux partition (sda14), nested GPT, Bluetooth DTB in vendor_boot"
 else
     echo "Slot b root: ryu_rootfs inside super (2,869 MiB)"
 fi
@@ -121,7 +121,7 @@ export BOOT_ID ROOT_ID
 grep -qF "UUID=$ROOT_ID / ext4 " "$HW/etc/fstab" || fail "Mismatched root export"
 grep -qF "UUID=$BOOT_ID /boot ext2 " "$HW/etc/fstab" || fail "Mismatched boot export"
 if [[ $layout == ryu_linux ]]; then
-    # The donor's IDs prove the export pairing above; the 45 GiB partition uses its own.
+    # The donor's IDs prove the export pairing above; the 55 GiB partition uses its own.
     read -r BOOT_ID ROOT_ID blocks <<< "$(python3 "$FB/ryu_linux_layout.py" --geometry)"
     export BOOT_ID ROOT_ID PMOS_BOOT_UUID=$BOOT_ID PMOS_ROOT_UUID=$ROOT_ID
     echo "$BT_DTB_SHA256  $BT_DTB" | sha256sum -c --quiet || fail "Bluetooth DTB missing or changed: $BT_DTB"

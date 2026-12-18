@@ -76,14 +76,16 @@ frogger-build/nethunter-ryu/stage-slotb-hw.sh --pull   # slot b booted, USB SSH 
 frogger-build/nethunter-ryu/stage-slotb-hw.sh          # offline check (also run by inputs.sh)
 ```
 
-## 45 GiB `ryu_linux` layout (default for `--nethunter`)
+## 55 GiB `ryu_linux` layout (default for `--nethunter`)
 
-`combined-build-only.sh --nethunter` now builds for the 45 GiB `ryu_linux` partition (sda14) slot b uses since
-2026-12-17 (`--layout=super` keeps the old 2,869 MiB `ryu_rootfs` in super). `ryu_linux_layout.py` writes
-`ryu_linux.img` (nested GPT: 480 MiB `pmOS_boot` `70478245-…`, 44.5 GiB `pmOS_root` `2898a9c9-…`), its 64 MiB
-chunk sums and `ryu_linux.simg`; `pack-boot-images.sh` puts those UUIDs on the boot command line and the pinned
-Bluetooth DTB (`dualboot-45g/bt-dtb/dtb.slow`) in `vendor_boot`. `flash-dualboot-clean.sh` then builds super with
-Android only, checks the phone's `ryu_linux` is 45 GiB, and flashes the sparse image. Afterwards, from Android:
+`combined-build-only.sh --nethunter` builds for the `ryu_linux` partition (sda14). Slot b used 45 GiB from
+2026-12-17; the layout is now 55 GiB (room for `kali-linux-everything`), which needs the one-time grow in
+`dualboot-45g/grow-55g/README.md` (wipes userdata). `--layout=super` keeps the old 2,869 MiB `ryu_rootfs` in super.
+`ryu_linux_layout.py` is the only place the size lives (`--bytes`); it writes `ryu_linux.img` (nested GPT:
+480 MiB `pmOS_boot` `70478245-…`, 54.5 GiB `pmOS_root` `2898a9c9-…`), its 64 MiB chunk sums and `ryu_linux.simg`;
+`pack-boot-images.sh` puts those UUIDs on the boot command line and the pinned Bluetooth DTB
+(`dualboot-45g/bt-dtb/dtb.slow`) in `vendor_boot`. `flash-dualboot-clean.sh` then builds super with Android only,
+checks the phone's `ryu_linux` is 55 GiB, and flashes the sparse image. Afterwards, from Android:
 
 ```bash
 frogger-build/verify-ryu-linux.sh <bundle>            # read-only, chunk by chunk

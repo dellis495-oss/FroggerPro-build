@@ -1,4 +1,4 @@
-"""Offline tests for the 45 GiB ryu_linux slot b layout (no device, no donor image)."""
+"""Offline tests for the 55 GiB ryu_linux slot b layout (no device, no donor image)."""
 import struct
 import subprocess
 import sys
@@ -16,11 +16,12 @@ import ryu_linux_layout as layout  # noqa: E402
 
 class RyuLinuxLayout(unittest.TestCase):
     def test_geometry_matches_live_partition(self):
-        # sda14 49594112-61390591 (4 KiB LBAs) and the nested table slot b boots from.
-        self.assertEqual(layout.DISK_BLOCKS, 61390591 - 49594112 + 1)
+        # sda14 46972672-61390591 (4 KiB LBAs, 55 GiB) and the nested table slot b boots from.
+        self.assertEqual(layout.DISK_BLOCKS, 61390591 - 46972672 + 1)
+        self.assertEqual(layout.DISK_BYTES, 55 * 2**30)
         self.assertEqual(layout.BOOT, (2048, 124927))
-        self.assertEqual(layout.ROOT, (124928, 11796474))
-        self.assertEqual(layout.ROOT_BLOCKS, 11671547)
+        self.assertEqual(layout.ROOT, (124928, 14417914))
+        self.assertEqual(layout.ROOT_BLOCKS, 14292987)
         self.assertEqual(bundle.RYU_LINUX_BYTES, layout.DISK_BYTES)
         self.assertEqual(bundle.RYU_LINUX_PARTS,
                          [(layout.BOOT[0], layout.BOOT[1] - layout.BOOT[0] + 1),
@@ -28,6 +29,9 @@ class RyuLinuxLayout(unittest.TestCase):
         out = subprocess.run([sys.executable, FB / "ryu_linux_layout.py", "--geometry"],
                              capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual(out, [layout.BOOT_ID, layout.ROOT_ID, str(layout.ROOT_BLOCKS)])
+        out = subprocess.run([sys.executable, FB / "ryu_linux_layout.py", "--bytes"],
+                             capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(out, [str(55 * 2**30)])
 
     def test_gpt_tables_are_valid(self):
         start, end = layout.gpt_tables(uuid.uuid5(uuid.NAMESPACE_URL, "test"))

@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
-"""Slot b on the 45 GiB `ryu_linux` partition (sda14), outside Android's super.
+"""Slot b on the 55 GiB `ryu_linux` partition (sda14), outside Android's super.
 
 The partition holds a nested GPT, like the donor image inside super, so the unchanged
 postmarketOS initramfs (mount_subpartitions + blkid --uuid) finds it:
   p1  LBA 2048-124927       480 MiB  ext2 pmOS_boot  70478245-61e2-42e9-a745-635c89acd588
-  p2  LBA 124928-11796474   44.5 GiB ext4 pmOS_root  2898a9c9-7ad5-4020-9e36-1e75bbb711aa
-Geometry and UUIDs match what slot b runs since 2026-12-17 (dualboot-45g/).
+  p2  LBA 124928-14417914   54.5 GiB ext4 pmOS_root  2898a9c9-7ad5-4020-9e36-1e75bbb711aa
+UUIDs match what slot b runs since 2026-12-17 (dualboot-45g/). The partition grew from
+45 to 55 GiB (sda14 46972672-61390591, userdata shrunk 10 GiB; dualboot-45g/grow-55g/).
 
   ryu_linux_layout.py --geometry                       print BOOT_ID ROOT_ID root-blocks
+  ryu_linux_layout.py --bytes                          print the partition size in bytes
   ryu_linux_layout.py --assemble DONOR ROOT NEW        write NEW (+ NEW.chunks) from the
         verified donor's boot filesystem and a root ext4 of exactly the p2 size
   ryu_linux_layout.py --verify IMG                     check GPT, filesystems, chunk sums
@@ -27,11 +29,11 @@ import zlib
 from pathlib import Path
 
 BLOCK = 4096
-DISK_BLOCKS = 11796480                 # sda14 ryu_linux, 45 GiB
+DISK_BLOCKS = 55 * 2**30 // 4096       # sda14 ryu_linux, 55 GiB (14417920 blocks)
 DISK_BYTES = DISK_BLOCKS * BLOCK
 BOOT = (2048, 124927)
 ROOT = (124928, DISK_BLOCKS - 6)       # last usable LBA: backup entries take 4, header 1
-ROOT_BLOCKS = ROOT[1] - ROOT[0] + 1    # 11671547
+ROOT_BLOCKS = ROOT[1] - ROOT[0] + 1    # 14292987
 BOOT_ID = "70478245-61e2-42e9-a745-635c89acd588"
 ROOT_ID = "2898a9c9-7ad5-4020-9e36-1e75bbb711aa"
 DONOR_BOOT = (2048, 124927)            # pmOS_boot inside the 3.5 GB donor image
@@ -190,11 +192,14 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--geometry", action="store_true")
+    g.add_argument("--bytes", action="store_true")
     g.add_argument("--assemble", nargs=3, type=Path, metavar=("DONOR", "ROOT", "NEW"))
     g.add_argument("--verify", type=Path, metavar="IMG")
     a = p.parse_args()
     if a.geometry:
         print(BOOT_ID, ROOT_ID, ROOT_BLOCKS)
+    elif a.bytes:
+        print(DISK_BYTES)
     elif a.assemble:
         assemble(*a.assemble)
     else:
