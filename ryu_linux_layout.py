@@ -173,7 +173,7 @@ def assemble(donor, root, new):
         subprocess.run(["e2fsck", "-fn", str(bootfs)], check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["tune2fs", "-U", BOOT_ID, str(bootfs)], check=True, stdout=subprocess.DEVNULL)
         start, end = gpt_tables(uuid.uuid5(uuid.NAMESPACE_URL, "froggerpro:ryu_linux"))
-        with new.open("xb") as out, bootfs.open("rb") as b, root.open("rb") as r:
+        with new.open("xb+") as out, bootfs.open("rb") as b, root.open("rb") as r:
             out.truncate(DISK_BYTES)
             out.write(start)
             out.seek(BOOT[0] * BLOCK)
