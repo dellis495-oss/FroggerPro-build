@@ -131,9 +131,6 @@ check_android() {
     for file in "$ROM_OUT"/{vbmeta,pvmfw,recovery}.img "$TOP"/out/host/linux-x86/bin/{mkbootimg,unpack_bootimg,avbtool}; do
         [[ -s $file ]] || fail "Missing Android output: $file"
     done
-    # img2simg comes from the Android build (m img2simg), so check it with the other outputs:
-    # a preflight check would always fail after --clean has deleted out/.
-    [[ $layout != ryu_linux || -x $TOP/out/host/linux-x86/bin/img2simg ]] || fail "Missing Android host tool: img2simg"
     # ryu_linux keeps Linux out of super, so only the super layout has a shared budget.
     [[ $layout == ryu_linux ]] || python3 "$DEBIAN_CFG/layout.py" "$DONOR" --android "$ROM_OUT"
 }
@@ -237,7 +234,8 @@ candidate=$RUN/$distro.partial
 bash "$LINUX/pack-boot-images.sh" "$WORK/export" "$candidate"
 if [[ $layout == ryu_linux ]]; then
     python3 "$FB/ryu_linux_layout.py" --assemble "$DONOR" "$WORK/root.ext4" "$candidate/ryu_linux.img"
-    "$TOP/out/host/linux-x86/bin/img2simg" "$candidate/ryu_linux.img" "$candidate/ryu_linux.simg"
+    # Not img2simg: the bootloader writes its FILL chunks wrongly (ext4 bitmaps arrived as zeros).
+    python3 "$FB/ryu_linux_layout.py" --simg "$candidate/ryu_linux.img" "$candidate/ryu_linux.simg"
     rootimg=ryu_linux
 else
     python3 "$DEBIAN_CFG/layout.py" "$DONOR" --android "$ROM_OUT" --assemble "$WORK/root.ext4" "$candidate/ryu-linux-rootfs.img"

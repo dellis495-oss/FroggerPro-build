@@ -15,6 +15,7 @@ UUIDs match what slot b runs since 2026-12-17 (dualboot-45g/). The partition gre
   ryu_linux_layout.py --assemble DONOR ROOT NEW        write NEW (+ NEW.chunks) from the
         verified donor's boot filesystem and a root ext4 of exactly the p2 size
   ryu_linux_layout.py --verify IMG                     check GPT, filesystems, chunk sums
+  ryu_linux_layout.py --simg IMG OUT                   sparse image without FILL chunks
 """
 import argparse
 import hashlib
@@ -131,6 +132,53 @@ def same_data(src, dst, offset):
     return True
 
 
+SPARSE_MAGIC = 0xED26FF3A
+CHUNK_RAW, CHUNK_DONT_CARE = 0xCAC1, 0xCAC3
+
+
+def write_simg(img, out, max_raw=64 * 2**20):
+    """Android sparse image of img with RAW and DONT_CARE chunks only, never FILL.
+
+    The FroggerPro bootloader writes FILL chunks wrongly (2026-12-17: img2simg's
+    0xffffffff fills for ext4 block bitmaps arrived as zeros), so data is always RAW.
+    Holes become DONT_CARE: the filesystem never reads them.
+    """
+    with open(img, "rb") as f, open(out, "wb") as o:
+        fd = f.fileno()
+        size = os.fstat(fd).st_size
+        require(size % BLOCK == 0, "image size is not a whole number of blocks")
+        chunks = []                      # (type, first_block, blocks)
+        pos = 0
+        for data, hole in data_ranges(fd):
+            data, hole = data // BLOCK * BLOCK, min(-(-hole // BLOCK) * BLOCK, size)
+            if data < pos:               # overlap after rounding to blocks
+                data = pos
+            if data > pos:
+                chunks.append((CHUNK_DONT_CARE, pos // BLOCK, (data - pos) // BLOCK))
+            while data < hole:
+                n = min(hole - data, max_raw)
+                chunks.append((CHUNK_RAW, data // BLOCK, n // BLOCK))
+                data += n
+            pos = max(pos, hole)
+        if pos < size:
+            chunks.append((CHUNK_DONT_CARE, pos // BLOCK, (size - pos) // BLOCK))
+        o.write(struct.pack("<IHHHHIIII", SPARSE_MAGIC, 1, 0, 28, 12, BLOCK,
+                            size // BLOCK, len(chunks), 0))
+        for kind, first, blocks in chunks:
+            if kind == CHUNK_RAW:
+                o.write(struct.pack("<HHII", kind, 0, blocks, 12 + blocks * BLOCK))
+                left, at = blocks * BLOCK, first * BLOCK
+                while left:
+                    piece = os.pread(fd, min(left, 8 * 2**20), at)
+                    require(piece, "short read")
+                    o.write(piece)
+                    left -= len(piece)
+                    at += len(piece)
+            else:
+                o.write(struct.pack("<HHII", kind, 0, blocks, 12))
+    return chunks
+
+
 def chunk_sums(path):
     """sha256 per 64 MiB chunk; all-hole chunks are hashed as zeros without reading."""
     lines = []
@@ -224,11 +272,17 @@ def main():
     g.add_argument("--bytes", action="store_true")
     g.add_argument("--assemble", nargs=3, type=Path, metavar=("DONOR", "ROOT", "NEW"))
     g.add_argument("--verify", type=Path, metavar="IMG")
+    g.add_argument("--simg", nargs=2, type=Path, metavar=("IMG", "OUT"),
+                   help="sparse image with RAW/DONT_CARE chunks only (no FILL)")
     a = p.parse_args()
     if a.geometry:
         print(BOOT_ID, ROOT_ID, ROOT_BLOCKS)
     elif a.bytes:
         print(DISK_BYTES)
+    elif a.simg:
+        chunks = write_simg(*a.simg)
+        raw = sum(b for k, _, b in chunks if k == CHUNK_RAW) * BLOCK
+        print(f"{a.simg[1]}: {len(chunks)} chunks, {raw >> 20} MiB raw, no FILL")
     elif a.assemble:
         assemble(*a.assemble)
     else:
