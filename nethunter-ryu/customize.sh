@@ -273,7 +273,7 @@ systemctl --root="$r" mask lightdm.service plymouth-start.service plymouth-quit.
 systemctl --root="$r" disable ssh.service || true
 systemctl --root="$r" enable phosh.service seatd.service NetworkManager.service systemd-resolved.service \
     bluetooth.service msm-firmware-loader.service msm-firmware-loader-unpack.service \
-    froggerpro-wifi.service ryu-adsp.service ryu-ids.timer
+    froggerpro-wifi.service ryu-adsp.service ryu-ids.timer ryu-posture.service
 # Hardware kits. ryu-mobile-data stays off: start it by hand (or enable it) once the APN fits.
 systemctl --root="$r" enable rmtfs.service tqftpserv.service ModemManager.service ryu-modem.service \
     ryu-bt.service ryu-audiopd.service ryu-agm.service ryu-mark-boot-successful.service

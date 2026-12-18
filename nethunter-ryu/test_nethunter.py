@@ -141,6 +141,8 @@ class NetHunterTests(unittest.TestCase):
                      "ryu-audiopd.service", "ryu-agm.service", "ryu-mark-boot-successful.service"):
             self.assertIn(unit, hook.split("# Hardware kits.", 1)[1])
         self.assertNotIn("enable ryu-mobile-data", hook)
+        # A posture chosen in RyuHeart (ryu-mode set) must come back after a reboot.
+        self.assertIn("ryu-posture.service", hook.split("systemctl --root=\"$r\" enable phosh.service", 1)[1].split("\n# ", 1)[0])
         self.assertIn("plugdev,audio ryu", hook)
         packages = (cfg / "packages").read_text().split()
         for name in ("rmtfs", "tqftpserv", "modemmanager", "hexagonrpcd", "libssc2", "iio-sensor-proxy",
