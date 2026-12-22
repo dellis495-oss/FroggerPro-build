@@ -77,6 +77,29 @@ class NetHunterTests(unittest.TestCase):
             for name in ("ryu-control", "kaeru-osint", "ryu-pair"):
                 self.assertIn("RyuKaeru", (root / "usr/bin" / name).read_text())
 
+    def test_plain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for folder in ("etc", "usr/lib", "usr/share/glib-2.0/schemas"):
+                (root / folder).mkdir(parents=True)
+            (root / "usr/lib/os-release").write_text('PRETTY_NAME="Kali GNU/Linux Rolling"\nID=kali\n')
+            (root / "etc/os-release").symlink_to("../usr/lib/os-release")
+            with patch.dict(os.environ, MMDEBSTRAP_HOOK="customize"):
+                brand.install_plain(root)
+            self.assertEqual((root / "etc/hostname").read_text(), "kali\n")
+            self.assertTrue((root / "etc/os-release").is_symlink())
+            for path in root.rglob("*"):
+                if path.is_file():
+                    self.assertNotRegex(path.read_text().lower(), r"kaeru|ryu", str(path))
+            schema = (root / "usr/share/glib-2.0/schemas/99_froggerpro.gschema.override").read_text()
+            for need in ("idle-delay=0", "power-button-action='nothing'", "power-static=['']"):
+                self.assertIn(need, schema)
+        script = FB / "combined-build-only.sh"
+        plan = subprocess.run(["bash", script, "--nethunter", "--plain"], text=True, capture_output=True)
+        self.assertIn("plain Kali NetHunter Pro (user kali", plan.stdout)
+        bad = subprocess.run(["bash", script, "--debian", "--plain"], text=True, capture_output=True)
+        self.assertNotEqual(bad.returncode, 0)
+
     def test_phosh_session(self):
         cfg = FB / "nethunter-ryu"
         dropin = (cfg / "logind-session.conf").read_text()
@@ -86,14 +109,14 @@ class NetHunterTests(unittest.TestCase):
         hook = (cfg / "customize.sh").read_text()
         self.assertLess(hook.index('$WORK/logind-session.conf'),
                         hook.index('rm -rf -- "$r/tmp/ryukaeru-input"'))
-        self.assertIn('var/lib/systemd/linger/ryu', hook)
+        self.assertIn('var/lib/systemd/linger/$LINUX_USER', hook)
         self.assertIn('disable lightdm.service', hook)
 
     def test_slotb_live_fixes(self):
         hook = (FB / "nethunter-ryu/customize.sh").read_text()
         self.assertIn("mask lightdm.service plymouth-start.service plymouth-quit.service", hook)
         self.assertIn("SystemMaxUse=512M", hook)
-        self.assertIn("pstore.conf.d/70-ryukaeru.conf", hook)
+        self.assertIn("pstore.conf.d/70-$TAG.conf", hook)
         self.assertIn('ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, 1"', hook)
         self.assertIn('pidns = "host"', hook)
         self.assertIn('mount_program = "/usr/bin/fuse-overlayfs"', hook)
@@ -164,7 +187,7 @@ class NetHunterTests(unittest.TestCase):
         self.assertNotIn("enable ryu-mobile-data", hook)
         # A posture chosen in RyuHeart (ryu-mode set) must come back after a reboot.
         self.assertIn("ryu-posture.service", hook.split("systemctl --root=\"$r\" enable phosh.service", 1)[1].split("\n# ", 1)[0])
-        self.assertIn("plugdev,audio ryu", hook)
+        self.assertIn('plugdev,audio "$LINUX_USER"', hook)
         packages = (cfg / "packages").read_text().split()
         for name in ("rmtfs", "tqftpserv", "modemmanager", "hexagonrpcd", "libssc2", "iio-sensor-proxy",
                      "libtinyalsa2", "android-libcutils", "python3-dbus", "wireplumber"):

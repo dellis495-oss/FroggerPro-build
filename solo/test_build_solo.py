@@ -29,6 +29,13 @@ class BuildSolo(unittest.TestCase):
             self.assertNotIn("not found", solo.run("debugfs", "-R", f"stat {keep}", img))
             solo.remove_android_switch(img)     # already gone: still fine
 
+    def test_product_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "run" / "nethunter"
+            src.mkdir(parents=True)
+            (src / "PRODUCT.txt").write_text("Kali NetHunter Pro · FroggerPro\nKernel x\n")
+            self.assertEqual(solo.product(src).splitlines()[0], "Kali NetHunter Pro SOLO (no Android) - FroggerPro")
+
 
 if __name__ == "__main__":
     unittest.main()

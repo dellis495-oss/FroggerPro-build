@@ -11,6 +11,13 @@ Builds a full **Kali NetHunter Pro** Slot B dual-boot image alongside **RyuKaeru
 | `frogger-build/flash-dualboot-clean.sh --nethunter --check` | Offline dual-boot preflight for latest NetHunter Pro bundle |
 | `frogger-build/flash-dualboot-clean.sh --nethunter --flash` | Flash Android (Slot A) + NetHunter Pro (Slot B) |
 
+## Plain NetHunter Pro
+
+Add `--plain` for stock NetHunter Pro: user and hostname `kali`, Kali's own name, look and login
+text. It leaves out RyuHeart, KaeruOSINT, RyuKaeru Tools, the artwork, the hardening settings and the
+Android switch. Hardware support stays, and some of its services keep internal `ryu-` names. Meant for
+the solo image (`solo/build-solo.py`). The password is still chosen at build time, never upstream's `1234`.
+
 ## What is included
 
 * **Base OS**: Kali Rolling (`kali-rolling`, `arm64`) bootstrapped unprivileged via `mmdebstrap --mode=unshare` using `kali-nethunter-pro/kali-archive-keyring.gpg`.
