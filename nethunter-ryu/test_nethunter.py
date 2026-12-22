@@ -110,6 +110,27 @@ class NetHunterTests(unittest.TestCase):
         self.assertNotIn("DisableSandbox\n", box)
         self.assertIn("VALIDSIG $ALARM_KEY", box)
 
+    def test_mobile_data_sets_dns(self):
+        tool = FB / "nethunter-ryu/hw/rootfs/usr/local/sbin/ryu-mobile-data"
+        settings = ("        IPv4 address: 10.1.2.3\n    IPv4 subnet mask: 255.255.255.248\n"
+                    "    IPv4 primary DNS: 10.177.0.34\n  IPv4 secondary DNS: 10.177.0.210\n"
+                    "                 MTU: 1436\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / "log"
+            for name in ("ip", "resolvectl", "python3"):
+                (tmp / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\n')
+                (tmp / name).chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "RYU_STATE": str(tmp)}
+            for text, servers in ((settings, True), (settings.replace("DNS", "XXX"), False)):
+                log.write_text("")
+                (tmp / "settings").write_text(text)
+                r = subprocess.run(["sh", str(tool), "addr"], env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("ip addr replace 10.1.2.3/30 dev rmnet_data0", log.read_text())
+                self.assertEqual("resolvectl dns rmnet_data0 10.177.0.34 10.177.0.210" in log.read_text(), servers)
+                self.assertEqual("no DNS" in r.stderr, not servers)
+
     def test_hardware_kits(self):
         cfg = FB / "nethunter-ryu"
         rootfs = cfg / "hw/rootfs"

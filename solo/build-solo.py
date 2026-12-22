@@ -25,7 +25,11 @@ CHUNK_BLOCKS = L.CHUNK // L.BLOCK
 SOLO_BLOCKS = USERDATA_BLOCKS // CHUNK_BLOCKS * CHUNK_BLOCKS   # whole 64 MiB chunks
 BOOT_IMAGES = ("boot", "init_boot", "vendor_boot", "dtbo", "pvmfw", "recovery",
                "vbmeta", "vbmeta_system", "vbmeta_vendor")
-SWITCH = "/usr/libexec/froggerpro-switch-android"   # would boot an empty slot a
+ANDROID_SWITCH = (                             # would boot an empty slot a
+    "/usr/libexec/froggerpro-switch-android",
+    "/usr/bin/ryu-android-confirm",
+    "/usr/share/applications/org.froggerpro.bootandroid.desktop",
+)
 
 
 def run(*cmd, ok=(0,)):
@@ -51,6 +55,13 @@ def clone_range(src, dst, src_off, length, dst_off):
             L.require(n > 0, "short copy")
             data += n
         pos = hole
+
+
+def remove_android_switch(root):
+    """No Android on a solo phone: drop the switch and the launcher that calls it."""
+    for path in ANDROID_SWITCH:
+        run("debugfs", "-w", "-R", f"rm {path}", root)
+        L.require("not found" in run("debugfs", "-R", f"stat {path}", root), f"{path} still present")
 
 
 def set_geometry(blocks):
@@ -84,8 +95,7 @@ def main(argv):
     with raw.open("rb") as s, root.open("wb") as d:
         d.truncate(old_len)
         clone_range(s, d, old_root, old_len, 0)
-    run("debugfs", "-w", "-R", f"rm {SWITCH}", root)
-    L.require("not found" in run("debugfs", "-R", f"stat {SWITCH}", root), "Android switch still present")
+    remove_android_switch(root)
     run("e2fsck", "-fy", root, ok=(0, 1))
     os.truncate(root, L.ROOT_BLOCKS * L.BLOCK)
     run("resize2fs", root, L.ROOT_BLOCKS)

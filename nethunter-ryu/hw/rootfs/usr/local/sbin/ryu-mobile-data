@@ -10,13 +10,13 @@
 #   ipa    rmnet_ipa0 ioctls: egress MAP, ingress MAP+deagg, ADD_MUX_CHANNEL (mux 1, rmnet_data0)
 #   link   rmnet_core link rmnet_data0 (mux 1) on rmnet_ipa0, both up
 #   call   QMI WDS bind-mux-data-port + start-network (APN), read settings
-#   addr   put the IPv4 address on rmnet_data0 (no default route)
+#   addr   IPv4 address, fallback default route (metric 700) and DNS on rmnet_data0
 #   down   stop network, delete rmnet_data0
 set -eu
 APN=${RYU_APN:-wholesale}
 MUX=1
 Q="qmicli -d qrtr://0 --device-open-proxy"
-STATE=/run/ryu-mobile-data
+STATE=${RYU_STATE:-/run/ryu-mobile-data}
 mkdir -p $STATE
 
 ipa_ext() { # sub-cmd, packed-args (python struct expression)
@@ -69,6 +69,15 @@ addr)
     ip rule add from $A table 700 pref 700
     ip route replace default dev rmnet_data0 table 700
     ip route replace default dev rmnet_data0 metric 700
+    # NetworkManager does not manage this link, so give systemd-resolved the carrier's
+    # DNS here. Without it names stop resolving as soon as Wi-Fi is off.
+    D=$(sed -n "s/.*IPv4 [a-z]* DNS: *//p" $STATE/settings)
+    if [ -n "$D" ]; then
+        resolvectl dns rmnet_data0 $D && resolvectl default-route rmnet_data0 yes ||
+            echo "warning: could not set DNS on rmnet_data0" >&2
+    else
+        echo "warning: the carrier sent no DNS servers" >&2
+    fi
     # keep the IPA clock voted while data is up (netmgrd does the same)
     ipa_ext 20 'struct.pack("<I",0)' >/dev/null ;;
 down)
