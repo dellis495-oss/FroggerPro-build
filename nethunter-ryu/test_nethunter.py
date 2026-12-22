@@ -116,6 +116,9 @@ class NetHunterTests(unittest.TestCase):
         hook = (FB / "nethunter-ryu/customize.sh").read_text()
         self.assertIn("mask lightdm.service plymouth-start.service plymouth-quit.service", hook)
         self.assertIn("SystemMaxUse=512M", hook)
+        # The clock starts weeks behind, so an age limit deletes the log of the start itself.
+        self.assertNotIn("MaxRetentionSec=", hook)
+        self.assertIn('touch "$r/usr/lib/clock-epoch"', hook)
         self.assertIn("pstore.conf.d/70-$TAG.conf", hook)
         self.assertIn('ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, 1"', hook)
         self.assertIn('pidns = "host"', hook)
