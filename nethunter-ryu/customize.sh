@@ -365,7 +365,7 @@ systemctl --root="$r" enable phosh.service seatd.service NetworkManager.service 
 (( PLAIN )) || systemctl --root="$r" enable ryu-ids.timer ryu-posture.service
 # Hardware kits. ryu-mobile-data stays off: start it by hand (or enable it) once the APN fits.
 systemctl --root="$r" enable rmtfs.service tqftpserv.service ModemManager.service ryu-modem.service \
-    ryu-bt.service ryu-audiopd.service ryu-agm.service ryu-mark-boot-successful.service
+    ryu-bt.service ryu-audiopd.service ryu-agm.service ryu-haptics.service ryu-mark-boot-successful.service
 systemctl --root="$r" add-wants sysinit.target hexagonrpcd.service
 systemctl --root="$r" --global enable ryu-call-audio.service
 systemctl --root="$r" set-default graphical.target

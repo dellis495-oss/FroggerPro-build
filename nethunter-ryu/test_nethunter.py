@@ -1,4 +1,7 @@
 """Offline unit tests for the RyuKaeru NetHunter Pro build configuration."""
+import types
+import runpy
+import ctypes
 import os
 from pathlib import Path
 import shutil
@@ -195,6 +198,50 @@ class NetHunterTests(unittest.TestCase):
         for name in ("rmtfs", "tqftpserv", "modemmanager", "hexagonrpcd", "libssc2", "iio-sensor-proxy",
                      "libtinyalsa2", "android-libcutils", "python3-dbus", "wireplumber"):
             self.assertIn(name, packages)
+
+    def test_haptics(self):
+        """feedbackd needs a force-feedback device; the RT6010 driver has none."""
+        cfg = Path(__file__).parent
+        path = cfg / "hw/rootfs/usr/libexec/ryu-haptics"
+        self.assertTrue(path.stat().st_mode & 0o111)
+        haptics = types.SimpleNamespace(**runpy.run_path(str(path)))
+        rule = (cfg / "hw/rootfs/etc/udev/rules.d/72-ryu-haptics.rules").read_text()
+        self.assertIn(f'ATTRS{{name}}=="{haptics.NAME.decode()}"', rule)
+        self.assertIn('ENV{FEEDBACKD_TYPE}="vibra"', rule)
+        self.assertIn("ryu-haptics.service", (cfg / "customize.sh").read_text())
+        # Sizes from linux/uinput.h on 64-bit; a wrong one makes every upload fail.
+        self.assertEqual((ctypes.sizeof(haptics.Effect), ctypes.sizeof(haptics.Upload), ctypes.sizeof(haptics.Erase)),
+                         (48, 104, 12))
+
+        effect = haptics.Effect(type=haptics.FF_RUMBLE)
+        effect.u[0] = 0x8000
+        self.assertAlmostEqual(effect.strength(), 0.5, places=3)
+        effect = haptics.Effect(type=haptics.FF_PERIODIC)
+        effect.u[0] = 0x4000 << 32
+        self.assertAlmostEqual(effect.strength(), 0.5, places=3)
+
+        now, sent = [0.0], []
+        motor = types.SimpleNamespace(frequency=170.0, play=lambda b: sent.append(len(b)), stop=lambda: sent.append("stop"))
+        player = haptics.Player(motor, clock=lambda: now[0])
+        self.assertIsNone(player.tick())
+        player.start(500, 1.0)
+        while (wait := player.tick()) is not None:
+            now[0] += wait
+        self.assertEqual(sent, [1020, 1020, 960, "stop"])
+        self.assertAlmostEqual(now[0], 0.5)
+        sent.clear()
+        player.start(0, 1.0)  # "forever" is capped
+        while (wait := player.tick()) is not None:
+            now[0] += wait
+        self.assertEqual(sum(sent[:-1]), haptics.MAX_MS * haptics.RATE // 1000)
+        sent.clear()
+        player.start(1000, 1.0)
+        player.tick()
+        player.stop()
+        self.assertEqual(sent, [1020, "stop"])
+        self.assertIsNone(player.tick())
+        samples = [b - 256 if b > 127 else b for b in haptics.tone(1020, 170.0, 0.5)]
+        self.assertTrue(62 <= max(samples) <= 64)
 
     def test_stage_check_refuses_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
