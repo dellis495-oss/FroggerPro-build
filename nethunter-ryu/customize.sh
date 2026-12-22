@@ -141,6 +141,9 @@ else
     sh "$WORK/mobile/install.sh" "$r"
     RYU_STAGE="$r" python3 "$WORK/ryukaeru-tools.py" --stage
 fi
+# The phone has no usable clock at power-on. systemd never starts earlier than this file's date;
+# without it the clock began at systemd's own release date and jumped weeks once the network was up.
+touch "$r/usr/lib/clock-epoch"
 install -d "$r/etc/systemd/journald.conf.d"
 cat > "$r/etc/systemd/journald.conf.d/70-$TAG.conf" <<'JOURNAL'
 [Journal]
@@ -150,7 +153,6 @@ Storage=persistent
 SystemMaxUse=512M
 SystemMaxFileSize=64M
 SystemKeepFree=2G
-MaxRetentionSec=1month
 SyncIntervalSec=30s
 JOURNAL
 install -Dm644 /dev/stdin "$r/etc/systemd/pstore.conf.d/70-$TAG.conf" <<'PSTORE'
