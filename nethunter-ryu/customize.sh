@@ -184,6 +184,21 @@ mount_program = "/usr/bin/fuse-overlayfs"
 mountopt = "nodev"
 STORAGE
 fi
+# Flatpak needs PID and user namespaces, and Kali publishes no app catalogue, so without them
+# GNOME Software is an empty window. Hide it; the App store button installs Kali packages.
+# A launcher in /usr/local wins over the packaged one and survives package updates.
+if (( ! KERNEL_NS )); then
+    install -Dm644 /dev/stdin "$r/usr/local/share/applications/org.gnome.Software.desktop" <<'HIDE'
+[Desktop Entry]
+Type=Application
+Name=Software
+Exec=gnome-software
+NoDisplay=true
+HIDE
+fi
+install -d "$r/usr/local/share/applications"
+sed 's/^Name=hijacker$/Name=Hijacker/' "$r/usr/share/applications/hijacker.desktop" \
+    > "$r/usr/local/share/applications/hijacker.desktop"
 printf 'UUID=%s / ext4 defaults 0 1\nUUID=%s /boot ext2 ro,nodev,nosuid,noexec 0 2\n' \
     "$ROOT_ID" "$BOOT_ID" > "$r/etc/fstab"
 
@@ -225,6 +240,10 @@ glib-compile-schemas --strict --dry-run "$check"
 rm -f "$check"/*.xml "$check/99_$TAG.gschema.override"
 rmdir "$check"
 glib-compile-schemas "$schemas"
+# kali-defaults names a "local" dconf database but nothing creates it: every app warned.
+install -d /etc/dconf/db/local.d
+dconf update
+test -s /etc/dconf/db/local
 export GSETTINGS_BACKEND=memory XDG_CURRENT_DESKTOP=Phosh:GNOME
 test "$(gsettings get org.gnome.desktop.session idle-delay)" = "uint32 0"
 for source in battery ac; do
