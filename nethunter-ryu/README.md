@@ -1,6 +1,6 @@
 # FroggerPro RyuKaeru NetHunter Pro (Kali Rolling ARM64 + Phosh)
 
-Builds a lean **Kali NetHunter Pro** Slot B dual-boot image alongside **RyuKaeru Android (Slot A)** using the working FroggerPro `6.6.143-4k-ryu` kernel, hardware services, Phosh/seatd display drop-ins, and signed AVB boot chain. The existing `debian-ryu` target remains untouched.
+Builds a full **Kali NetHunter Pro** Slot B dual-boot image alongside **RyuKaeru Android (Slot A)** using the working FroggerPro `6.6.143-4k-ryu` kernel, hardware services, Phosh/seatd display drop-ins, and signed AVB boot chain. The existing `debian-ryu` target remains untouched.
 
 | Command | Effect |
 | --- | --- |
@@ -15,14 +15,15 @@ Builds a lean **Kali NetHunter Pro** Slot B dual-boot image alongside **RyuKaeru
 
 * **Base OS**: Kali Rolling (`kali-rolling`, `arm64`) bootstrapped unprivileged via `mmdebstrap --mode=unshare` using `kali-nethunter-pro/kali-archive-keyring.gpg`.
 * **NetHunter Pro mobile apps** (from the pinned `fossfrog` repo at `Pin-Priority: 100`): `nethunter`, `hijacker`, `kalitorify`, `network-scanner`, plus the NetHunter Pro Squeekboard terminal keyboard layout (`us.yaml`).
-* **Lean pentest toolkit**: `kali-linux-core`, `aircrack-ng`, `hcxdumptool`, `hcxtools`, `mdk4`, `macchanger`, `wifite`, `reaver`, `bully`, `nmap`, `masscan`, `tcpdump`, `tshark`, `socat`, `netcat-traditional`, `hydra`, `sqlmap`, `ffuf`, `responder`, `impacket-scripts`, `python3-scapy`, `iw`, `wireless-tools`, `net-tools`, `iptables`, `git`.
+* **Full Kali toolset**: `kali-linux-everything` and `kali-linux-nethunter` (about 2,900 packages and 30 GiB on top of the base; the root uses about 32 of 54 GiB), plus the explicit tools that were here before: `aircrack-ng`, `hcxdumptool`, `wifite`, `nmap`, `tshark`, `hydra`, `sqlmap`, `ffuf`, `responder`, `impacket-scripts` and the rest of `packages`. Servers it installs (sshd, Apache, nginx, Samba, MariaDB, PostgreSQL, Docker, xrdp, CUPS, Avahi and more, listed in `SERVER_UNITS` in `customize.sh`) are installed but disabled. `/usr/share/ryu-enabled-units.txt` lists what starts at boot. LightDM and XFCE come in with it; LightDM stays masked and Phosh remains the only session.
 * **FroggerPro hardware & RyuKaeru suite**: `6.6.143-4k-ryu` modules + firmware, `msm-firmware-loader`, `froggerpro-wifi`, `ryu-adsp`, `qbootctl`, `froggerpro-switch-android` (Slot A switcher), `RyuHeart` (`ryu-control`), `KaeruOSINT`, and `RyuKaeru Tools`.
 * **Security defaults**: interactive `ryu` (UID 1000) password or `RYU_PASSWORD_HASH_FILE`, locked `root`, `ssh.service` disabled by default (enable with `sudo systemctl enable --now ssh` when needed), and scoped DEB822 apt sources (`kali.sources` and `fossfrog.sources`).
 
 ## Inputs and limits
 
-* `KALI_NH_PRO` defaults to `/run/media/reaper/FroggerPro/kali-nethunter-pro` (sibling of `android`). Used read-only for `kali-archive-keyring.gpg`, Squeekboard terminal layout, and `kali-motd`.
-* Fits inside the pinned 2,869 MiB `pmOS_root` partition inside Android `super`, enforcing at least 256 MiB free space at build time.
+* `KALI_NH_PRO` defaults to `kali-nethunter-pro` next to the `android` folder, wherever the drive is mounted. Used read-only for `kali-archive-keyring.gpg`, Squeekboard terminal layout, and `kali-motd`.
+* Needs the 55 GiB `ryu_linux` layout: the full toolset no longer fits the 2,869 MiB `--layout=super` root. The build enforces at least 256 MiB free in the root.
+* mmdebstrap builds the root in `RYU_BOOTSTRAP_TMP` (default `/var/tmp`, disk-backed; it needs 64 GiB free). A tmpfs `/tmp` is too small, and the namespace's sub-UID must be able to write the directory.
 * Output lands in `frogger-build/local-builds/RyuKaeru-FroggerPro-<run>/nethunter/` so `--debian`, `--nethunter`, and `--alpine` never collide.
 
 ### Phone session and power
