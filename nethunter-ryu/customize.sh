@@ -269,8 +269,29 @@ fi
 systemctl --root="$r" mask lightdm.service plymouth-start.service plymouth-quit.service \
     plymouth-read-write.service plymouth-reboot.service plymouth-poweroff.service \
     plymouth-halt.service plymouth-kexec.service plymouth-switch-root.service
-# Keep sshd disabled by default; user can enable on demand.
-systemctl --root="$r" disable ssh.service || true
+# kali-linux-everything installs servers. Keep them all off (sshd included) so nothing
+# listens until the owner starts it: sudo systemctl start <unit>.
+SERVER_UNITS=(
+    ssh.service ssh.socket apache2.service nginx.service lighttpd.service
+    smbd.service nmbd.service samba-ad-dc.service winbind.service
+    mariadb.service mysql.service postgresql.service redis-server.service
+    docker.service docker.socket containerd.service xrdp.service xrdp-sesman.service
+    avahi-daemon.service avahi-daemon.socket cups.service cups.socket cups-browsed.service
+    rpcbind.service rpcbind.socket nfs-server.service snmpd.service snmptrapd.service
+    tftpd-hpa.service atftpd.service vsftpd.service pure-ftpd.service proftpd.service
+    inetutils-inetd.service openbsd-inetd.service exim4.service postfix.service
+    dnsmasq.service isc-dhcp-server.service hostapd.service freeradius.service
+    slapd.service named.service openvpn.service stunnel4.service iodined.service
+    miredo.service mosquitto.service gvmd.service gsad.service ospd-openvas.service
+    notus-scanner.service beef-xss.service couchdb.service neo4j.service
+    arpwatch.service tinyproxy.service privoxy.service squid.service rsync.service
+    nginx-debug.service haproxy.service dovecot.service ntpsec.service
+)
+for unit in "${SERVER_UNITS[@]}"; do
+    if [[ -e $r/usr/lib/systemd/system/$unit || -e $r/lib/systemd/system/$unit || -e $r/etc/init.d/${unit%.*} ]]; then
+        systemctl --root="$r" disable "$unit" 2>/dev/null || true
+    fi
+done
 systemctl --root="$r" enable phosh.service seatd.service NetworkManager.service systemd-resolved.service \
     bluetooth.service msm-firmware-loader.service msm-firmware-loader-unpack.service \
     froggerpro-wifi.service ryu-adsp.service ryu-ids.timer ryu-posture.service
@@ -280,5 +301,8 @@ systemctl --root="$r" enable rmtfs.service tqftpserv.service ModemManager.servic
 systemctl --root="$r" add-wants sysinit.target hexagonrpcd.service
 systemctl --root="$r" --global enable ryu-call-audio.service
 systemctl --root="$r" set-default graphical.target
+# Record what starts at boot, for review after each build.
+systemctl --root="$r" list-unit-files --state=enabled --no-legend --no-pager \
+    > "$r/usr/share/ryu-enabled-units.txt" 2>/dev/null || true
 ln -sfn ../run/systemd/resolve/stub-resolv.conf "$r/etc/resolv.conf"
 : > "$r/etc/machine-id"
