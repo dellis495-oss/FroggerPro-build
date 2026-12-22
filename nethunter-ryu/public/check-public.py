@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
-"""Refuse a public root filesystem that holds a login, a device key or this phone's data.
+"""Refuse a public root filesystem that holds a login, a device key, this phone's data or vendor files.
 
-  check-public.py ROOT.tar [WORD...]    WORDs are extra private strings that must not appear
+  check-public.py ROOT.tar [--proprietary DIR]... [WORD...]
+
+DIR: nothing in the image may be a copy of a file in it. WORD: a private string that must not appear.
 """
+import argparse
+import hashlib
 import re
-import sys
 import tarfile
+from pathlib import Path
 
 FORBIDDEN = [re.compile(p) for p in (
     r"etc/ssh/ssh_host_.*",
@@ -21,10 +25,22 @@ FORBIDDEN = [re.compile(p) for p in (
     r"var/lib/systemd/random-seed",
     r"etc/sudoers\.d/.*(nopasswd|bringup).*",
     r"tmp/.+",
+    r"etc/acdbdata/.+",
+    r"var/lib/droid-juicer/sensors/vendor/.+",
+    r"usr/lib/firmware/(qca/ms|gen[78]|gmu_gen|vpu|goodix|CAMERA_ICP|evass|st54l|haptic|aw882|focaltech|FT3683).*",
 )]
+# Open source files that the vendor tree or our own firmware folder also contains.
+OPEN = ("regulatory.db", "regulatory.db.p7s", "WCNSS_qcom_cfg.ini")
 
 
-def problems(tar, words=()):
+def digests(folders):
+    """sha256 of every vendor file that is large enough to be recognisable."""
+    return {hashlib.sha256(p.read_bytes()).hexdigest(): p.name for folder in folders
+            for p in Path(folder).rglob("*")
+            if p.is_file() and not p.is_symlink() and p.stat().st_size >= 256 and p.name not in OPEN}
+
+
+def problems(tar, words=(), vendor=None):
     found, slot, users = [], False, {}
     needles = [w.encode() for w in words if w]
     for member in tar:
@@ -34,6 +50,9 @@ def problems(tar, words=()):
         if not member.isfile():
             continue
         data = tar.extractfile(member).read()
+        match = (vendor or {}).get(hashlib.sha256(data).hexdigest())
+        if match:
+            found.append(f"vendor file {match}: {name}")
         if name in ("etc/shadow", "etc/shadow-"):
             for line in data.decode().splitlines():
                 user, password = line.split(":")[:2]
@@ -55,10 +74,17 @@ def problems(tar, words=()):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        raise SystemExit(__doc__)
-    with tarfile.open(sys.argv[1], "r|") as archive:
-        bad = problems(archive, sys.argv[2:])
+    args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    args.add_argument("root")
+    args.add_argument("words", nargs="*")
+    args.add_argument("--proprietary", action="append", default=[])
+    args = args.parse_args()
+    vendor = digests(args.proprietary)
+    if args.proprietary and len(vendor) < 100:
+        raise SystemExit("STOPPED: the vendor file folders are missing, so nothing can be compared")
+    print(f"Comparing with {len(vendor)} vendor files")
+    with tarfile.open(args.root, "r|") as archive:
+        bad = problems(archive, args.words, vendor)
     if bad:
         raise SystemExit("STOPPED: not safe to publish:\n  " + "\n  ".join(bad[:40]))
-    print("Public check passed: no login, device keys or phone data in the root filesystem.")
+    print("Public check passed: no login, device keys, phone data or vendor files in the root filesystem.")

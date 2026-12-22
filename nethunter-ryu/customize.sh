@@ -237,7 +237,10 @@ if (( PUBLIC )); then
     # that must be unique to one phone is made or read on that phone (ryu-first-start).
     install -m 600 "$WORK/credential" "$r/etc/ryu-login-slot"
     copy "$WORK/public/ryu-first-start" usr/libexec/ryu-first-start 755
-    for unit in ryu-first-start ryu-sensor-calibration; do
+    copy "$WORK/public/ryu-vendor-files" usr/libexec/ryu-vendor-files 755
+    copy "$WORK/public/vendor-files" usr/share/ryu-vendor-files/list
+    [[ -x $r/usr/sbin/dmsetup ]] || { echo "Missing dmsetup" >&2; exit 1; }
+    for unit in ryu-first-start ryu-vendor-files ryu-sensor-calibration; do
         copy "$WORK/public/$unit.service" "usr/lib/systemd/system/$unit.service"
         systemctl --root="$r" enable "$unit.service"
     done

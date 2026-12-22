@@ -53,7 +53,7 @@ for arg in "$@"; do
             layout=${arg#--layout=} ;;
         --help|-h) echo "Usage: $0 [--plan | --check | --build] [--debian | --nethunter [--plain] [--public]] [--reuse-android] [--clean] [--layout=ryu_linux|super]"
             echo "  --plain   stock NetHunter Pro: Kali name, look and user (kali), no RyuKaeru apps or Android switch"
-            echo "  --public  safe to share: no login (the installer asks for one), no device keys, no phone calibration"
+            echo "  --public  safe to share: no login (the installer asks for one), device keys, phone calibration or vendor firmware"
             echo "  --clean   full m clean (deletes out/) before the Android build, after every preflight passes"
             echo "  --layout  ryu_linux: 55 GiB sda14 partition (NetHunter default); super: ryu_rootfs in super (Debian default)"
             exit 0 ;;
@@ -82,7 +82,7 @@ else
     echo "RyuKaeru Linux: Debian 13 arm64 + Phosh, $KVER, signed boot chain"
     echo "Read-only donors: $DONOR and $OVERLAY"
 fi
-(( ! public )) || echo "Public image: no login, device keys or sensor calibration inside"
+(( ! public )) || echo "Public image: no login, device keys, sensor calibration or vendor firmware inside"
 if [[ $layout == ryu_linux ]]; then
     echo "Slot b root: 55 GiB ryu_linux partition (sda14), nested GPT, Bluetooth DTB in vendor_boot"
 else
@@ -254,7 +254,12 @@ if (( public )); then
     # Extra private words (one per line) come from the ignored host file, never from git.
     words=()
     [[ ! -r $FB/private-words.local ]] || mapfile -t words < "$FB/private-words.local"
-    python3 "$CFG/public/check-public.py" "$WORK/root.tar" "$(id -un)@" "/home/$(id -un)/" "$(uname -n)" "${words[@]}"
+    python3 "$CFG/public/check-public.py" "$WORK/root.tar" \
+        --proprietary "$TOP/vendor/nothing/FroggerPro/proprietary" --proprietary "$HW/usr/lib/firmware" \
+        --proprietary "${SLOTB_HW:-$FB/local-builds/slotb-hw}/etc/acdbdata" \
+        --proprietary "${SLOTB_HW:-$FB/local-builds/slotb-hw}/usr/lib/firmware" \
+        --proprietary "${SLOTB_HW:-$FB/local-builds/slotb-hw}/var/lib/droid-juicer/sensors" \
+        "$(id -un)@" "/home/$(id -un)/" "$(uname -n)" "${words[@]}"
 fi
 pkg_tsv="./usr/share/ryu-debian-packages.tsv"
 [[ $distro == nethunter ]] && pkg_tsv="./usr/share/ryu-nethunter-packages.tsv"

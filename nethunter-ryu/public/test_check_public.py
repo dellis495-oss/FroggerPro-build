@@ -5,6 +5,7 @@ import importlib.util
 import io
 import subprocess
 import tarfile
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -18,7 +19,7 @@ GOOD = {"etc/shadow": b"root:!*:1::::::\nryu:!:1::::::\ndaemon:*:1::::::\n", "et
         "etc/machine-id": b""}
 
 
-def problems(files, words=()):
+def problems(files, words=(), vendor=None):
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w") as t:
         for name, data in files.items():
@@ -27,7 +28,7 @@ def problems(files, words=()):
             t.addfile(info, io.BytesIO(data))
     raw.seek(0)
     with tarfile.open(fileobj=raw, mode="r|") as t:
-        return check.problems(t, words)
+        return check.problems(t, words, vendor)
 
 
 class CheckPublic(unittest.TestCase):
@@ -43,6 +44,19 @@ class CheckPublic(unittest.TestCase):
                       {"etc/machine-id": b"0123\n"}, {"root/.ssh/authorized_keys": b"k"},
                       {"etc/ryu-login-slot": b"short"}, {"etc/notes": b"my-word"}):
             self.assertTrue(problems({**GOOD, **extra}, ["my-word"]), extra)
+
+    def test_vendor_files_are_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "secret.bin").write_bytes(b"v" * 300)
+            (Path(tmp) / "regulatory.db").write_bytes(b"r" * 300)
+            vendor = check.digests([tmp])
+        self.assertTrue(problems({**GOOD, "usr/share/renamed": b"v" * 300}, vendor=vendor))
+        self.assertEqual(problems({**GOOD, "usr/lib/firmware/regulatory.db": b"r" * 300}, vendor=vendor), [])
+        for line in (HERE / "vendor-files").read_text().splitlines()[1:]:
+            dest = line.split()[2]
+            dest += "/x" if dest.endswith("etc/sensors") else ""
+            if not dest.endswith("wigig.ini"):
+                self.assertTrue(problems({**GOOD, dest: b"x"}), dest)
 
     def test_no_slot(self):
         self.assertTrue(problems({k: v for k, v in GOOD.items() if "slot" not in k}))

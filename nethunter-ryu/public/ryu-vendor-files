@@ -1,0 +1,193 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Copy the vendor files this phone needs from its own Android partitions.
+
+Public images contain no proprietary firmware. Android stays in slot a, so its `vendor`
+filesystem (inside `super`) and the bluetooth partition still hold every file. They are mapped and
+mounted read-only, copied once on the first start, and never written.
+
+  ryu-vendor-files                         copy what is missing (run by systemd)
+  ryu-vendor-files --map SUPER NAME        print the device-mapper table of one partition
+"""
+import contextlib
+import hashlib
+import os
+import shutil
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+LIST = Path("/usr/share/ryu-vendor-files/list")
+DONE = Path("/var/lib/ryu-vendor-files/done")
+WORK = Path("/run/ryu-vendor-files")
+GEOMETRY_MAGIC, HEADER_MAGIC = 0x616C4467, 0x414C5030
+SECTOR = 512
+
+
+class Problem(Exception):
+    pass
+
+
+def tables(super_path):
+    """{partition name: device-mapper linear table} from Android's dynamic partition metadata."""
+    with open(super_path, "rb") as f:
+        for at in (4096, 8192):
+            f.seek(at)
+            raw = f.read(52)
+            magic, size, digest, max_size, slots, _ = struct.unpack("<II32sIII", raw)
+            if magic == GEOMETRY_MAGIC and size == 52 and \
+                    hashlib.sha256(raw[:8] + bytes(32) + raw[40:]).digest() == digest:
+                break
+        else:
+            raise Problem(f"{super_path} has no dynamic partitions")
+        found = {}
+        for copy in range(2):                       # primary slots, then their backups
+            for slot in range(slots):
+                f.seek(12288 + (copy * slots + slot) * max_size)
+                for name, rows in read_slot(f.read(max_size), super_path).items():
+                    found.setdefault(name, rows)
+        return found
+
+
+def read_slot(raw, device):
+    magic, _, _, size = struct.unpack_from("<IHHI", raw)
+    if magic != HEADER_MAGIC or not 128 <= size <= len(raw):
+        return {}
+    if hashlib.sha256(raw[:12] + bytes(32) + raw[44:size]).digest() != raw[12:44]:
+        return {}
+    total = struct.unpack_from("<I", raw, 44)[0]
+    body = raw[size:size + total]
+    if hashlib.sha256(body).digest() != raw[48:80]:
+        return {}
+    (p_at, p_count, p_size), (e_at, e_count, e_size) = (struct.unpack_from("<III", raw, at) for at in (80, 92))
+    result = {}
+    for i in range(p_count):
+        name, _, first, count, _ = struct.unpack_from("<36sIIII", body, p_at + i * p_size)
+        rows, start = [], 0
+        for n in range(first, first + count):
+            if n >= e_count:
+                return {}
+            sectors, kind, target, source = struct.unpack_from("<QIQI", body, e_at + n * e_size)
+            if kind == 0 and source == 0:
+                rows.append(f"{start} {sectors} linear {device} {target}")
+            elif kind == 1:
+                rows.append(f"{start} {sectors} zero")
+            else:
+                return {}
+            start += sectors
+        if rows:
+            result[name.rstrip(b"\0").decode()] = "\n".join(rows)
+    return result
+
+
+def partition(label):
+    """/dev node by partition label, from sysfs: this runs before udev."""
+    for event in Path("/sys/class/block").glob("*/uevent"):
+        values = dict(line.split("=", 1) for line in event.read_text().splitlines() if "=" in line)
+        if values.get("PARTNAME") == label:
+            return f"/dev/{values['DEVNAME']}"
+    return None
+
+
+def run(*cmd, **kw):
+    p = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    if p.returncode:
+        raise Problem(f"{cmd[0]}: {p.stderr.strip()}")
+    return p.stdout.strip()
+
+
+@contextlib.contextmanager
+def mounted(device, name):
+    where = WORK / name
+    where.mkdir(parents=True, exist_ok=True)
+    run("mount", "-o", "ro,nodev,nosuid,noexec", device, str(where))
+    try:
+        yield where
+    finally:
+        run("umount", str(where))
+
+
+@contextlib.contextmanager
+def vendor(slot):
+    source = partition("super")
+    table = tables(source).get(f"vendor{slot}") if source else None
+    if not table:
+        raise Problem(f"no vendor{slot} in super")
+    name = f"ryu-vendor{slot}"
+    run("dmsetup", "create", name, "--readonly", "--noudevrules", "--noudevsync", input=table + "\n")
+    try:
+        with mounted(f"/dev/mapper/{name}", name) as where:
+            yield where
+    finally:
+        run("dmsetup", "remove", "--noudevrules", "--noudevsync", "--retry", name)
+
+
+@contextlib.contextmanager
+def bluetooth(slot):
+    device = partition(f"bluetooth{slot}")
+    if not device:
+        raise Problem(f"no bluetooth{slot} partition")
+    with mounted(device, f"bluetooth{slot}") as where:
+        yield where
+
+
+def wanted(text):
+    rows = [line.split() for line in text.splitlines() if line.strip() and not line.startswith("#")]
+    return {kind: [(a, b) for k, a, b in rows if k == kind] for kind in ("vendor", "bluetooth")}
+
+
+def copy(source, root, files):
+    """Copy whole files into place; returns the names that the source does not have."""
+    missing = []
+    for rel, dest in files:
+        src, dst = source / rel, root / dest
+        if not src.exists():
+            missing.append(rel)
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        new = dst.with_name(dst.name + ".new")
+        if src.is_dir():
+            shutil.rmtree(new, ignore_errors=True)
+            shutil.copytree(src, new, copy_function=shutil.copyfile)
+            shutil.rmtree(dst, ignore_errors=True)
+        else:
+            shutil.copyfile(src, new)
+            os.chmod(new, 0o644)
+        new.rename(dst)
+    return missing
+
+
+def main():
+    todo, complete = wanted(LIST.read_text()), True
+    for kind, opener in (("vendor", vendor), ("bluetooth", bluetooth)):
+        for slot in ("_a", "_b"):                   # Android lives in slot a
+            try:
+                with opener(slot) as source:
+                    missing = copy(source, Path("/"), todo[kind])
+            except (Problem, OSError) as error:
+                print(f"{kind}{slot}: {error}", file=sys.stderr)
+                continue
+            if len(missing) == len(todo[kind]):
+                print(f"{kind}{slot}: none of the files are there", file=sys.stderr)
+                continue
+            print(f"{kind}{slot}: copied {len(todo[kind]) - len(missing)}, not present: {missing or 'none'}")
+            break
+        else:
+            complete = False
+    os.sync()
+    if not complete:
+        raise SystemExit("Some vendor files are missing; sound, sensors, touch or Bluetooth may not work. "
+                         "Trying again on the next start.")
+    DONE.parent.mkdir(parents=True, exist_ok=True)
+    DONE.touch()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--map":
+        print(tables(sys.argv[2])[sys.argv[3]])
+    elif len(sys.argv) == 1:
+        main()
+    else:
+        raise SystemExit(__doc__)
