@@ -1,5 +1,8 @@
 # Pending device-tree changes: APPLIED 2026-11-22 15:05 (backup: frogger-build/backup-*-pre-pending/device-tree-touched.tgz)
 
+> **Historical (marked 2026-12-22).** Everything here was applied on 2026-11-22. Do not apply it again.
+> The paths and `brunch` command below are old.
+
 Apply after a ROM build has booted cleanly, in this order, then rebuild once (brunch) and flash:
 
 1. `device-sepolicy-runtime-fixes-20261122.patch` (device tree, `patch -p1`)
