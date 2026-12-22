@@ -38,6 +38,21 @@ To distinguish a reboot from a shell restart, compare the boot ID in
 For a previous reboot, correlate `sudo journalctl -b -1 -u systemd-logind`
 with `sudo journalctl -b -1 -t sudo -t sshd-session` by timestamp and session.
 
+### Charging screen
+
+Plugging USB into a phone that is off makes the bootloader start slot b with
+`androidboot.mode=charger`. `ryu-charger-generator` then boots to `ryu-charger.target`
+(battery level only) instead of the desktop. Hold power for 1.5 s to start Linux, press it
+briefly to light the screen; unplugging powers the phone off after 10 s. If the screen or the
+charger readings fail, the desktop starts. A restart asked for by Linux skips the charging
+screen. Turn it off with `sudo touch /etc/ryu-charger.disabled`.
+
+### If the phone reboots by itself
+
+Before reflashing, run `dualboot-45g/slotb-reboot-report.sh` on the PC. It copies the logs
+(read-only) and shows which boots were asked for and which died. `ryu-adsp-recovery.service`
+is installed but off: enable it only if a log shows an ADSP crash.
+
 ### Mobile app grid
 
 Phosh starts the per-user ryu-layout.service at login. It applies the initial

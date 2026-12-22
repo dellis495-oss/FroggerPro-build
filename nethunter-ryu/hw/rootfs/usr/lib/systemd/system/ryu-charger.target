@@ -1,0 +1,10 @@
+[Unit]
+Description=FroggerPro charging screen (started by USB power while off)
+Requires=basic.target
+After=basic.target
+Wants=ryu-charger.service
+# The ADSP runs the charger logic and battery readings.
+Wants=msm-firmware-loader.service msm-firmware-loader-unpack.service pd-mapper.service ryu-adsp.service
+# These starts must not use up slot b's boot retries.
+Wants=ryu-mark-boot-successful.service
+AllowIsolate=yes

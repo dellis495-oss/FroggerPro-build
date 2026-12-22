@@ -1,0 +1,168 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: ReapinOnline <reaper@reapingonline.org>
+"""Charging screen for FroggerPro slot b (ryu-charger.service, see ryu-charger-generator).
+
+Hold power 1.5 s: continue to the desktop. Short press: light the screen. Unplugged for
+10 s: power off. If the screen or the charger readings fail, continue to the desktop.
+`ryu-charger --ui` is the window, run inside phoc.
+"""
+import glob
+import os
+import select
+import signal
+import struct
+import subprocess
+import sys
+import time
+
+HOLD = 1.5          # seconds of power key to start the desktop
+LIT = 30            # seconds the screen stays lit
+UNPLUGGED = 10      # USB-C renegotiation can drop power for a moment
+NO_POWER_DATA = 60  # the ADSP needs about 13 s to report
+SUPPLIES = "/sys/class/power_supply"
+BACKLIGHT = "/sys/class/backlight/panel0-backlight/brightness"
+BRIGHTNESS = 1200   # of 16383
+EVENT = struct.Struct("llHHi")
+EV_KEY, KEY_POWER = 1, 116
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def plugged(root=SUPPLIES):
+    """True or False, or None while no charger reports yet."""
+    values = [read(f"{d}/online") for d in glob.glob(f"{root}/*") if read(f"{d}/type") != "Battery"]
+    values = [v for v in values if v]
+    return any(v != "0" for v in values) if values else None
+
+
+def battery_text(root=SUPPLIES):
+    level, status = read(f"{root}/battery/capacity"), read(f"{root}/battery/status")
+    return (f"{level}%" if level else "…"), {"Full": "Fully charged"}.get(status, status or "Reading battery")
+
+
+class Charger:
+    """Decides what to do; no I/O, so it can be tested off the phone."""
+
+    def __init__(self, now):
+        self.start = self.last_power = self.lit_from = now
+        self.seen_power = False
+        self.pressed = None
+
+    def key(self, now, value):
+        if value == 1:
+            self.pressed = self.lit_from = now
+        elif value == 0:
+            self.pressed = None
+
+    def lit(self, now):
+        return now - self.lit_from < LIT
+
+    def action(self, now, power):
+        if self.pressed is not None and now - self.pressed >= HOLD:
+            return "desktop"
+        if power:
+            self.seen_power, self.last_power = True, now
+        elif not self.seen_power:
+            return "desktop" if now - self.start >= NO_POWER_DATA else None
+        elif power is False and now - self.last_power >= UNPLUGGED:
+            return "poweroff"
+        return None
+
+
+def power_key():
+    for _ in range(40):
+        for name in glob.glob("/sys/class/input/event*/device/name"):
+            if read(name) == "pmic_pwrkey":
+                return os.open("/dev/input/" + name.split("/")[4], os.O_RDONLY | os.O_NONBLOCK)
+        time.sleep(0.25)
+    raise SystemExit("power key not found")    # OnFailure boots the desktop
+
+
+def backlight(value):
+    try:
+        with open(BACKLIGHT, "w") as f:
+            f.write(str(value))
+    except OSError as exc:
+        print(f"backlight: {exc}", flush=True)
+
+
+def main():
+    key = power_key()
+    window_lost = []
+    signal.signal(signal.SIGUSR1, lambda *_: window_lost.append(True))    # phoc can outlive its window
+    screen = subprocess.Popen(["phoc", "-C", "/etc/phosh/phoc.ini", "-E", f"{os.path.abspath(__file__)} --ui"],
+                              start_new_session=True, env={**os.environ, "RYU_CHARGER_PID": str(os.getpid())})
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    state, lit = Charger(time.monotonic()), None
+    try:
+        while True:
+            if select.select([key], [], [], 0.25)[0]:
+                data = os.read(key, EVENT.size * 64)
+                for _, _, kind, code, value in EVENT.iter_unpack(data):
+                    if (kind, code) == (EV_KEY, KEY_POWER):
+                        state.key(time.monotonic(), value)
+            now = time.monotonic()
+            if state.lit(now) != lit:
+                lit = state.lit(now)
+                backlight(BRIGHTNESS if lit else 0)
+            action = state.action(now, plugged())
+            if window_lost or screen.poll() is not None:
+                print(f"screen ended ({screen.returncode})", flush=True)
+                action = action or "desktop"
+            if action:
+                print(f"next: {action}", flush=True)
+                backlight(BRIGHTNESS)
+                command = ["poweroff"] if action == "poweroff" else ["isolate", "graphical.target"]
+                subprocess.run(["systemctl", "--no-block", *command], check=True)
+                signal.pause()    # systemd stops this service on the way
+    finally:
+        if screen.poll() is None:
+            os.killpg(screen.pid, signal.SIGKILL)
+
+
+def ui():
+    import gi
+    gi.require_version("Gdk", "4.0")
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gdk, GLib, Gtk
+
+    Gtk.init()
+    style = Gtk.CssProvider()
+    style.load_from_data(b"window{background:#000;color:#9fe8b4;}.level{font-size:72px;font-weight:300;}"
+                         b".hint{color:#8a8a8a;}")
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), style, 800)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, valign=Gtk.Align.CENTER)
+    level, status = Gtk.Label(css_classes=["level"]), Gtk.Label()
+    hint = Gtk.Label(label="Hold power to start Linux", css_classes=["hint"], margin_top=48)
+    for label in (level, status, hint):
+        box.append(label)
+    window = Gtk.Window(child=box, decorated=False, title="Charging")
+
+    def refresh():
+        text = battery_text()
+        level.set_text(text[0])
+        status.set_text(text[1])
+        return True
+    refresh()
+    GLib.timeout_add_seconds(5, refresh)
+    window.fullscreen()
+    window.present()
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["--ui"]:
+        main()
+    else:
+        try:
+            ui()
+        finally:
+            if "RYU_CHARGER_PID" in os.environ:
+                os.kill(int(os.environ["RYU_CHARGER_PID"]), signal.SIGUSR1)
