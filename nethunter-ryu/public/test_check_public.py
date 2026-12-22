@@ -1,0 +1,52 @@
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Run: python3 nethunter-ryu/public/test_check_public.py"""
+import importlib.util
+import io
+import subprocess
+import tarfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("check_public", HERE / "check-public.py")
+check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
+SLOT = subprocess.run(["python3", HERE.parents[1] / "solo/login_slot.py", "--empty"],
+                      capture_output=True, check=True).stdout
+GOOD = {"etc/shadow": b"root:!*:1::::::\nryu:!:1::::::\ndaemon:*:1::::::\n", "etc/ryu-login-slot": SLOT,
+        "etc/machine-id": b""}
+
+
+def problems(files, words=()):
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as t:
+        for name, data in files.items():
+            info = tarfile.TarInfo("./" + name)
+            info.size, info.mode = len(data), 0o600
+            t.addfile(info, io.BytesIO(data))
+    raw.seek(0)
+    with tarfile.open(fileobj=raw, mode="r|") as t:
+        return check.problems(t, words)
+
+
+class CheckPublic(unittest.TestCase):
+    def test_clean(self):
+        self.assertEqual(problems(GOOD), [])
+
+    def test_every_private_item_is_refused(self):
+        sensors = "var/lib/droid-juicer/sensors/mnt/vendor/persist/sensors/registry/registry/x.fac_cal.bias"
+        for extra in ({"etc/shadow": b"ryu:$6$a$b:1::::::\n"}, {"etc/shadow": b"ryu::1::::::\n"},
+                      {"etc/shadow-": b"ryu:$6$a$b:1::::::\n"},
+                      {"etc/ssh/ssh_host_rsa_key": b"k"}, {"etc/ssl/private/a.key": b"k"}, {sensors: b"{}"},
+                      {"etc/NetworkManager/system-connections/home.nmconnection": b"psk"},
+                      {"etc/machine-id": b"0123\n"}, {"root/.ssh/authorized_keys": b"k"},
+                      {"etc/ryu-login-slot": b"short"}, {"etc/notes": b"my-word"}):
+            self.assertTrue(problems({**GOOD, **extra}, ["my-word"]), extra)
+
+    def test_no_slot(self):
+        self.assertTrue(problems({k: v for k, v in GOOD.items() if "slot" not in k}))
+
+
+if __name__ == "__main__":
+    unittest.main()

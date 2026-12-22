@@ -1,0 +1,48 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# Public images carry no login, no device keys and no sensor calibration. The first start makes
+# new keys, takes the login that the installer wrote, and reads this phone's own calibration.
+set -euo pipefail
+SLOT=${RYU_SLOT:-/etc/ryu-login-slot}
+SENSORS=${RYU_SENSORS:-/var/lib/droid-juicer/sensors/mnt/vendor/persist}
+PERSIST=${RYU_PERSIST:-/dev/disk/by-partlabel/persist}
+
+login() {
+    local user hash
+    if command -v ssh-keygen >/dev/null; then ssh-keygen -A; fi
+    if command -v make-ssl-cert >/dev/null && [[ ! -e /etc/ssl/private/ssl-cert-snakeoil.key ]]; then
+        make-ssl-cert generate-default-snakeoil || true
+    fi
+    user=$(id -nu 1000)
+    hash=$(head -n 1 "$SLOT")
+    if [[ $hash =~ ^\$6\$[./a-zA-Z0-9]{1,16}\$[./a-zA-Z0-9]{86}$ ]]; then
+        printf '%s:%s\n' "$user" "$hash" | chpasswd -e
+        shred -u "$SLOT"
+    else
+        echo "No login was set by the installer; $user stays locked" >&2
+    fi
+}
+
+sensors() {
+    local mnt=/run/ryu-persist
+    for _ in {1..40}; do [[ ! -b $PERSIST ]] || break; sleep 0.5; done
+    [[ -b $PERSIST ]] || { echo "no persist partition; sensors stay uncalibrated" >&2; exit 0; }
+    mkdir -p "$mnt"
+    # noload: never replay the journal, so Android's partition is not written.
+    mount -o ro,noload "$PERSIST" "$mnt"
+    trap 'umount "$mnt"' EXIT
+    [[ -d $mnt/sensors/registry ]] || { echo "persist has no sensor registry" >&2; exit 0; }
+    rm -rf "$SENSORS.new"
+    mkdir -p "$SENSORS.new"
+    cp -r "$mnt/sensors" "$SENSORS.new/"
+    if getent passwd fastrpc >/dev/null; then chown -R fastrpc:fastrpc "$SENSORS.new"; fi
+    rm -rf "$SENSORS"
+    mv "$SENSORS.new" "$SENSORS"
+}
+
+case ${1:-} in
+    login) login ;;
+    sensors) sensors ;;
+    *) exit 2 ;;
+esac

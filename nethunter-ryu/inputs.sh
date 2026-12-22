@@ -7,7 +7,7 @@ FOSSFROG_SHA=cb1ca15d92444fbcaa609a5d989b211b46ff21bb49f84f64a3abb86378180bfc
 # Private hardware inputs (AudioReach build, Qualcomm audio/BT/sensor data): never in git.
 SLOTB_HW=${SLOTB_HW:-$(dirname "$CFG_DIR")/local-builds/slotb-hw}
 files=(
-    -C "$CFG_DIR" brand.py customize.sh fossfrog.gpg logind-session.conf mobile hw tools
+    -C "$CFG_DIR" brand.py customize.sh fossfrog.gpg logind-session.conf mobile hw tools public
     -C "$(dirname "$SLOTB_HW")" "$(basename "$SLOTB_HW")"
     -C "$DEBIAN_CFG" ryukaeru-tools.py
     -C "$KALI_NH_PRO" overlays/skel/.local/share/squeekboard/keyboards/terminal/us.yaml
@@ -23,6 +23,9 @@ files=(
     usr/share/froggerpro/display-panels/nothing,froggerpro.json
     usr/libexec/froggerpro-display-setup etc/systemd/system/froggerpro-display-setup.service
 )
+# A public image must not carry this phone's factory calibration.
+skip=()
+[[ ${RYU_PUBLIC:-0} == 0 ]] || skip=(--exclude=slotb-hw/var/lib/droid-juicer/sensors/mnt)
 case ${2:-} in
     --check)
         for ((i=0; i<${#files[@]}; ++i)); do
@@ -38,7 +41,7 @@ case ${2:-} in
         SLOTB_HW=$SLOTB_HW "$CFG_DIR/stage-slotb-hw.sh" --check >/dev/null
         printf '%s  %s\n' "$FOSSFROG_SHA" "$CFG_DIR/fossfrog.gpg" | sha256sum -c --quiet
         umask 077
-        tar --create --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \
+        tar --create --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" "${skip[@]}" \
             "${files[@]}" -C "$WORK" credential ;;
     *) exit 2 ;;
 esac
