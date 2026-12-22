@@ -76,8 +76,9 @@ See the [RyuHeart mobile guide](RyuHeart.md) for terminal sessions, backups and 
 Brought up live on slot b on 2026-12-17 (`dualboot-45g/slotb-bringup-plan.md`) and ported here:
 
 * `hw/rootfs/`: tracked config and scripts: rmtfs/tqftpserv/hexagonrpcd drop-ins, udev rules, `ryu-modem`,
-  `ryu-bt-attach`/`-detach`/`ryu-btpower`, `ryu-mobile-data` (installed, **disabled**; APN `RYU_APN`, default
-  `wholesale`), AudioReach configs (`card-defs.xml`, `backend_conf.xml`, ALSA/PipeWire/WirePlumber/D-Bus),
+  `ryu-bt-attach`/`-detach`/`ryu-btpower`, `ryu-mobile-data` (installed, **disabled**; set `RYU_APN=` in
+  `/etc/default/ryu-mobile-data` first, there is no default), AudioReach configs (`card-defs.xml`,
+  `backend_conf.xml`, ALSA/PipeWire/WirePlumber/D-Bus),
   `ryu-agm`/`ryu-audiopd`/`ryu-call-audio` units, `ryu-mark-boot-successful`.
 * `local-builds/slotb-hw/` (private, never in git): the AudioReach build from
   `dualboot-45g/slotb-audio/build-slotb-audio.sh`, kera_qrd ACDB, WCN6750 BT patch/NVM and the SSC sensor data

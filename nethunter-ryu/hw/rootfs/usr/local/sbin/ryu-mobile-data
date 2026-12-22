@@ -13,11 +13,19 @@
 #   addr   IPv4 address, fallback default route (metric 700) and DNS on rmnet_data0
 #   down   stop network, delete rmnet_data0
 set -eu
-APN=${RYU_APN:-wholesale}
+# The APN depends on the SIM, so the image ships none. RYU_APN in the environment wins over the file.
+CONF=${RYU_CONF:-/etc/default/ryu-mobile-data}
+APN=${RYU_APN:-$(sed -n 's/^RYU_APN=//p' "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'")}
+need_apn() {
+    case "$APN" in
+    ''|*[!A-Za-z0-9._-]*)
+        echo "Set your carrier's APN first: echo RYU_APN=<apn> | sudo tee $CONF" >&2
+        exit 1 ;;
+    esac
+}
 MUX=1
 Q="qmicli -d qrtr://0 --device-open-proxy"
 STATE=${RYU_STATE:-/run/ryu-mobile-data}
-mkdir -p $STATE
 
 ipa_ext() { # sub-cmd, packed-args (python struct expression)
 python3 - "$1" "$2" <<'P'
@@ -90,6 +98,8 @@ down)
 esac
 }
 
+case "${1:-check}" in up|call) need_apn ;; esac
+mkdir -p "$STATE"
 case "${1:-check}" in
 up) for s in port format ipa link call addr; do echo "== $s"; stage $s; done ;;
 *) stage "$1" ;;
