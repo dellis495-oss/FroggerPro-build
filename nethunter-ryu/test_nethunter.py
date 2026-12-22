@@ -139,6 +139,31 @@ class NetHunterTests(unittest.TestCase):
         self.assertNotIn("DisableSandbox\n", box)
         self.assertIn("VALIDSIG $ALARM_KEY", box)
 
+    def test_mobile_data_needs_an_apn(self):
+        tool = FB / "nethunter-ryu/hw/rootfs/usr/local/sbin/ryu-mobile-data"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            conf, log = tmp / "conf", tmp / "log"
+            for name in ("ip", "qmicli", "python3", "sleep"):
+                (tmp / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\n')
+                (tmp / name).chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "RYU_STATE": str(tmp / "state"),
+                   "RYU_CONF": str(conf)}
+            env.pop("RYU_APN", None)
+            for text in (None, "", "RYU_APN=\n", "RYU_APN=a b,c\n"):
+                if text is not None:
+                    conf.write_text(text)
+                r = subprocess.run(["sh", str(tool), "up"], env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 1, text)
+                self.assertIn("Set your carrier's APN first", r.stderr)
+                self.assertFalse(log.exists(), "nothing may touch the modem without an APN")
+            conf.write_text('RYU_APN="example.apn"\n')
+            for extra, want in (({}, "example.apn"), ({"RYU_APN": "other"}, "other")):
+                log.unlink(missing_ok=True)
+                subprocess.run(["sh", str(tool), "call"], env={**env, **extra}, capture_output=True,
+                               text=True, timeout=30)
+                self.assertIn(want, log.read_text())
+
     def test_mobile_data_sets_dns(self):
         tool = FB / "nethunter-ryu/hw/rootfs/usr/local/sbin/ryu-mobile-data"
         settings = ("        IPv4 address: 10.1.2.3\n    IPv4 subnet mask: 255.255.255.248\n"
