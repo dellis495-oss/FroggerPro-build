@@ -8,16 +8,20 @@
 #   frogger-build/sideload-ota.sh            # OTA matching the local build
 #   frogger-build/sideload-ota.sh some.zip   # a specific OTA zip
 #   frogger-build/sideload-ota.sh --check-only [some.zip]  # preflight without connecting to the phone
+#   frogger-build/sideload-ota.sh --replace-linux [some.zip]  # install even over a Linux slot
 #
 # What it does: preflight (same checks as flash-lineage.sh --check, plus "the OTA carries AERA"),
 # reboot to recovery, start sideload with AERA's `twrp sideload` (or asks you to tap
 # Advanced -> ADB Sideload), send the zip, reboot, wait for Android, then post-boot checks.
 # An A/B OTA installs to the other slot and keeps /data (chroots, apps, settings).
+# If that slot holds Linux, the OTA would replace its boot images, so the script stops before
+# sideloading. It also stops when it cannot tell. --replace-linux overrides both.
 set -euo pipefail
 
 ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 OUT=$ROOT/out/target/product/FroggerPro
 FB=$ROOT/frogger-build
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/linux-slot-guard.sh"
 say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
 state() { adb get-state 2>/dev/null || true; }
@@ -55,12 +59,41 @@ wait_state() {   # wait_state <state> <seconds>
     return 1
 }
 
+# refuse_linux_target <recovery|device>: stop if the OTA would overwrite Linux. In Android the
+# slot is often unreadable (no su for adb), so only recovery treats "unknown" as a reason to stop.
+refuse_linux_target() {
+    local where=$1 current target kind
+    if [ "$REPLACE_LINUX" -eq 1 ]; then
+        echo "WARNING: --replace-linux given; not checking whether the other slot holds Linux"
+        return 0
+    fi
+    current=$(phone_prop ro.boot.slot_suffix || true)
+    if target=$(ota_target_slot "$current"); then
+        kind=$(target_slot_kind "$target" "$where")
+    else
+        target= kind=unknown
+    fi
+    case "$kind" in
+        android) echo "  ok  target slot ${target#_} holds Android boot images" ;;
+        linux) die "slot ${target#_} holds Linux. This OTA would replace its boot images, so nothing was installed.
+       To give up Linux on that slot, run again with --replace-linux." ;;
+        *)  [ "$where" = recovery ] || return 0
+            die "could not tell whether the other slot holds Linux, so nothing was installed.
+       If it does not, or you want to replace it, run again with --replace-linux." ;;
+    esac
+}
+
 CHECK_ONLY=0
-if [ "${1:-}" = --check-only ]; then
-    CHECK_ONLY=1
-    shift
-fi
-[ "$#" -le 1 ] || die "usage: $0 [--check-only] [OTA.zip]"
+REPLACE_LINUX=0
+while :; do
+    case "${1:-}" in
+        --check-only) CHECK_ONLY=1; shift ;;
+        --replace-linux) REPLACE_LINUX=1; shift ;;
+        --*) die "unknown option $1" ;;
+        *) break ;;
+    esac
+done
+[ "$#" -le 1 ] || die "usage: $0 [--check-only] [--replace-linux] [OTA.zip]"
 
 EXPLICIT_ZIP=0
 if [ -n "${1:-}" ]; then
@@ -154,16 +187,22 @@ case "$(state)" in
         check_phone_device
         check_installed_build
         source_slot=$(phone_prop ro.boot.slot_suffix || true)
+        refuse_linux_target device
         echo "Android is up; rebooting to recovery"
         adb reboot recovery ;;
     recovery) check_phone_device; echo "already in recovery" ;;
-    sideload) echo "already in sideload mode" ;;
+    sideload)
+        # Sideload mode has no shell, so the other slot cannot be read.
+        [ "$REPLACE_LINUX" -eq 1 ] || die "phone is already in sideload mode, where the other slot cannot be checked for Linux.
+       Leave sideload mode on the phone (back to the AERA main menu) and run again, or use --replace-linux."
+        echo "already in sideload mode" ;;
     *) die "phone not on adb (boot Android or AERA recovery, USB debugging allowed)" ;;
 esac
 
 if [ "$(state)" != sideload ]; then
     wait_state recovery 180 || die "AERA recovery did not come up on adb within 3 min"
     sleep 5    # let AERA finish starting before talking to it
+    refuse_linux_target recovery
     echo "starting ADB sideload in AERA (twrp sideload)"
     adb shell twrp sideload >/dev/null 2>&1 || true
     if ! wait_state sideload 30; then
