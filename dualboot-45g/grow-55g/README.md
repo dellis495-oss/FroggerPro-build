@@ -40,4 +40,8 @@ restores both 45 GiB tables exactly; `sfdisk --verify` clean, 251 free sectors b
 6. `frogger-build/flash-dualboot-clean.sh --nethunter --flash` (checks the 55 GiB size itself).
 7. Boot slot a, then `frogger-build/verify-ryu-linux.sh BUNDLE` before using slot b.
 
+From the stock table (no ryu_linux yet), build the tables with `make-gpt-stock.py` from a dump of the
+phone and pass that dump as the old pair in step 3. Run `fastboot erase userdata` before `fastboot -w`,
+so no solo Linux table is left inside userdata.
+
 Each phone step needs the owner's go-ahead at the time.
