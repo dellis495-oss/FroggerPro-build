@@ -23,11 +23,22 @@ files=(
     usr/share/froggerpro/display-panels/nothing,froggerpro.json
     usr/libexec/froggerpro-display-setup etc/systemd/system/froggerpro-display-setup.service
 )
-# A public image must not carry this phone's factory calibration.
+# A public image carries neither this phone's factory calibration nor proprietary vendor files.
+# ryu-first-start and ryu-vendor-files read both from the phone the image is installed on.
 skip=()
-[[ ${RYU_PUBLIC:-0} == 0 ]] || skip=(--exclude=slotb-hw/var/lib/droid-juicer/sensors/mnt)
+if [[ ${RYU_PUBLIC:-0} != 0 ]]; then
+    sensors=slotb-hw/var/lib/droid-juicer/sensors
+    skip=(--exclude=$sensors/mnt --exclude=$sensors/vendor --exclude=slotb-hw/etc/acdbdata
+        --exclude=slotb-hw/usr/lib/firmware --exclude=slotb-hw/SHA256SUMS)
+    for i in "${!files[@]}"; do
+        [[ ${files[i]} != usr/lib/firmware ]] || unset "files[i]"
+    done
+    # Open files only: the wireless rules database and the Wi-Fi driver's settings.
+    files+=(-C "$HW" usr/lib/firmware/regulatory.db{,.p7s} usr/lib/firmware/wlan)
+fi
 case ${2:-} in
     --check)
+        files=("${files[@]}")
         for ((i=0; i<${#files[@]}; ++i)); do
             if [[ ${files[i]} == -C ]]; then
                 cd "${files[++i]}"
