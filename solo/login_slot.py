@@ -10,6 +10,7 @@
 A public image has no password. It holds one 512-byte slot, found by a marker, in place of a
 default login. The slot sits inside one file block, so replacing its bytes changes no filesystem
 structure. The checksums for the image and for the affected 64 MiB chunk are updated.
+BUNDLE is a solo bundle (userdata.simg) or a dual-boot one (ryu_linux.simg).
 """
 import hashlib
 import mmap
@@ -75,8 +76,17 @@ def file_hash(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def image_of(bundle):
+    found = [bundle / f"{n}.simg" for n in ("userdata", "ryu_linux") if (bundle / f"{n}.simg").is_file()]
+    if len(found) != 1:
+        raise SystemExit(f"STOPPED: expected one Linux image in {bundle}")
+    return found[0]
+
+
 def fill(bundle, password_hash):
-    image, chunks, sums = bundle / "userdata.simg", bundle / "userdata.img.chunks", bundle / "SHA256SUMS"
+    image, sums = image_of(bundle), bundle / "SHA256SUMS"
+    raw = image.with_suffix(".img")
+    chunks = Path(f"{raw}.chunks")
     new = filled_slot(password_hash)
     with image.open("r+b") as f, mmap.mmap(f.fileno(), 0) as data:
         at = find(data)
@@ -86,35 +96,39 @@ def fill(bundle, password_hash):
                        if pos is not None and pos <= at < pos + size), None)
         if target is None or target % BLOCK:
             raise SystemExit("STOPPED: the login slot is not at the start of a file block")
-        number = target // CHUNK
-        lines = chunks.read_text().splitlines()
-        row = next(i for i, line in enumerate(lines) if line.split()[0] == str(number))
-        total = sum(size for _, _, size in sparse_chunks(data))
-        start, length = number * CHUNK, min(CHUNK, total - number * CHUNK)
-        if hashlib.sha256(output_range(data, start, length)).hexdigest() != lines[row].split()[1]:
-            raise SystemExit("STOPPED: image and chunk checksums disagree")
+        if raw.is_file():
+            with raw.open("rb") as f:
+                f.seek(target)
+                if f.read(SLOT) != empty_slot():
+                    raise SystemExit(f"STOPPED: {raw.name} differs from {image.name}")
+        lines = None
+        if chunks.is_file():                 # dual-boot bundles have no chunk list
+            number = target // CHUNK
+            lines = chunks.read_text().splitlines()
+            row = next(i for i, line in enumerate(lines) if line.split()[0] == str(number))
+            total = sum(size for _, _, size in sparse_chunks(data))
+            start, length = number * CHUNK, min(CHUNK, total - number * CHUNK)
+            if hashlib.sha256(output_range(data, start, length)).hexdigest() != lines[row].split()[1]:
+                raise SystemExit("STOPPED: image and chunk checksums disagree")
         data[at:at + SLOT] = new
         data.flush()
-        lines[row] = f"{number} {hashlib.sha256(output_range(data, start, length)).hexdigest()}"
-    chunks.write_text("\n".join(lines) + "\n")
-    raw = bundle / "userdata.img"
+        if lines:
+            lines[row] = f"{number} {hashlib.sha256(output_range(data, start, length)).hexdigest()}"
+            chunks.write_text("\n".join(lines) + "\n")
     if raw.is_file():
         with raw.open("r+b") as f:
-            f.seek(target)
-            if f.read(SLOT) != empty_slot():
-                raise SystemExit("STOPPED: userdata.img differs from userdata.simg")
             f.seek(target)
             f.write(new)
     listed = []
     for line in sums.read_text().splitlines():
         name = line.split(maxsplit=1)[1].lstrip("*")
-        listed.append(f"{file_hash(bundle / name)}  {name}" if name in (image.name, chunks.name) else line)
+        listed.append(f"{file_hash(bundle / name)}  {name}" if name in (image.name, raw.name, chunks.name) else line)
     sums.write_text("\n".join(listed) + "\n")
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--status":
-        with (Path(sys.argv[2]) / "userdata.simg").open("rb") as f, \
+        with image_of(Path(sys.argv[2])).open("rb") as f, \
                 mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
             print("set" if find(data) is None else "empty")
         raise SystemExit

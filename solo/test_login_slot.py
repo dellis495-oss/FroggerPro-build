@@ -63,6 +63,18 @@ class LoginSlot(unittest.TestCase):
         S.fill(self.b, HASH)
         subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=self.b, check=True)
 
+    def test_dual_boot_bundle(self):
+        (self.b / "userdata.img.chunks").unlink()
+        for ext in ("img", "simg"):
+            (self.b / f"userdata.{ext}").rename(self.b / f"ryu_linux.{ext}")
+        out = subprocess.run(["sha256sum", "ryu_linux.img", "ryu_linux.simg"], cwd=self.b,
+                             capture_output=True, text=True, check=True).stdout
+        (self.b / "SHA256SUMS").write_text(out)
+        S.fill(self.b, HASH)
+        subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=self.b, check=True)
+        L.write_simg(self.b / "ryu_linux.img", self.b / "again")
+        self.assertEqual((self.b / "again").read_bytes(), (self.b / "ryu_linux.simg").read_bytes())
+
     def test_refuses(self):
         with self.assertRaises(SystemExit):
             S.fill(self.b, "plain-text")
