@@ -175,6 +175,9 @@ if "$ADB" get-state >/dev/null 2>&1; then
     [ -n "$adb_serial" ] && [ "$adb_serial" != unknown ] || fail "adb returned unknown serial"
     [ -z "$SERIAL" ] || [ "$SERIAL" = "$adb_serial" ] || fail "adb device does not match ANDROID_SERIAL"
     SERIAL="$adb_serial"
+    # Sideload mode has no shell, so its model is unknown here; the bootloader check below decides.
+    adb_info="$("$ADB" devices -l | awk -v s="$SERIAL" '$1 == s')"
+    [[ $adb_info != *product:* || ${adb_info,,} == *froggerpro* ]] || fail "connected phone is not FroggerPro: $adb_info"
     echo "  adb device $SERIAL found, rebooting to bootloader..."
     "$ADB" -s "$SERIAL" reboot bootloader
 fi
@@ -191,6 +194,8 @@ done
 [ "${#candidates[@]}" -eq 1 ] || fail "no fastboot device found after waiting 60s"
 fb() { "$FB" -s "$SERIAL" "$@"; }
 
+PRODUCT="$(fb getvar product 2>&1 | tr -d '\r' | awk '/product:/{print $2; exit}')"
+[[ ${PRODUCT,,} == *froggerpro* ]] || fail "bootloader reports product '${PRODUCT:-none}', not FroggerPro"
 UNLOCKED="$(fb getvar unlocked 2>&1 | tr -d '\r' | awk '/unlocked:/{print $2; exit}')"
 [ "$UNLOCKED" = yes ] || fail "bootloader is not unlocked (got '${UNLOCKED:-unknown}')"
 TARGET_ACTIVE=a
