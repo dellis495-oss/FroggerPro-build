@@ -10,7 +10,8 @@ CFG=$FB/debian-ryu
 DEBIAN_CFG=$FB/debian-ryu
 LINUX=${RYU_ROOT:-$(dirname "$(dirname "$TOP")")/ryu-linux}
 KALI_NH_PRO=${KALI_NH_PRO:-$(dirname "$(dirname "$TOP")")/kali-nethunter-pro}
-NH=${NETHUNTER_ROOT:-/run/media/reaper/b8ff3f6e-4641-4766-bd1d-71557acd1ce8/Nethunter}
+# Display/seatd overlay from the bring-up. The external drive it came from is retired; archive/ holds the copy.
+NH=${NETHUNTER_ROOT:-$FB/archive}
 OVERLAY=$NH/nethunter-pro-bringup/kali-rootfs/device-overlay
 KVER=6.6.143-4k-ryu-gccb19b2cecea-dirty
 HW=$LINUX/pmb-work/chroot_rootfs_nothing-froggerpro

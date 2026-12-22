@@ -21,7 +21,7 @@ Builds a full **Kali NetHunter Pro** Slot B dual-boot image alongside **RyuKaeru
 
 ## Inputs and limits
 
-* `KALI_NH_PRO` defaults to `/run/media/reaper/FroggerPro/kali-nethunter-pro` (sibling of `android`). Used read-only for `kali-archive-keyring.gpg`, Squeekboard terminal layout, and `kali-motd`.
+* `KALI_NH_PRO` defaults to `kali-nethunter-pro` next to the `android` folder, wherever the drive is mounted. Used read-only for `kali-archive-keyring.gpg`, Squeekboard terminal layout, and `kali-motd`.
 * Needs the 55 GiB `ryu_linux` layout: the full toolset no longer fits the 2,869 MiB `--layout=super` root. The build enforces at least 256 MiB free in the root.
 * mmdebstrap builds the root in `RYU_BOOTSTRAP_TMP` (default `/var/tmp`, disk-backed; it needs 64 GiB free). A tmpfs `/tmp` is too small, and the namespace's sub-UID must be able to write the directory.
 * Output lands in `frogger-build/local-builds/RyuKaeru-FroggerPro-<run>/nethunter/` so `--debian`, `--nethunter`, and `--alpine` never collide.
