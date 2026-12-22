@@ -79,7 +79,10 @@ echo "Output: $FB/local-builds/RyuKaeru-FroggerPro-<unique run>/$distro/"
 
 cd "$TOP"
 [[ $EUID != 0 ]] || fail "Run as a regular build user"
-# arch-test is optional: mmdebstrap uses it when present; the binfmt check below is what matters.
+# arch-test is optional: without it, mmdebstrap must be told to skip its own emulation check.
+# The binfmt check below is what matters.
+emu_check=()
+command -v arch-test >/dev/null || emu_check=(--skip=check/qemu)
 for tool in python3 mmdebstrap newuidmap newgidmap openssl mkfs.ext4 e2fsck dumpe2fs \
             flock cpio lz4 zstd systemctl sha256sum; do
     command -v "$tool" >/dev/null || fail "Missing host tool: $tool"
@@ -203,6 +206,7 @@ cd /tmp
 export TMPDIR="$BOOTSTRAP_TMP"
 if [[ $distro == nethunter ]]; then
     mmdebstrap --mode=unshare --format=tar --variant=minbase --architectures=arm64 \
+        "${emu_check[@]}" \
         --keyring="$KEYDIR" \
         --aptopt='APT::Install-Recommends "false"' --include="$packages" \
         --setup-hook='mkdir -p "$1/etc/apt/preferences.d" && printf "Package: *\nPin: release o=fossfrog\nPin-Priority: 100\n" > "$1/etc/apt/preferences.d/10-fossfrog-priority"' \
@@ -214,6 +218,7 @@ if [[ $distro == nethunter ]]; then
         'deb https://raw.githubusercontent.com/Shubhamvis98/deb/repo rolling main'
 else
     mmdebstrap --mode=unshare --format=tar --variant=minbase --architectures=arm64 \
+        "${emu_check[@]}" \
         --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
         --aptopt='APT::Install-Recommends "false"' --include="$packages" \
         --customize-hook='mkdir -m 700 "$1/tmp/ryukaeru-input"' \
