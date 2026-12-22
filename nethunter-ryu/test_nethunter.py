@@ -91,6 +91,23 @@ class NetHunterTests(unittest.TestCase):
         self.assertNotIn("DisableSandbox\n", box)
         self.assertIn("VALIDSIG $ALARM_KEY", box)
 
+    def test_adsp_recovery_leaves_modem_alone(self):
+        tool = FB / "nethunter-ryu/hw/rootfs/usr/libexec/ryu-adsp-recovery"
+        with tempfile.TemporaryDirectory() as tmp:
+            for n, name in enumerate(("4080000.remoteproc-mss", "3000000.remoteproc-adsp")):
+                r = Path(tmp) / f"remoteproc{n}"
+                r.mkdir()
+                for key, value in (("name", name), ("state", "running"), ("recovery", "disabled")):
+                    (r / key).write_text(value + "\n")
+            modem, adsp = (Path(tmp) / f"remoteproc{n}/recovery" for n in (0, 1))
+            env = {**os.environ, "RYU_RPROC_SYSFS": tmp, "RYU_RPROC_WAIT": "0"}
+            for args, want in (([], "disabled"), (["on"], "enabled"), (["off"], "disabled")):
+                subprocess.run(["sh", str(tool), *args], env=env, check=True, stdout=subprocess.DEVNULL)
+                self.assertEqual(adsp.read_text().strip(), want)
+                self.assertEqual(modem.read_text().strip(), "disabled")
+            (adsp.parent / "name").write_text("cdsp\n")
+            self.assertNotEqual(subprocess.run(["sh", str(tool), "on"], env=env, stderr=subprocess.DEVNULL).returncode, 0)
+
     def test_hardware_kits(self):
         cfg = FB / "nethunter-ryu"
         rootfs = cfg / "hw/rootfs"
@@ -122,6 +139,9 @@ class NetHunterTests(unittest.TestCase):
                      "ryu-audiopd.service", "ryu-agm.service", "ryu-mark-boot-successful.service"):
             self.assertIn(unit, hook.split("# Hardware kits.", 1)[1])
         self.assertNotIn("enable ryu-mobile-data", hook)
+        # Unproven fix: shipped, but off until a crash log shows an ADSP crash.
+        self.assertTrue((rootfs / "etc/systemd/system/ryu-adsp-recovery.service").exists())
+        self.assertNotIn("ryu-adsp-recovery", hook)
         self.assertIn("plugdev,audio ryu", hook)
         packages = (cfg / "packages").read_text().split()
         for name in ("rmtfs", "tqftpserv", "modemmanager", "hexagonrpcd", "libssc2", "iio-sensor-proxy",

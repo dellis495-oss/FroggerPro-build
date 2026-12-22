@@ -1,0 +1,14 @@
+[Unit]
+Description=FroggerPro: restart the ADSP after a crash instead of panicking the phone
+# Installed but NOT enabled. Enable only once a crash log shows an ADSP crash
+# causing the reboots (dualboot-45g/slotb-reboot-report.sh).
+After=ryu-adsp.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ryu-adsp-recovery on
+ExecStop=/usr/libexec/ryu-adsp-recovery off
+
+[Install]
+WantedBy=multi-user.target
