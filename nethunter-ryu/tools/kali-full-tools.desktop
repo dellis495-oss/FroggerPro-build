@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Full Kali tools
+Comment=Install the full Kali toolset
+Exec=kgx -- /usr/bin/kali-full-tools ask
+Icon=system-software-install
+Categories=System;

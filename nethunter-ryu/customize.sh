@@ -99,6 +99,14 @@ copy "$WORK/overlays/skel/.local/share/squeekboard/keyboards/terminal/us.yaml" \
 copy "$WORK/overlays/kali-motd/disable-minimal-warning" \
     etc/kali-motd/disable-minimal-warning
 
+# The image has basic NetHunter. RyuHeart > Packages > Everything adds the full toolset on
+# the phone. The plain image has no RyuHeart, so it gets a launcher instead.
+copy "$WORK/tools/kali-full-tools" usr/bin/kali-full-tools 755
+copy "$WORK/tools/policy-rc.d" usr/share/kali-full-tools/policy-rc.d 755
+copy "$WORK/tools/packages" usr/share/kali-full-tools/packages
+copy "$WORK/tools/kali-full-tools.service" usr/lib/systemd/system/kali-full-tools.service
+(( ! PLAIN )) || copy "$WORK/tools/kali-full-tools.desktop" usr/share/applications/kali-full-tools.desktop
+
 # Replace bootstrap trusted.gpg.d keys with scoped per-repository DEB822 sources.
 copy "$WORK/fossfrog.gpg" etc/apt/keyrings/fossfrog.gpg
 rm -f -- "$r/etc/apt/trusted.gpg.d/kali-archive-keyring.gpg" \
@@ -183,7 +191,7 @@ for exe in /sbin/init /usr/bin/phoc /usr/bin/phosh-session /usr/bin/gnome-sessio
            /usr/lib/in.fossfrog.nethunter/nhlauncher /usr/bin/hijacker \
            /usr/local/bin/agm_server /usr/local/bin/hexagonrpcd /usr/local/bin/ryu-voice \
            /usr/libexec/ryu-bt-attach /usr/libexec/ryu-modem /usr/local/sbin/ryu-mobile-data /usr/bin/podman \
-           /usr/bin/kalitorify /usr/bin/networkscanner /usr/bin/nmap /usr/bin/aircrack-ng; do
+           /usr/bin/kali-full-tools /usr/bin/kgx /usr/bin/nm-online /usr/bin/kalitorify /usr/bin/networkscanner /usr/bin/nmap /usr/bin/aircrack-ng; do
     test -x "$exe" || { echo "Missing $exe" >&2; exit 1; }
 done
 if [ "$PLAIN" = 0 ]; then
@@ -290,8 +298,8 @@ fi
 systemctl --root="$r" mask lightdm.service plymouth-start.service plymouth-quit.service \
     plymouth-read-write.service plymouth-reboot.service plymouth-poweroff.service \
     plymouth-halt.service plymouth-kexec.service plymouth-switch-root.service
-# kali-linux-everything installs servers. Keep them all off (sshd included) so nothing
-# listens until the owner starts it: sudo systemctl start <unit>.
+# Keep servers off (sshd included) so nothing listens until the owner starts it:
+# sudo systemctl start <unit>. kali-full-tools applies the same list to what it installs.
 SERVER_UNITS=(
     ssh.service ssh.socket apache2.service nginx.service lighttpd.service
     smbd.service nmbd.service samba-ad-dc.service winbind.service
@@ -308,6 +316,7 @@ SERVER_UNITS=(
     arpwatch.service tinyproxy.service privoxy.service squid.service rsync.service
     nginx-debug.service haproxy.service dovecot.service ntpsec.service
 )
+printf '%s\n' "${SERVER_UNITS[@]}" > "$r/usr/share/kali-full-tools/server-units"
 for unit in "${SERVER_UNITS[@]}"; do
     if [[ -e $r/usr/lib/systemd/system/$unit || -e $r/lib/systemd/system/$unit || -e $r/etc/init.d/${unit%.*} ]]; then
         systemctl --root="$r" disable "$unit" 2>/dev/null || true
@@ -315,7 +324,7 @@ for unit in "${SERVER_UNITS[@]}"; do
 done
 systemctl --root="$r" enable phosh.service seatd.service NetworkManager.service systemd-resolved.service \
     bluetooth.service msm-firmware-loader.service msm-firmware-loader-unpack.service \
-    froggerpro-wifi.service ryu-adsp.service
+    froggerpro-wifi.service ryu-adsp.service kali-full-tools.service
 (( PLAIN )) || systemctl --root="$r" enable ryu-ids.timer ryu-posture.service
 # Hardware kits. ryu-mobile-data stays off: start it by hand (or enable it) once the APN fits.
 systemctl --root="$r" enable rmtfs.service tqftpserv.service ModemManager.service ryu-modem.service \

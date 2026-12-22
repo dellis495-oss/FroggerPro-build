@@ -7,7 +7,7 @@ FOSSFROG_SHA=cb1ca15d92444fbcaa609a5d989b211b46ff21bb49f84f64a3abb86378180bfc
 # Private hardware inputs (AudioReach build, Qualcomm audio/BT/sensor data): never in git.
 SLOTB_HW=${SLOTB_HW:-$(dirname "$CFG_DIR")/local-builds/slotb-hw}
 files=(
-    -C "$CFG_DIR" brand.py customize.sh fossfrog.gpg logind-session.conf mobile hw
+    -C "$CFG_DIR" brand.py customize.sh fossfrog.gpg logind-session.conf mobile hw tools
     -C "$(dirname "$SLOTB_HW")" "$(basename "$SLOTB_HW")"
     -C "$DEBIAN_CFG" ryukaeru-tools.py
     -C "$KALI_NH_PRO" overlays/skel/.local/share/squeekboard/keyboards/terminal/us.yaml
