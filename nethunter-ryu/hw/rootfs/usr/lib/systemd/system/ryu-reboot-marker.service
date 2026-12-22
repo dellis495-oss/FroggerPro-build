@@ -1,0 +1,11 @@
+[Unit]
+Description=Note that Linux asked for this restart, so the next boot skips the charging screen
+DefaultDependencies=no
+Before=umount.target final.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'mkdir -p /var/lib/ryu-charger && : > /var/lib/ryu-charger/rebooting && sync -f /var/lib/ryu-charger/rebooting'
+
+[Install]
+WantedBy=reboot.target
