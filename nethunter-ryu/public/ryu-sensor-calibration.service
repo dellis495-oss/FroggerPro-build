@@ -1,0 +1,13 @@
+[Unit]
+Description=Read this phone's own sensor calibration
+DefaultDependencies=no
+ConditionPathExists=!/var/lib/droid-juicer/sensors/mnt/vendor/persist/sensors/registry
+After=local-fs.target systemd-udevd.service
+Before=hexagonrpcd.service
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/libexec/ryu-first-start sensors
+
+[Install]
+WantedBy=sysinit.target

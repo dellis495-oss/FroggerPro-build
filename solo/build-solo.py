@@ -132,6 +132,8 @@ def main(argv):
     shutil.copyfile(src / "cmdline.txt", part / "cmdline.txt")
     (part / "LAYOUT.txt").write_text("solo-userdata\n")
     (part / "PRODUCT.txt").write_text(product(src))
+    if (src / "PUBLIC.txt").is_file():
+        shutil.copyfile(src / "PUBLIC.txt", part / "PUBLIC.txt")
     names = sorted([f"{n}.img" for n in BOOT_IMAGES] + ["userdata.simg", "userdata.img.chunks"])
     sums = subprocess.run(["sha256sum", *names], cwd=part, check=True, stdout=subprocess.PIPE, text=True)
     (part / "SHA256SUMS").write_text(sums.stdout)

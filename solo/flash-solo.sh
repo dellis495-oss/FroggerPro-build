@@ -4,21 +4,26 @@
 #
 # Linux alone on FroggerPro: boot images to slot b, Linux inside userdata.
 #   flash-solo.sh BUNDLE             offline check (default). No adb or fastboot calls.
+#   flash-solo.sh BUNDLE --login     public images only: choose the password (--flash asks too)
 #   flash-solo.sh BUNDLE --flash     ERASES all Android data. Asks first.
 #   flash-solo.sh BUNDLE --verify    from slot a's recovery with adb root: hash userdata (read-only)
 #   flash-solo.sh BUNDLE --repair    same, then rewrite only the chunks that differ. Asks first.
 # The partition table, slot a and super are never written.
 # The bootloader has dropped regions of large flashes, so always --verify before booting Linux.
 set -euo pipefail
-FB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-AVB=$(dirname "$FB_DIR")/out/host/linux-x86/bin/avbtool
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# Published bundles carry their own avbtool; in the build tree it comes from the Android build.
+AVB=$HERE/avbtool
+[[ -f $AVB ]] || AVB=$(dirname "$(dirname "$HERE")")/out/host/linux-x86/bin/avbtool
 fail() { echo "STOPPED: $*" >&2; exit 1; }
-[[ $# -ge 1 && $# -le 2 && -d $1 ]] || { sed -n '5,11p' "$0"; exit 2; }
+[[ $# -ge 1 && $# -le 2 && -d $1 ]] || { sed -n '5,13p' "$0"; exit 2; }
 B=$(cd "$1" && pwd)
 mode=${2:---check}
-case $mode in --check|--flash|--verify|--repair) ;; *) fail "unknown option $mode" ;; esac
+case $mode in --check|--login|--flash|--verify|--repair) ;; *) fail "unknown option $mode" ;; esac
 [[ -f $B/LAYOUT.txt && $(<"$B/LAYOUT.txt") == solo-userdata ]] || fail "$B is not a solo bundle"
-BYTES=$(stat -c %s "$B/userdata.img")
+CHUNK=67108864
+if [[ -f $B/userdata.img ]]; then BYTES=$(stat -c %s "$B/userdata.img")
+else BYTES=$(($(wc -l < "$B/userdata.img.chunks") * CHUNK)); fi
 BOOT=(boot init_boot vendor_boot dtbo pvmfw recovery vbmeta_system vbmeta_vendor vbmeta)
 
 echo "== Bundle: $B"
@@ -30,6 +35,24 @@ done
     fail "boot chain does not verify"
 echo "   checksums and signed boot chain OK"
 [[ $mode != --check ]] || { echo "Offline check passed. Nothing was sent to a phone."; exit 0; }
+
+# A public image has no password. Put the owner's own one in before the first flash.
+set_login() {
+    local one two hash
+    [[ $(python3 "$HERE/login_slot.py" --status "$B") == empty ]] || { echo "   login already chosen"; return; }
+    echo "== Choose the password for the Linux user (digits work best on the lock screen)"
+    read -r -s -p "Password: " one; echo
+    read -r -s -p "Again:    " two; echo
+    [[ ${#one} -ge 6 ]] || fail "use at least 6 characters"
+    [[ $one == "$two" ]] || fail "the two passwords differ"
+    hash=$(openssl passwd -6 -stdin <<< "$one")
+    python3 "$HERE/login_slot.py" "$B" <<< "$hash" || fail "cannot write the login"
+}
+if [[ $mode == --login ]]; then
+    [[ -f $B/PUBLIC.txt ]] || fail "this image already has its login"
+    set_login
+    exit 0
+fi
 
 if [[ $mode == --flash ]]; then
     mapfile -t ids < <(fastboot devices | awk '$2 == "fastboot" {print $1}')
@@ -51,6 +74,7 @@ if [[ $mode == --flash ]]; then
     echo "   Default OS:      Linux (slot b)"
     read -r -p "Type ERASE ANDROID DATA to continue: " a
     [[ $a == "ERASE ANDROID DATA" ]] || fail "not confirmed; nothing written"
+    [[ ! -f $B/PUBLIC.txt ]] || set_login
     for p in "${BOOT[@]}"; do fb flash "${p}_b" "$B/$p.img"; done
     fb erase userdata
     fb flash userdata "$B/userdata.simg"
@@ -91,6 +115,11 @@ echo "${#bad[@]} chunks differ: ${bad[*]}"
 [[ $mode == --repair ]] || { echo "Read-only run. Use --repair to rewrite them."; exit 1; }
 read -r -p "Rewrite ${#bad[@]} chunks of userdata? Type REPAIR: " a
 [[ $a == REPAIR ]] || fail "not confirmed"
+if [[ ! -f $B/userdata.img ]]; then
+    command -v simg2img >/dev/null || fail "need simg2img (package android-tools or android-sdk-libsparse-utils)"
+    echo "== Unpacking userdata.simg once"
+    simg2img "$B/userdata.simg" "$B/userdata.img.tmp" && mv "$B/userdata.img.tmp" "$B/userdata.img"
+fi
 for n in "${bad[@]}"; do
     dd if="$B/userdata.img" bs=4194304 skip=$((n * 16)) count=16 status=none |
         adb exec-in "dd of=$DEV bs=1048576 seek=$((n * 64)) iflag=fullblock conv=notrunc,fsync 2>/dev/null"

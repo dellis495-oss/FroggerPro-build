@@ -13,8 +13,9 @@ export TOP="$WORK" LINUX="$WORK" DEVICE="$WORK" OVERLAY="$WORK" HW="$WORK"
 umask 022
 # RYU_PLAIN=1: stock NetHunter Pro plus the hardware support this phone needs, nothing else.
 PLAIN=${RYU_PLAIN:-0}
+PUBLIC=${RYU_PUBLIC:-0}
 export LINUX_USER=${LINUX_USER:-ryu} PLAIN
-[[ $PLAIN == [01] && $LINUX_USER =~ ^[a-z][a-z0-9-]*$ ]] || exit 1
+[[ $PLAIN == [01] && $PUBLIC == [01] && $LINUX_USER =~ ^[a-z][a-z0-9-]*$ ]] || exit 1
 TAG=ryukaeru
 (( ! PLAIN )) || TAG=froggerpro
 export TAG
@@ -164,7 +165,7 @@ ACCEL
 # Containers for RyuHeart (ryu-box). The pinned kernel has no PID or user namespaces
 # and no pids cgroup; its overlayfs needs CAP_SYS_ADMIN for nested copy-up inside a
 # container, so podman uses fuse-overlayfs. Re-evaluate when replacing the kernel.
-if [[ $KVER == 6.6.143-4k-ryu-gccb19b2cecea-dirty ]]; then
+if [[ ${KERNEL_NS:?} == 0 ]]; then
     install -Dm644 /dev/stdin "$r/etc/containers/containers.conf.d/50-froggerpro.conf" <<'CTR'
 [containers]
 pidns = "host"
@@ -231,7 +232,19 @@ python3 -c 'import gi; gi.require_version("Adw","1"); from gi.repository import 
 python3 -c 'import gi; gi.require_version("Gtk","3.0"); gi.require_version("Notify","0.7"); from gi.repository import Gtk, Notify'
 dpkg-query -W > /usr/share/ryu-nethunter-packages.tsv
 GUEST
-{ printf '%s:' "$LINUX_USER"; cat "$WORK/credential"; } | chroot "$r" chpasswd -e
+if (( PUBLIC )); then
+    # Safe to share: the login stays locked until the installer fills the slot, and everything
+    # that must be unique to one phone is made or read on that phone (ryu-first-start).
+    install -m 600 "$WORK/credential" "$r/etc/ryu-login-slot"
+    copy "$WORK/public/ryu-first-start" usr/libexec/ryu-first-start 755
+    for unit in ryu-first-start ryu-sensor-calibration; do
+        copy "$WORK/public/$unit.service" "usr/lib/systemd/system/$unit.service"
+        systemctl --root="$r" enable "$unit.service"
+    done
+    rm -f -- "$r"/etc/ssh/ssh_host_* "$r"/etc/ssl/private/* "$r/var/lib/dbus/machine-id" "$r/var/lib/systemd/random-seed"
+else
+    { printf '%s:' "$LINUX_USER"; cat "$WORK/credential"; } | chroot "$r" chpasswd -e
+fi
 # Remove the staging copy (including the login hash) before serialization.
 rm -rf -- "$r/tmp/ryukaeru-input"
 
@@ -243,7 +256,7 @@ rm -f -- "$r/usr/lib/systemd/system/wpa_supplicant@.service" \
 systemctl --root="$r" mask systemd-repart.service systemd-firstboot.service
 # This kernel lacks user namespaces (UPower exits 217/USER) and SUNRPC.
 # Re-evaluate both exceptions when replacing the pinned kernel.
-if [[ $KVER == 6.6.143-4k-ryu-gccb19b2cecea-dirty ]]; then
+if [[ ${KERNEL_NS:?} == 0 ]]; then
     install -d "$r/etc/systemd/system/upower.service.d" "$r/etc/systemd/system-generators"
     printf '[Service]\nPrivateUsers=no\n' > "$r/etc/systemd/system/upower.service.d/90-froggerpro.conf"
     ln -s /dev/null "$r/etc/systemd/system-generators/rpc-pipefs-generator"
