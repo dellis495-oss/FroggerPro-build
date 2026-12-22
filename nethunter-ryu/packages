@@ -16,5 +16,7 @@ gnome-software flatpak gnome-software-plugin-flatpak
 gir1.2-vte-3.91 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libzbar0t64 man-db
 podman crun netavark aardvark-dns fuse-overlayfs
 rmtfs tqftpserv qrtr-tools modemmanager libqmi-utils hexagonrpcd libssc-bin libssc2 iio-sensor-proxy
+firefox-esr firefox-esr-mobile-config gnome-calculator gnome-clocks gnome-contacts loupe papers
+gnome-keyring evolution-data-server rtkit at-spi2-core dconf-cli
 gnome-calls chatty alsa-ucm-conf alsa-utils pipewire-pulse wireplumber python3-dbus bluez-tools
 android-libbase android-libcutils android-liblog libtinyalsa2
