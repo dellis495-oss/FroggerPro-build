@@ -22,6 +22,8 @@ from pathlib import Path
 LIST = Path("/usr/share/ryu-vendor-files/list")
 DONE = Path("/var/lib/ryu-vendor-files/done")
 WORK = Path("/run/ryu-vendor-files")
+LOG = DONE.with_name("log")                       # the journal of a first start can be gone within minutes
+BLOCK = Path("/sys/class/block")
 GEOMETRY_MAGIC, HEADER_MAGIC = 0x616C4467, 0x414C5030
 SECTOR = 512
 
@@ -84,10 +86,26 @@ def read_slot(raw, device):
 
 def partition(label):
     """/dev node by partition label, from sysfs: this runs before udev."""
-    for event in Path("/sys/class/block").glob("*/uevent"):
+    for event in BLOCK.glob("*/uevent"):
         values = dict(line.split("=", 1) for line in event.read_text().splitlines() if "=" in line)
         if values.get("PARTNAME") == label:
             return f"/dev/{values['DEVNAME']}"
+    return None
+
+
+def say(text):
+    print(text, file=sys.stderr)
+    with contextlib.suppress(OSError):
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a") as out:
+            out.write(f"{Path('/proc/uptime').read_text().split()[0]}s {text}\n")
+
+
+def mapped(name):
+    """/dev/dm-N of a device-mapper name. /dev/mapper/NAME is made by udev, which is not running yet."""
+    for node in BLOCK.glob("dm-*"):
+        if (node / "dm/name").read_text().strip() == name and (node / "size").read_text().strip() != "0":
+            return f"/dev/{node.name}"
     return None
 
 
@@ -99,10 +117,10 @@ def run(*cmd, **kw):
 
 
 @contextlib.contextmanager
-def mounted(device, name):
+def mounted(device, name, kind):
     where = WORK / name
     where.mkdir(parents=True, exist_ok=True)
-    run("mount", "-o", "ro,nodev,nosuid,noexec", device, str(where))
+    run("mount", "-t", kind, "-o", "ro,nodev,nosuid,noexec", str(device), str(where))
     try:
         yield where
     finally:
@@ -111,6 +129,11 @@ def mounted(device, name):
 
 @contextlib.contextmanager
 def vendor(slot):
+    ready = mapped(f"vendor{slot}")                 # the initramfs maps it already
+    if ready:
+        with mounted(ready, f"vendor{slot}", "erofs") as where:
+            yield where
+        return
     source = partition("super")
     table = tables(source).get(f"vendor{slot}") if source else None
     if not table:
@@ -118,7 +141,7 @@ def vendor(slot):
     name = f"ryu-vendor{slot}"
     run("dmsetup", "create", name, "--readonly", "--noudevrules", "--noudevsync", input=table + "\n")
     try:
-        with mounted(f"/dev/mapper/{name}", name) as where:
+        with mounted(mapped(name), name, "erofs") as where:
             yield where
     finally:
         run("dmsetup", "remove", "--noudevrules", "--noudevsync", "--retry", name)
@@ -129,7 +152,7 @@ def bluetooth(slot):
     device = partition(f"bluetooth{slot}")
     if not device:
         raise Problem(f"no bluetooth{slot} partition")
-    with mounted(device, f"bluetooth{slot}") as where:
+    with mounted(device, f"bluetooth{slot}", "vfat") as where:
         yield where
 
 
@@ -167,12 +190,12 @@ def main():
                 with opener(slot) as source:
                     missing = copy(source, Path("/"), todo[kind])
             except (Problem, OSError) as error:
-                print(f"{kind}{slot}: {error}", file=sys.stderr)
+                say(f"{kind}{slot}: {error}")
                 continue
             if len(missing) == len(todo[kind]):
-                print(f"{kind}{slot}: none of the files are there", file=sys.stderr)
+                say(f"{kind}{slot}: none of the files are there")
                 continue
-            print(f"{kind}{slot}: copied {len(todo[kind]) - len(missing)}, not present: {missing or 'none'}")
+            say(f"{kind}{slot}: copied {len(todo[kind]) - len(missing)}, not present: {missing or 'none'}")
             break
         else:
             complete = False
