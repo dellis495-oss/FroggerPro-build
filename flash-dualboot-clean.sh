@@ -80,6 +80,12 @@ RYU_LINUX_BYTES=$(python3 "$(dirname "${BASH_SOURCE[0]}")/ryu_linux_layout.py" -
 RYU_LINUX_GIB=$((RYU_LINUX_BYTES >> 30))
 ok "$LINUX_NAME: image checksums, GPT and boot/root UUIDs verified (layout $LAYOUT)"
 echo "  Slot B bundle: $RYU_DIR"
+# A public image has no password until solo/set-login.sh writes one into the owner's copy.
+needs_password() { [[ -f $1/PUBLIC.txt ]] && LC_ALL=C grep -aqm1 'RYU-LOGIN-SLOT-' "$1/ryu_linux.simg"; }
+if needs_password "$RYU_DIR"; then
+    [[ $ACTION != flash ]] || fail "this image has no password yet; run set-login.sh on it first"
+    echo "  NOTE: no password in this image yet; --flash will refuse it until set-login.sh has run"
+fi
 
 echo "========================================================================"
 echo "  [1/3] Android Slot A Preflight (RyuKaeru)"
