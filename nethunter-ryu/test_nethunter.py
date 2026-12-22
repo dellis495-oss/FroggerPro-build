@@ -219,13 +219,32 @@ class NetHunterTests(unittest.TestCase):
             self.assertIn(required, pkgs)
         self.assertNotIn("debian-archive-keyring", pkgs)
 
-    def test_full_kali_toolset(self):
-        pkgs = (Path(__file__).with_name("packages")).read_text().split()
-        for meta in ("kali-linux-everything", "kali-linux-nethunter"):
-            self.assertIn(meta, pkgs)
+    def test_slim_image_with_full_toolset_on_phone(self):
+        cfg = Path(__file__).parent
+        shipped = (cfg / "packages").read_text().split()
+        later = (cfg / "tools/packages").read_text().split()
+        self.assertEqual(later, ["kali-linux-nethunter", "kali-linux-everything"])
+        for meta in later:
+            self.assertNotIn(meta, shipped)
+        script = cfg / "tools/kali-full-tools"
+        subprocess.run(["bash", "-n", script], check=True)
+        hook = (cfg / "customize.sh").read_text()
+        for name in (p.name for p in (cfg / "tools").iterdir()):
+            self.assertIn(f"$WORK/tools/{name}\"", hook)
+        self.assertIn("ryu-adsp.service kali-full-tools.service", hook)
+        self.assertIn("share/kali-full-tools/server-units", hook)
+        self.assertIn("mobile hw tools", (cfg / "inputs.sh").read_text())
+        unit = (cfg / "tools/kali-full-tools.service").read_text()
+        self.assertFalse(list((cfg / "tools").glob("*welcome*")))
+        app = (BASE / "apps/ryu-control.py").read_text()
+        self.assertIn('["kali-full-tools", action]', app)
+        self.assertIn('"Install everything"', app)
+        # Never installs until the owner said yes, and never delays the phone's start.
+        self.assertIn("ConditionPathExists=/var/lib/kali-full-tools/requested", unit)
+        self.assertIn("Type=exec", unit)
 
     def test_full_kali_servers_stay_off(self):
-        # kali-linux-everything installs these; nothing may listen until the owner starts it.
+        # Kali installs these; nothing may listen until the owner starts it.
         text = Path(__file__).with_name("customize.sh").read_text()
         block = text.split("SERVER_UNITS=(", 1)[1].split(")", 1)[0].split()
         for unit in ("ssh.service", "ssh.socket", "apache2.service", "nginx.service", "smbd.service",
@@ -238,11 +257,11 @@ class NetHunterTests(unittest.TestCase):
         self.assertNotIn("systemctl --root=\"$r\" disable ssh.service", text)
 
     def test_bootstrap_scratch_on_disk(self):
-        # A full Kali root (~32 GiB plus the .deb cache) does not fit in a tmpfs /tmp.
+        # The root plus the .deb cache may not fit in a tmpfs /tmp.
         text = (FB / "combined-build-only.sh").read_text()
         self.assertIn("BOOTSTRAP_TMP=${RYU_BOOTSTRAP_TMP:-/var/tmp}", text)
         self.assertIn('export TMPDIR="$BOOTSTRAP_TMP"', text)
-        self.assertIn("Need 64 GiB free in $BOOTSTRAP_TMP", text)
+        self.assertIn("Need 16 GiB free in $BOOTSTRAP_TMP", text)
 
 
 if __name__ == "__main__":

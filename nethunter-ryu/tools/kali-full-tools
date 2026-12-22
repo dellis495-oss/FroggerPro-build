@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# The image ships basic NetHunter. This installs the full Kali toolset on the phone itself, where
+# ARM packages need no emulation. The work runs in kali-full-tools.service, so it goes on
+# with the screen off or the terminal closed, and resumes after a restart.
+#
+# RyuHeart > Packages > Everything uses it; nothing starts until the owner asks.
+#
+#   kali-full-tools            ask, then install
+#   kali-full-tools install    install without asking
+#   kali-full-tools status     progress; Ctrl+C only closes the view
+#   kali-full-tools state      one word: none, installing, paused or done
+#   kali-full-tools stop       pause; "install" continues
+set -euo pipefail
+SHARE=/usr/share/kali-full-tools
+STATE=/var/lib/kali-full-tools
+FLAG=/run/kali-full-tools.active        # policy-rc.d blocks service starts while this exists
+UNIT=kali-full-tools.service
+NEED_GIB=${KALI_FULL_TOOLS_GIB:-42}     # about 30 GiB installed plus the downloads
+
+say() { printf '%s\n' "$*"; }
+fail() { printf 'Stopped: %s\n' "$*" >&2; exit 1; }
+free_gib() { df -PB1G /var | awk 'NR==2 {print $4}'; }
+unit_exists() { [[ -e /usr/lib/systemd/system/$1 || -e /etc/init.d/${1%.*} || -e /etc/systemd/system/$1 ]]; }
+
+request() {
+    [[ $EUID == 0 ]] || exec sudo "$0" install
+    [[ ! -e $STATE/done ]] || { say "The full toolset is already installed."; exit 0; }
+    [[ -e $STATE/requested ]] || (( $(free_gib) >= NEED_GIB )) ||
+        fail "needs $NEED_GIB GiB free, this phone has $(free_gib) GiB"
+    install -d -m 755 "$STATE"
+    touch "$STATE/requested"
+    systemctl reset-failed "$UNIT" 2>/dev/null || true
+    systemctl start "$UNIT"
+    say "Started. It keeps going if you close this window or turn the screen off."
+    status
+}
+
+state() {
+    if [[ -e $STATE/done ]]; then echo done
+    elif [[ ! -e $STATE/requested ]]; then echo none
+    elif systemctl is-active --quiet "$UNIT"; then echo installing
+    else echo paused; fi
+}
+
+status() {
+    if [[ -e $STATE/done ]]; then say "The full toolset is installed."; return; fi
+    if [[ ! -e $STATE/requested ]]; then say "Not started. Run: kali-full-tools"; return; fi
+    if ! systemctl is-active --quiet "$UNIT"; then
+        say "Paused or failed. Run: kali-full-tools install"
+        tail -n 5 "$STATE/install.log" 2>/dev/null || true
+        return
+    fi
+    say "Installing. Ctrl+C closes this view only."
+    exec tail -n 5 --pid="$(systemctl show -P MainPID "$UNIT")" -F "$STATE/install.log"
+}
+
+ask() {
+    if [[ -e $STATE/done || -e $STATE/requested ]]; then status; return; fi
+    say "This is basic NetHunter Pro: the phone tools and the main Wi-Fi and network tools."
+    say ""
+    say "Install the full Kali toolset now?"
+    say "  - about 2,800 more packages and 30 GB; use Wi-Fi and plug in the charger"
+    say "  - runs in the background and continues after a restart"
+    say "  - server programs it brings (SSH, Apache, ...) stay switched off"
+    say ""
+    read -rp "Install? [y/N] " answer || answer=n
+    if [[ ${answer,,} == y* ]]; then request; else say "Nothing installed."; fi
+}
+
+run() {
+    [[ $EUID == 0 ]] || fail "run is for $UNIT; use: kali-full-tools install"
+    [[ -e $STATE/requested ]] || exit 0
+    exec > >(tee -a "$STATE/install.log") 2>&1
+    export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+    local -a packages apt=(apt-get -y -o APT::Install-Recommends=false -o DPkg::Lock::Timeout=600
+        -o Acquire::Retries=5 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+    mapfile -t packages < "$SHARE/packages"
+    trap 'rm -f "$FLAG"' EXIT
+    touch "$FLAG"
+    # Harmless if left behind: it only acts while the flag exists, and /run is empty after a restart.
+    [[ -e /usr/sbin/policy-rc.d ]] || install -m 755 "$SHARE/policy-rc.d" /usr/sbin/policy-rc.d
+    # Mask servers that are not here yet. After a power cut in mid-install they stay off.
+    # Units already present are the owner's choice and are left alone.
+    local unit
+    if [[ ! -e $STATE/masked ]]; then
+        while read -r unit; do
+            unit_exists "$unit" || printf '%s\n' "$unit"
+        done < "$SHARE/server-units" > "$STATE/masked.new"
+        mv "$STATE/masked.new" "$STATE/masked"
+    fi
+    while read -r unit; do ln -sfn /dev/null "/etc/systemd/system/$unit"; done < "$STATE/masked"
+
+    say "== $(date '+%F %T') Preparing"
+    # Repairs an interrupted run. Unlike apt, dpkg does not wait for another package manager.
+    local try
+    for try in {1..20}; do
+        ! dpkg --configure -a --force-confdef --force-confold || break
+        (( try < 20 )) || fail "the package system is busy or needs repair"
+        sleep 15
+    done
+    "${apt[@]}" update
+    "${apt[@]}" -f install
+    say "== $(date '+%F %T') Downloading"
+    "${apt[@]}" --download-only install "${packages[@]}"
+    say "== $(date '+%F %T') Installing"
+    "${apt[@]}" install "${packages[@]}"
+    apt-get clean
+
+    # Installed servers: disabled but startable with "sudo systemctl start <unit>".
+    while read -r unit; do
+        rm -f "/etc/systemd/system/$unit"
+        ! unit_exists "$unit" || systemctl disable "$unit" 2>/dev/null || true
+    done < "$STATE/masked"
+    systemctl daemon-reload 2>/dev/null || true
+    touch "$STATE/done"
+    rm -f "$STATE/requested" "$STATE/masked"
+    say "== $(date '+%F %T') Finished. The full Kali toolset is installed."
+}
+
+case ${1:-ask} in
+    ask) ask ;;
+    install) request ;;
+    status) status ;;
+    stop) [[ $EUID == 0 ]] || exec sudo "$0" stop
+          systemctl stop "$UNIT"; say "Paused. Continue with: kali-full-tools install" ;;
+    state) state ;;
+    run) run ;;
+    *) sed -n 's/^#   //p' "$0"; exit 2 ;;
+esac

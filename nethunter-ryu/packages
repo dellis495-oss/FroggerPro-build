@@ -8,7 +8,6 @@ network-manager wpasupplicant bluez upower rfkill iproute2 iputils-ping linux-sy
 usbutils picocom tmux curl nftables iptables cryptsetup-bin tor procps util-linux
 e2fsprogs libinput-tools evtest ethtool xz-utils zstd
 kali-linux-core nethunter hijacker kalitorify network-scanner
-kali-linux-everything kali-linux-nethunter
 aircrack-ng hcxdumptool hcxtools mdk4 macchanger wifite reaver bully
 iw wireless-tools net-tools whois bind9-dnsutils
 nmap masscan tcpdump tshark socat netcat-traditional python3-scapy
