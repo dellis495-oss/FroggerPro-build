@@ -13,7 +13,7 @@ iw wireless-tools net-tools whois bind9-dnsutils
 nmap masscan tcpdump tshark socat netcat-traditional python3-scapy
 hydra sqlmap ffuf responder impacket-scripts git
 gnome-software flatpak gnome-software-plugin-flatpak
-gir1.2-vte-3.91 man-db
+gir1.2-vte-3.91 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad libzbar0t64 man-db
 podman crun netavark aardvark-dns fuse-overlayfs
 rmtfs tqftpserv qrtr-tools modemmanager libqmi-utils hexagonrpcd libssc-bin libssc2 iio-sensor-proxy
 gnome-calls chatty alsa-ucm-conf alsa-utils pipewire-pulse wireplumber python3-dbus bluez-tools
