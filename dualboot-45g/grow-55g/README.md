@@ -1,4 +1,10 @@
-# Grow slot b ryu_linux from 45 to 55 GiB (NOTHING HERE HAS BEEN RUN ON THE PHONE)
+# Grow slot b ryu_linux from 45 to 55 GiB
+
+**Status, 2026-12-22: do not follow the order below on a phone with the stock table.** The 55 GiB layout
+was live on 2026-12-17, but the phone was later back on the stock table (userdata 2515528–61390842, no
+`ryu_linux`). `make-gpt.py` and `repartition-55g.sh` only accept the 45 GiB table and refuse anything else.
+Going from stock to 55 GiB needs a new, tested procedure. Wipe userdata when doing it: a NetHunter-only
+install there uses the same filesystem UUIDs, and slot b must never find two matching roots.
 
 Why: `kali-linux-everything` ran out of room in the 44.5 GiB root. 10 GiB more comes from userdata,
 the only neighbour (sda14 already ends at the last aligned block before the backup GPT).
