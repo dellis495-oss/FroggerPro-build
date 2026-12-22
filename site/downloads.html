@@ -225,7 +225,7 @@
         <tr>
           <td><strong>KaeruLauncher v1.0.8</strong><br><code>org.froggerpro.launcher.standalone</code></td>
           <td><code>arm64-v8a</code><br>Android 12+<br>7.0 MB</td>
-          <td>Privacy-first Compose Home Launcher with swipe-up T-UI terminal, Kaeru security/suite panel, Notes &amp; Burn Cleanup</td>
+          <td>Privacy-first Compose Home Launcher with swipe-up T-UI terminal, Kaeru security/suite panel, Notes &amp; Burn (clears the launcher's own data; erases the phone when RyuHeart has root)</td>
           <td>
             <div class="actions mb-sm">
               <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/apps/KaeruLauncher-v1.0.8-arm64.apk">Download (.apk)</a>
@@ -244,7 +244,7 @@
         <code>KaeruCamera</code> (zero-INTERNET/LOCATION multi-lens CameraX with lossless EXIF/GPS scrub),
         <code>KaeruQR</code> (zero-INTERNET <code>zxing-cpp</code> QR/barcode scanner &amp; generator),
         <code>KaeruAssistant</code> (on-device Qwen2.5 &amp; custom GGUF <code>llama.cpp</code> AI),
-        <code>KaeruLauncher</code> (unified Burn Cleanup &amp; Notes), <code>KaeruGlyph</code>, and
+        <code>KaeruLauncher</code> (Notes &amp; hold-to-Burn factory reset), <code>KaeruGlyph</code>, and
         <code>FroggerEsimMode</code>.
       </p>
     </div>
@@ -302,7 +302,7 @@ fastboot flash dtbo dtbo.img</code></pre></li>
           <li>In AERA recovery, choose <strong>Format data</strong>, then start
             <strong>ADB Sideload</strong>.</li>
           <li>Sideload the ROM zip: <code>adb sideload RyuKaeruOS-1.0.5-20261216-FroggerPro.zip</code></li>
-          <li>Reboot, then optionally install Sandboxed Google Play (or sideload GApps), as in <strong>Clean Install</strong>.</li>
+          <li>Reboot, then optionally install Sandboxed Google Play, as in <strong>Clean Install</strong>.</li>
         </ol>
       </div>
       <div class="card">
@@ -313,6 +313,8 @@ fastboot flash dtbo dtbo.img</code></pre></li>
           <li>Sideload the ROM zip: <code>adb sideload RyuKaeruOS-1.0.5-20261216-FroggerPro.zip</code></li>
         </ol>
         <p>Your data and chroots (Kali, BlackArch, Alpine &amp; Parrot under <code>/data/local/chroots</code>) are preserved across sideload upgrades. For clean wipes, back up and restore all four images with <code>frogger-build/preserve-chroots.sh</code>.</p>
+        <p><strong>Dual booting Linux?</strong> Do not sideload the ROM or take an in-app update. Both install to
+          the other slot and would replace the boot images of the Linux system there.</p>
       </div>
       <div class="card">
         <h3>Clean Install (Wipe)</h3>
@@ -326,9 +328,9 @@ fastboot flash dtbo dtbo.img</code></pre></li>
           <li>Sideload the ROM zip: <code>adb sideload RyuKaeruOS-1.0.5-20261216-FroggerPro.zip</code></li>
           <li><strong>Optional Google Apps:</strong> Ryū KaeruOS includes <strong>Sandboxed Google Play
             (GrapheneOS GmsCompat)</strong> — install unprivileged Play Services on demand after boot via
-            the GrapheneOS App Store with full per-profile isolation. If you prefer traditional sideloaded
-            GApps instead, flash a NikGapps <em>omni</em>-class zip (~0.6 GB; ~1.2 GB free in
-            <code>/product</code>) <em>before the first boot</em>.</li>
+            the GrapheneOS App Store with full per-profile isolation. Flashable
+            GApps zips (NikGapps and similar) are not supported: <code>/product</code> is read-only and
+            covered by verified boot.</li>
           <li>Reboot. The Ryū AERA recovery plugins reinstall themselves on first boot; recreate
             your chroots from RyuHeart.</li>
         </ol>
@@ -339,6 +341,7 @@ fastboot flash dtbo dtbo.img</code></pre></li>
           Open <strong>Settings → System → Updater</strong>. Official builds automatically poll
           <code>https://ota.reapingonline.org/ryukaeruos/FroggerPro.json</code> and verify the
           package signature against the baked release key before applying A/B updates.
+          Do not use it if you dual boot Linux (see <strong>Sideload Upgrade</strong>).
         </p>
       </div>
     </div>
