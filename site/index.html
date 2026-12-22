@@ -82,7 +82,7 @@
         <p>
           Pthread guard pages &amp; secondary stack randomization, GrapheneOS Vanadium WebView,
           <strong>Sandboxed Google Play (GmsCompat)</strong> running as unprivileged user apps,
-          native heap zero-initialization, <code>PR_SET_DUMPABLE=0</code> ptrace lockdown,
+          heap zero-initialization for 32-bit apps, <code>PR_SET_DUMPABLE=0</code> ptrace lockdown,
           disabled Qualcomm GNSS XTRA telemetry, Cloudflare NTP, plus global &amp; per-app Zygote
           overrides for ART JIT disable and strict Dynamic Code Loading.
         </p>
@@ -93,8 +93,9 @@
           Native <code>kaeru-button</code> daemon maps Nothing Phone (4a) Pro's side key
           (<code>EV_KEY 250</code>): short-press cycles posture (Ops / Hardened / Dark),
           double-press locks down Dark + Tor + USB, and a 4s hold or 5× rapid press triggers
-          Hardware Panic. Lock-screen Duress PIN (PBKDF2-HMAC-SHA256) supports instant 16 MiB
-          LUKS2 vault header shred, paired with a <strong>23-signal Intrusion Detection</strong>
+          Hardware Panic, which <strong>erases the whole phone</strong>. The lock-screen Duress PIN
+          (PBKDF2-HMAC-SHA256) also factory resets by default, or can be set to a smaller wipe with an
+          optional 16 MiB LUKS2 vault header shred. Neither can be undone. Both sit alongside a <strong>23-signal Intrusion Detection</strong>
           monitor (KernelSU module diff, ADB keys, <code>LD_PRELOAD</code>, proxy/Private DNS
           hijack, cross-boot history &amp; 1-tap remediation).
         </p>
@@ -104,25 +105,25 @@
         <p>
           Auto-reboot to Before-First-Unlock (BFU) evicts FBE keys from RAM when left locked.
           Lock-screen USB data lockdown forces charging-only USB. Qubes-style secondary user
-          compartments, standalone LUKS2 encrypted containers, and unified Burn Cleanup isolate
-          and wipe sensitive workflows cleanly.
+          compartments and standalone LUKS2 encrypted containers isolate sensitive workflows. Burn is
+          the last resort: it destroys the storage keys and factory resets the phone.
         </p>
       </div>
       <div class="card">
         <h3>Native Kaeru Suite (12 First-Party Apps)</h3>
         <p>
-          Twelve zero-tracker Kotlin/Compose system apps unified in Obsidian &amp; Emerald
+          Twelve zero-tracker Kotlin/Compose apps unified in Obsidian &amp; Emerald
           (10 also shipped as <a href="/downloads#ryuheart">standalone APKs</a> for any ARM64 Android):
           <code>RyuHeart</code> (Settings Security Center, NetHunter Arsenal, Mobile ADB/Fastboot
-          OTG &amp; 4 Linux chroots), <code>KaeruLauncher</code> (unified Burn Cleanup &amp; Notes),
+          OTG &amp; 4 Linux chroots), <code>KaeruLauncher</code> (Notes &amp; hold-to-Burn factory reset),
           <code>KaeruKeyboard</code> (zero-INTERNET terminal keyboard with live target vars),
           <code>KaeruAssistant</code> (on-device Qwen2.5 &amp; custom GGUF <code>llama.cpp</code> AI),
           <code>KaeruCamera</code> (zero-INTERNET/LOCATION multi-lens CameraX with lossless EXIF/GPS scrub),
           <code>KaeruQR</code> (zero-INTERNET <code>zxing-cpp</code> scanner &amp; generator),
           <code>KaeruFiles</code> (AES-256-GCM <code>.kaeru</code> &amp; LUKS2 vaults),
           <code>KaeruPrivacyAudit</code> (App Control Engine, App Ops &amp; 1-tap tracker component blocker),
-          <code>KaeruDolphy</code> (Flipper/UART/BLE/IR/NFC/HCE/HID/LAN), <code>KaeruRecon</code>,
-          <code>KaeruOSINT</code> (50 social &amp; dev platforms, Social Pivots &amp; SOCKS5h Tor DNS),
+          <code>KaeruDolphy</code> (Flipper/UART/BLE/IR/NFC/HCE/HID/LAN), <code>KaeruRecon</code>
+          (built into RyuHeart on the ROM), <code>KaeruOSINT</code> (50 social &amp; dev platforms, Social Pivots &amp; SOCKS5h Tor DNS),
           and <code>KaeruGlyph</code>.
         </p>
       </div>
