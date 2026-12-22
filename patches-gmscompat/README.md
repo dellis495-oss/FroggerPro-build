@@ -44,6 +44,7 @@ kept out of `patches/`, so `patches/apply-patches.sh` does not pick them up.
 | 0105 | art | Treat code from `/system/app/GmsCompatLib/` as platform domain for hidden APIs (GrapheneOS `131dd0fe4e`). Without it every app using Play libraries crashes at start with `NoSuchMethodError` (seen first on `com.google.android.euicc`). |
 | 0106 | frameworks/base | Fix to 0074: `GmsCompatLib.isInstalled()` queries `IPackageManager` directly. Using `ctx.getPackageManager()` cached a plain `ApplicationPackageManager` on the app context before GmsCompat was enabled, so GMS apps never got `GmcPackageManager`. The Play Store crashed with `MATCH_ANY_USER flag requires INTERACT_ACROSS_USERS`. |
 | 0107 | packages/modules/StatsD | Null-check `getIStatsManagerServiceLocked()` in `StatsManager` and throw `StatsUnavailableException` (matching `removeConfig()`) instead of an uncaught `NullPointerException`. Stops `com.google.android.gms` `AnomalyConfigIntentOperation` from crashing on every boot before Phenotype overrides take effect. |
+| 0108 | frameworks/base | **KaeruOS:** fix to 0026 and 0075. Exploit protection overrides and exemptions match the package name from system_server, not the process name, which an app can choose itself (`android:process`). Apply after 0075. |
 
 The order matters inside each project. The projects are independent of each other.
 
