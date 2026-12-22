@@ -88,9 +88,9 @@ analyze() {
     jc() { journalctl -q -D "$j" --no-pager "$@"; }
     mkdir -p "$OUT/boots"
     local crash='Kernel panic|kernel BUG at|Unable to handle kernel|Internal error|Oops|watchdog.*(bite|bark)|soft lockup|hung_task|fatal error (received|occurred)|crash detected|remoteproc.*(crash|recover)|subsys.*(restart|crash)|SMMU.*fault|thermal.*(critical|shutdown)|Out of memory'
-    local clean='System is rebooting|system will reboot|Reached target.*(Reboot|Power.?[Oo]ff|System Shutdown)|Journal stopped|Rebooting\.|Powering off'
+    local clean='System is (rebooting|powering down)|system will (reboot|power off)|(reboot|poweroff|power-off|halt) requested from|Reached target.*(Reboot|Power.?[Oo]ff|System Shutdown)|Journal stopped|Rebooting\.|Powering off'
     {
-        echo "Slot b boots, oldest first. ASKED = software requested the reboot. DIED = the log just stops."
+        echo "Slot b boots, oldest first. ASKED = a requested reboot or power-off. DIED = the log just stops."
         echo
         while read -r id; do
             n=$((n + 1))
@@ -101,7 +101,7 @@ analyze() {
             [[ -s $OUT/boot_id && $(tr -d '\n-' < "$OUT/boot_id") == "$id" ]] && kind=RUNNING
             [[ $kind == DIED ]] && died=$((died + 1))
             echo "[$n] $kind  $(head -n1 "$OUT/boots/$n.log" | cut -d' ' -f1) -> $(tail -n1 "$OUT/boots/$n.log" | cut -d' ' -f1)"
-            why=$(grep -E 'COMMAND=.*(reboot|poweroff|shutdown|systemctl|qbootctl|switch-android)|System is rebooting|will reboot' <<< "$tail" | tail -n 4 || true)
+            why=$(grep -E 'COMMAND=.*(reboot|poweroff|shutdown|systemctl|qbootctl|switch-android)|System is (rebooting|powering down)|will (reboot|power off)|(reboot|poweroff|power-off|halt) requested from' <<< "$tail" | tail -n 4 || true)
             [[ $kind == ASKED && -n $why ]] && sed 's/^/      /' <<< "$why"
             if [[ $kind == DIED ]]; then
                 echo "      crash lines:"; { grep -aE "$crash" "$OUT/boots/$n.log" || echo "(none reached the disk)"; } | tail -n 8 | sed 's/^/        /'
