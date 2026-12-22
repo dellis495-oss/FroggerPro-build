@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Slot b on the 45 GiB `ryu_linux` partition (sda14), outside Android's super.
+
+The partition holds a nested GPT, like the donor image inside super, so the unchanged
+postmarketOS initramfs (mount_subpartitions + blkid --uuid) finds it:
+  p1  LBA 2048-124927       480 MiB  ext2 pmOS_boot  70478245-61e2-42e9-a745-635c89acd588
+  p2  LBA 124928-11796474   44.5 GiB ext4 pmOS_root  2898a9c9-7ad5-4020-9e36-1e75bbb711aa
+Geometry and UUIDs match what slot b runs since 2026-12-17 (dualboot-45g/).
+
+  ryu_linux_layout.py --geometry                       print BOOT_ID ROOT_ID root-blocks
+  ryu_linux_layout.py --assemble DONOR ROOT NEW        write NEW (+ NEW.chunks) from the
+        verified donor's boot filesystem and a root ext4 of exactly the p2 size
+  ryu_linux_layout.py --verify IMG                     check GPT, filesystems, chunk sums
+"""
+import argparse
+import hashlib
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import uuid
+import zlib
+from pathlib import Path
+
+BLOCK = 4096
+DISK_BLOCKS = 11796480                 # sda14 ryu_linux, 45 GiB
+DISK_BYTES = DISK_BLOCKS * BLOCK
+BOOT = (2048, 124927)
+ROOT = (124928, DISK_BLOCKS - 6)       # last usable LBA: backup entries take 4, header 1
+ROOT_BLOCKS = ROOT[1] - ROOT[0] + 1    # 11671547
+BOOT_ID = "70478245-61e2-42e9-a745-635c89acd588"
+ROOT_ID = "2898a9c9-7ad5-4020-9e36-1e75bbb711aa"
+DONOR_BOOT = (2048, 124927)            # pmOS_boot inside the 3.5 GB donor image
+CHUNK = 64 * 2**20
+# Same partition types as the image slot b boots from (dualboot-45g/build/proposed.img).
+TYPES = (uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b"),   # EFI System (pmOS_boot)
+         uuid.UUID("b921b045-1df0-41c3-af44-4c6f280d3fae"))   # Linux root, ARM64
+ZERO_CHUNK = hashlib.sha256(bytes(CHUNK)).hexdigest()
+
+
+def require(ok, message):
+    if not ok:
+        raise SystemExit(f"ryu_linux_layout: {message}")
+
+
+def gpt_tables(disk_guid):
+    """Protective MBR + primary header/entries, and backup entries/header (4 KiB sectors)."""
+    entries = bytearray(4 * BLOCK)       # 128 entries x 128 bytes
+    for n, (first, last) in enumerate((BOOT, ROOT)):
+        e = n * 128
+        entries[e:e + 16] = TYPES[n].bytes_le
+        entries[e + 16:e + 32] = uuid.uuid5(disk_guid, str(n)).bytes_le
+        struct.pack_into("<QQQ", entries, e + 32, first, last, 0)
+        entries[e + 56:e + 56 + 14] = "primary".encode("utf-16le")
+    crc_entries = zlib.crc32(entries)
+
+    def header(current, backup, table):
+        h = bytearray(BLOCK)
+        h[:8] = b"EFI PART"
+        struct.pack_into("<IIII", h, 8, 0x00010000, 92, 0, 0)
+        struct.pack_into("<QQQQ", h, 24, current, backup, 6, ROOT[1])
+        h[56:72] = disk_guid.bytes_le
+        struct.pack_into("<QIII", h, 72, table, 128, 128, crc_entries)
+        struct.pack_into("<I", h, 16, zlib.crc32(h[:92]))
+        return bytes(h)
+
+    mbr = bytearray(BLOCK)
+    struct.pack_into("<8BII", mbr, 446, 0, 0, 2, 0, 0xEE, 0xFF, 0xFF, 0xFF, 1,
+                     min(DISK_BLOCKS - 1, 0xFFFFFFFF))
+    mbr[510:512] = b"\x55\xaa"
+    start = bytes(mbr) + header(1, DISK_BLOCKS - 1, 2) + bytes(entries)
+    end = bytes(entries) + header(DISK_BLOCKS - 1, 1, DISK_BLOCKS - 5)
+    return start, end
+
+
+def ext_info(f, offset):
+    f.seek(offset + 1024)
+    sb = f.read(256)
+    require(sb[56:58] == b"\x53\xef", "no ext2/3/4 superblock")
+    count, = struct.unpack_from("<I", sb, 4)
+    log, = struct.unpack_from("<I", sb, 24)
+    return sb[120:136].rstrip(b"\0"), str(uuid.UUID(bytes=sb[104:120])), count, 1024 << log
+
+
+def copy_sparse(src, dst, offset):
+    """Copy src into dst at offset, keeping holes (SEEK_DATA/SEEK_HOLE)."""
+    size = os.fstat(src.fileno()).st_size
+    pos = 0
+    while pos < size:
+        try:
+            data = os.lseek(src.fileno(), pos, os.SEEK_DATA)
+        except OSError:
+            break
+        hole = os.lseek(src.fileno(), data, os.SEEK_HOLE)
+        src.seek(data)
+        dst.seek(offset + data)
+        left = hole - data
+        while left:
+            chunk = src.read(min(left, 8 * 2**20))
+            require(chunk, "short read")
+            dst.write(chunk)
+            left -= len(chunk)
+        pos = hole
+
+
+def chunk_sums(path):
+    """sha256 per 64 MiB chunk; all-hole chunks are hashed as zeros without reading."""
+    lines = []
+    with path.open("rb") as f:
+        fd = f.fileno()
+        for n in range(DISK_BYTES // CHUNK):
+            start = n * CHUNK
+            try:
+                data = os.lseek(fd, start, os.SEEK_DATA)
+            except OSError:
+                data = DISK_BYTES
+            if data >= start + CHUNK:
+                lines.append(f"{n} {ZERO_CHUNK}")
+                continue
+            f.seek(start)
+            lines.append(f"{n} {hashlib.sha256(f.read(CHUNK)).hexdigest()}")
+    return "\n".join(lines) + "\n"
+
+
+def assemble(donor, root, new):
+    require(root.stat().st_size == ROOT_BLOCKS * BLOCK, f"root must be {ROOT_BLOCKS} blocks")
+    with root.open("rb") as r:
+        label, rid, count, bsize = ext_info(r, 0)
+        require(label == b"pmOS_root" and rid == ROOT_ID and count == ROOT_BLOCKS and bsize == BLOCK,
+                "root filesystem label, UUID or size mismatch")
+    donor_img = donor / "ryu-linux-rootfs.img"
+    with tempfile.TemporaryDirectory(dir=new.parent) as tmp:
+        bootfs = Path(tmp) / "boot.ext2"
+        with donor_img.open("rb") as d, bootfs.open("wb") as b:
+            d.seek(DONOR_BOOT[0] * BLOCK)
+            left = (DONOR_BOOT[1] - DONOR_BOOT[0] + 1) * BLOCK
+            while left:
+                chunk = d.read(min(left, 2**20))
+                require(chunk, "truncated donor")
+                b.write(chunk)
+                left -= len(chunk)
+        with bootfs.open("rb") as b:
+            label, _, _, _ = ext_info(b, 0)
+            require(label == b"pmOS_boot", "donor p1 is not pmOS_boot")
+        subprocess.run(["e2fsck", "-fn", str(bootfs)], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["tune2fs", "-U", BOOT_ID, str(bootfs)], check=True, stdout=subprocess.DEVNULL)
+        start, end = gpt_tables(uuid.uuid5(uuid.NAMESPACE_URL, "froggerpro:ryu_linux"))
+        with new.open("xb") as out, bootfs.open("rb") as b, root.open("rb") as r:
+            out.truncate(DISK_BYTES)
+            out.write(start)
+            out.seek(BOOT[0] * BLOCK)
+            shutil.copyfileobj(b, out, 2**20)
+            copy_sparse(r, out, ROOT[0] * BLOCK)
+            out.seek((DISK_BLOCKS - 5) * BLOCK)
+            out.write(end)
+    require(new.stat().st_size == DISK_BYTES, "image size changed")
+    Path(f"{new}.chunks").write_text(chunk_sums(new))
+    verify(new)
+
+
+def verify(img):
+    require(img.stat().st_size == DISK_BYTES, f"{img} is not {DISK_BYTES} bytes")
+    with img.open("rb") as f:
+        f.seek(BLOCK)
+        h = bytearray(f.read(92))
+        crc, = struct.unpack_from("<I", h, 16)
+        struct.pack_into("<I", h, 16, 0)
+        require(h[:8] == b"EFI PART" and zlib.crc32(h) == crc, "bad primary GPT header")
+        f.seek(2 * BLOCK)
+        entries = f.read(4 * BLOCK)
+        require(zlib.crc32(entries) == struct.unpack_from("<I", h, 88)[0], "bad GPT entries")
+        parts = [struct.unpack_from("<QQ", entries, n * 128 + 32) for n in range(3)]
+        require(parts == [BOOT, ROOT, (0, 0)], f"unexpected partitions {parts}")
+        f.seek((DISK_BLOCKS - 1) * BLOCK)
+        require(f.read(8) == b"EFI PART", "missing backup GPT header")
+        for (first, _), want_label, want_id in ((BOOT, b"pmOS_boot", BOOT_ID), (ROOT, b"pmOS_root", ROOT_ID)):
+            label, fid, _, _ = ext_info(f, first * BLOCK)
+            require((label, fid) == (want_label, want_id), f"{want_label.decode()} label/UUID mismatch")
+    sums = Path(f"{img}.chunks")
+    if sums.exists():
+        require(sums.read_text() == chunk_sums(img), "chunk checksums differ")
+    print(f"ryu_linux image OK: {img}")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--geometry", action="store_true")
+    g.add_argument("--assemble", nargs=3, type=Path, metavar=("DONOR", "ROOT", "NEW"))
+    g.add_argument("--verify", type=Path, metavar="IMG")
+    a = p.parse_args()
+    if a.geometry:
+        print(BOOT_ID, ROOT_ID, ROOT_BLOCKS)
+    elif a.assemble:
+        assemble(*a.assemble)
+    else:
+        verify(a.verify)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

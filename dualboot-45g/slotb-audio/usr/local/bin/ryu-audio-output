@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: ReapinOnline <reaper@reapingonline.org>
+# FroggerPro slot b: send the "Speaker" PipeWire sink (AGM PCM100) to the
+# loudspeakers or to the earpiece. Both use the aw882xx amps on MI2S primary:
+# earpiece = top amp in Receiver profile, bottom amp off (Android "handset").
+# Takes effect from the next stream start. Usage: ryu-audio-output speaker|earpiece
+set -eu
+cs() { amixer -q -c 0 cset name="$1" "$2"; }
+case "${1:-}" in
+speaker)
+    cs aw_dev_0_prof Music;    cs aw_dev_0_switch Enable
+    cs aw_dev_1_prof Music;    cs aw_dev_1_switch Enable
+    dkv=0xA2000001 ;;
+earpiece)
+    cs aw_dev_0_prof Receiver; cs aw_dev_0_switch Enable
+    cs aw_dev_1_switch Disable
+    dkv=0xA2000004 ;;
+*) echo "usage: $0 speaker|earpiece" >&2; exit 2 ;;
+esac
+exec /usr/local/bin/ryu-agm-route -D 100 -d 100 -i MI2S-LPAIF-RX-PRIMARY -dkv "$dkv" \
+    -dppkv 0xAC000002 -skv 0xA1000001 -c 2 -r 48000 -b 32

@@ -1,0 +1,58 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: ReapinOnline <reaper@reapingonline.org>
+# FroggerPro slot b audio routes, set once per AGM start (ryu-agm.service).
+#  - Speaker: both aw882xx amps (Music), AGM PCM100 -> MI2S-LPAIF-RX-PRIMARY with
+#    Android PAL's PAL_DEVICE_OUT_SPEAKER + deep-buffer keys.
+#  - Mic: WCD9378 analog mics 1+3 (Android "handset-mic" = amic_1_3, ADC vol 6),
+#    CODEC_DMA-LPAIF_RXTX-TX-3 -> AGM PCM101 (PCM record, handset mic keys).
+set -eu
+cs() { amixer -q -c 0 cset name="$1" "$2"; }
+
+# At boot AGM can be up before the sound card (ASoC waits on the ADSP): wait for it.
+for i in $(seq 1 90); do
+    amixer -c 0 cget name="aw_dev_0_switch" >/dev/null 2>&1 && break
+    sleep 1
+done
+
+for a in 0 1; do
+    cs "aw_dev_${a}_prof" Music
+    cs "aw_dev_${a}_switch" Enable
+done
+
+# amic_1_3 + handset-mic (mixer_paths_kera_qrd.xml)
+cs "TX_AIF1_CAP Mixer DEC1" 1
+cs "TX_AIF1_CAP Mixer DEC2" 1
+cs "TX DEC1 MUX" SWR_MIC
+cs "TX DEC2 MUX" SWR_MIC
+cs "TX SMIC MUX1" SWR_MIC0
+cs "TX SMIC MUX2" SWR_MIC4
+cs "ADC1 MUX" CH1_AMIC1
+cs "ADC2 MUX" CH2_AMIC3
+cs "ADC1 ChMap" SWRM_TX1_CH1
+cs "ADC2 ChMap" SWRM_TX2_CH1
+cs "ADC2_BCS Disable" 1
+cs "TX0 MODE" ADC_NORMAL
+cs "TX1 MODE" ADC_NORMAL
+cs "AMIC1_MIXER Switch" 1
+cs "AMIC3_MIXER Switch" 1
+cs "ADC1 Volume" 6
+cs "ADC2 Volume" 6
+
+route() {
+    # AGM may still be loading the ACDB right after it claims its bus name.
+    # At boot the audio PD may still be coming up: allow about a minute.
+    for i in $(seq 1 30); do
+        /usr/local/bin/ryu-agm-route -D 100 "$@" && return 0
+        sleep 2
+    done
+    echo "route failed: $*" >&2
+    return 1
+}
+rc=0
+route -d 100 -i MI2S-LPAIF-RX-PRIMARY -dkv 0xA2000001 -dppkv 0xAC000002 -skv 0xA1000001 \
+    -c 2 -r 48000 -b 32 || rc=1
+route -C -d 101 -i CODEC_DMA-LPAIF_RXTX-TX-3 -dkv 0xA3000004 -skv 0xB1000001 \
+    -c 2 -r 48000 -b 16 || rc=1
+[ $rc = 0 ] && [ -d /run/ryu-audio ] && touch /run/ryu-audio/ready
+exit $rc

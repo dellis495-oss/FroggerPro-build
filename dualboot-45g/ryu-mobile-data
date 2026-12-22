@@ -1,0 +1,87 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: ReapinOnline <reaper@reapingonline.org>
+# ryu-mobile-data: netmgrd-style cellular data bring-up for the downstream IPA
+# WAN path on FroggerPro slot b (Linux). Default is a read-only check.
+#
+# Steps (each can be run alone as a stage for debugging):
+#   port   QMI DPM open-port: IPA hw data port (ep embedded, iface 1, pipes from rmnet_ipa0 GET_EP_PAIR)
+#   format QMI WDA set-data-format: raw-ip, QMAP up/down
+#   ipa    rmnet_ipa0 ioctls: egress MAP, ingress MAP+deagg, ADD_MUX_CHANNEL (mux 1, rmnet_data0)
+#   link   rmnet_core link rmnet_data0 (mux 1) on rmnet_ipa0, both up
+#   call   QMI WDS bind-mux-data-port + start-network (APN), read settings
+#   addr   put the IPv4 address on rmnet_data0 (no default route)
+#   down   stop network, delete rmnet_data0
+set -eu
+APN=${RYU_APN:-wholesale}
+MUX=1
+Q="qmicli -d qrtr://0 --device-open-proxy"
+STATE=/run/ryu-mobile-data
+mkdir -p $STATE
+
+ipa_ext() { # sub-cmd, packed-args (python struct expression)
+python3 - "$1" "$2" <<'P'
+import fcntl,socket,struct,ctypes,sys
+sub=int(sys.argv[1]); data=eval(sys.argv[2]) if sys.argv[2] else b""
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+buf=ctypes.create_string_buffer(struct.pack("<I",sub)+data.ljust(60,b"\0"),64)
+fcntl.ioctl(s,0x89FD,struct.pack("16sP",b"rmnet_ipa0",ctypes.addressof(buf)))
+print(buf.raw[4:12].hex())
+P
+}
+
+stage() {
+case "$1" in
+check)
+    ip link show rmnet_ipa0 >/dev/null && echo "rmnet_ipa0 present"
+    echo "ep pair: $(ipa_ext 16 '')"
+    $Q --dms-get-operating-mode | grep Mode
+    $Q --wda-get-data-format=ep-type=embedded,ep-iface-number=1 2>&1 | grep -i -E "protocol|error" || true ;;
+port)
+    P=$(ipa_ext 16 ''); RX=$((0x$(echo $P | cut -c1-2))); TX=$((0x$(echo $P | cut -c9-10)))
+    $Q --dpm-open-port="hw-data-ep-type=embedded,hw-data-ep-iface-number=1,hw-data-rx-id=$RX,hw-data-tx-id=$TX" ;;
+format)
+    $Q --wda-set-data-format="link-layer-protocol=raw-ip,ul-protocol=qmap,dl-protocol=qmap,dl-datagram-max-size=16384,dl-max-datagrams=32,ep-type=embedded,ep-iface-number=1" >/dev/null && echo format-ok ;;
+ipa)
+    # Ingress needs INGRESS_FORMAT_AGG_DATA (1<<5): without it the WAN_CONS handler
+    # parses every buffer as an IPA status packet and BUG()s in skb_pull on the
+    # first downlink QMAP frame. With it, aggregated QMAP goes straight to rmnet_core.
+    ipa_ext 6 'struct.pack("<I",1<<1)'
+    ipa_ext 7 'struct.pack("<III",(1<<1)|(1<<5),16384,32)'
+    ipa_ext 5 'struct.pack("<I16s",'$MUX',b"rmnet_data0")' ;;
+link)
+    modprobe rmnet_core
+    ip link set rmnet_ipa0 up
+    ip link show rmnet_data0 >/dev/null 2>&1 || ip link add link rmnet_ipa0 name rmnet_data0 type rmnet mux_id $MUX ;;
+call)
+    CID=$($Q --wds-noop --client-no-release-cid | sed -n "s/.*CID: '\([0-9]*\)'.*/\1/p"); echo $CID > $STATE/cid
+    $Q --client-cid=$CID --client-no-release-cid --wds-bind-mux-data-port="mux-id=$MUX,ep-type=embedded,ep-iface-number=1" >/dev/null
+    $Q --client-cid=$CID --client-no-release-cid --wds-start-network="apn=$APN,ip-type=4" | sed -n "s/.*handle: '\([0-9]*\)'.*/\1/p" > $STATE/handle
+    $Q --client-cid=$CID --client-no-release-cid --wds-get-current-settings > $STATE/settings
+    grep -E "IPv4 address|gateway|DNS|MTU" $STATE/settings ;;
+addr)
+    A=$(sed -n "s/.*IPv4 address: //p" $STATE/settings); MTU=$(sed -n "s/.*MTU: //p" $STATE/settings)
+    ip link set rmnet_data0 mtu ${MTU:-1400} up
+    ip addr replace $A/30 dev rmnet_data0
+    # Wi-Fi stays preferred (metric 600); cellular is the fallback default route.
+    # Source rule so replies to the cellular address pass strict rp_filter.
+    ip rule del pref 700 2>/dev/null || true
+    ip rule add from $A table 700 pref 700
+    ip route replace default dev rmnet_data0 table 700
+    ip route replace default dev rmnet_data0 metric 700
+    # keep the IPA clock voted while data is up (netmgrd does the same)
+    ipa_ext 20 'struct.pack("<I",0)' >/dev/null ;;
+down)
+    [ -s $STATE/handle ] && $Q --client-cid=$(cat $STATE/cid) --wds-stop-network=$(cat $STATE/handle) || true
+    ip rule del pref 700 2>/dev/null || true
+    ip route flush table 700 2>/dev/null || true
+    ip link del rmnet_data0 2>/dev/null || true
+    ipa_ext 20 'struct.pack("<I",1)' >/dev/null 2>&1 || true ;;
+*) echo "usage: $0 [check|port|format|ipa|link|call|addr|down|up]"; exit 2 ;;
+esac
+}
+
+case "${1:-check}" in
+up) for s in port format ipa link call addr; do echo "== $s"; stage $s; done ;;
+*) stage "$1" ;;
+esac

@@ -1,0 +1,210 @@
+#!/usr/bin/python3
+"""Organize the current Phosh user's launcher grid without removing software."""
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+
+GROUPS = {
+    "Kaeru": "org.froggerpro.ryukaeru.tools org.froggerpro.ryucontrol org.froggerpro.kaeruosint org.froggerpro.bootandroid",
+    "Daily": "org.gnome.Calls sm.puri.Chatty firefox-esr org.gnome.TextEditor mate-calc org.gnome.Contacts org.gnome.Calendar org.gnome.Calculator",
+    "Files": "org.gnome.Nautilus atril engrampa thunar thunar-bulk-rename thunar-settings org.gtkhash.gtkhash org.gnome.Evince org.gnome.FileRoller",
+    "Media": "org.xfce.Parole org.xfce.ristretto xfce4-screenshooter org.pulseaudio.pavucontrol org.gnome.Loupe org.gnome.Snapshot",
+    "Settings": "mobi.phosh.MobileSettings org.gnome.Settings nm-connection-editor onboard onboard-settings qt5ct qt6ct kali-tweaks",
+    "System": "org.gnome.Software synaptic xfce4-taskmanager xfce4-appfinder kali-cryptsetup xgps xgpsspeed",
+    "Development": "org.gnome.Console qterminal qterminal-drop root-terminal org.xfce.mousepad kali-gdb",
+    "Network": "networkscanner org.wireshark.Wireshark kali-tcpdump kali-scapy kali-netcat kali-socat kali-nmap kali-masscan kali-p0f kali-ptunnel kali-macchanger",
+    "Wireless": "hijacker kali-aircrack-ng kali-bully kali-kismet kali-mdk3 kali-pixiewps kali-reaver kali-wash kali-wifite",
+    "Web": "kali-beef-xss-start kali-beef-xss-stop kali-ffuf kali-mitmproxy kali-sqlmap kali-sslsplit kali-recon-ng kali-maltego-installer",
+    "Reference": "kali-bugs kali-docs kali-forums kali-tools kali-www offsec-training vulnhub exploit-database kali-searchsploit",
+    "Kali": "nethunter kali-nethunter kali-armitage kali-metasploit-framework kali-msf-nasm_shell kali-msfpc kali-msfvenom kali-nishang kali-dbd kali-exe2hex",
+    "Security": "ettercap-text-only kali-arpspoof kali-bettercap kali-dsniff kali-hydra kali-john kali-responder",
+}
+CATEGORIES = (("AudioVideo", "Media"), ("Graphics", "Media"), ("Settings", "Settings"),
+              ("FileManager", "Files"), ("Development", "Development"),
+              ("Education", "Reference"), ("Office", "Daily"), ("Network", "Network"),
+              ("System", "System"), ("Utility", "System"))
+INDEX = {app + ".desktop": group for group, apps in GROUPS.items() for app in apps.split()}
+
+
+def classify(app, categories):
+    if app in INDEX:
+        return INDEX[app]
+    if app.startswith("org.froggerpro."):
+        return "Kaeru"
+    if app.startswith("kali-impacket-"):
+        return "Security"
+    if app.startswith("kali-"):
+        return "Kali"
+    return next((group for category, group in CATEGORIES if category in categories), "Other")
+
+
+def folder_id(name):
+    return "ryukaeru-" + name.lower()
+
+
+def update_folders(groups, children, folder, parent, previous, save):
+    """Touch only new or removed launchers. Respect moves and loose icons."""
+    current = {app for items in groups.values() for app in items}
+    managed = {folder_id(name) for name in [*GROUPS, "Other"]}
+    if not managed.intersection(children):
+        return
+    occupied = set()
+    removed = (previous or set()) - current
+    for key in list(children):
+        target = folder(key)
+        ids = target.get_strv("apps")
+        if key in managed:
+            kept = [app for app in ids if app not in removed]
+            if kept != ids:
+                save(target, "apps", kept)
+                if not kept and not target.get_strv("categories"):
+                    children.remove(key)
+            ids = kept
+        occupied.update(ids)
+    for name, ids in groups.items():
+        key = folder_id(name)
+        new = [app for app in ids if app not in occupied and app not in (previous or set())]
+        if not new:
+            continue
+        target = folder(key)
+        if key not in children:
+            save(target, "name", name)
+            save(target, "translate", False)
+            children.append(key)
+            present = []
+        else:
+            present = target.get_strv("apps")
+        save(target, "apps", present + new)
+    if children != parent.get_strv("folder-children"):
+        save(parent, "folder-children", children)
+
+
+def watch(GLib, Gio):
+    import subprocess
+    pending = None
+    def sync():
+        nonlocal pending
+        pending = None
+        subprocess.run([sys.executable, __file__, "sync"], check=False)
+        # Re-arm the GIO change signal after refreshing the app list.
+        Gio.AppInfo.get_all()
+        return False
+    def changed(*_):
+        nonlocal pending
+        if pending is not None:
+            GLib.source_remove(pending)
+        pending = GLib.timeout_add(1800, sync)
+    monitor = Gio.AppInfoMonitor.get()
+    monitor.connect("changed", changed)
+    sync()
+    GLib.MainLoop().run()
+
+
+def main():
+    import fcntl
+    # Include exports even if Flatpak was installed after login.
+    data = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+    local = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local/share")
+    os.environ["XDG_DATA_DIRS"] = ":".join(dict.fromkeys([
+        *data.split(":"), local + "/flatpak/exports/share", "/var/lib/flatpak/exports/share"]))
+    from gi.repository import Gio, GLib
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=["first-login", "preview", "apply", "restore", "verify", "watch", "sync"])
+    action = parser.parse_args().action
+    state = Path(GLib.get_user_state_dir()) / "ryukaeru"
+    backup = state / "before-folders.json"
+    marker = state / "folders-v1"
+    if action == "first-login" and (marker.exists() or "Phosh" not in os.getenv("XDG_CURRENT_DESKTOP", "").split(":")):
+        return
+    if os.geteuid() == 0:
+        sys.exit("Run from the phone user session")
+    if action == "watch":
+        return watch(GLib, Gio)
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = (state / "layout.lock").open("a")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    inventory = state / "sorted-apps.json"
+    paused = state / "manual-grid"
+    if action == "sync" and paused.exists():
+        return
+    parent = Gio.Settings.new("org.gnome.desktop.app-folders")
+    shell = Gio.Settings.new("mobi.phosh.shell")
+    phoc = Gio.Settings.new("sm.puri.phoc")
+    controls = [(parent, "folder-children"), (shell, "app-filter-mode"), (phoc, "scale-to-fit")]
+    def folder(key):
+        return Gio.Settings.new_with_path("org.gnome.desktop.app-folders.folder",
+            f"/org/gnome/desktop/app-folders/folders/{key}/")
+    def save_setting(settings, key, value):
+        if not settings.set_value(key, GLib.Variant(settings.get_value(key).get_type_string(), value)):
+            raise RuntimeError("Cannot set " + key)
+    def restore():
+        previous = json.loads(backup.read_text())
+        for obj, key in controls:
+            if previous[key] is None:
+                obj.reset(key)
+            else:
+                save_setting(obj, key, previous[key])
+        Gio.Settings.sync()
+    if action == "restore":
+        restore()
+        paused.touch()
+        marker.touch()
+        print("Original grid restored")
+        return
+    groups = dict.fromkeys([*GROUPS, "Other"])
+    groups = {key: [] for key in groups}
+    apps = {app.get_id(): app for app in Gio.AppInfo.get_all() if app.should_show() and app.get_id()}
+    for key, info in sorted(apps.items(), key=lambda item: item[1].get_display_name().casefold()):
+        groups[classify(key, (info.get_categories() or "").split(";"))].append(key)
+    groups = {k: v for k, v in groups.items() if v}
+    if not groups:
+        sys.exit("Empty application inventory")
+    if action == "preview":
+        print(json.dumps(groups, indent=2))
+        return
+    def remember():
+        tmp = inventory.with_suffix(".tmp")
+        tmp.write_text(json.dumps(sorted(apps)))
+        tmp.replace(inventory)
+    if action == "sync":
+        previous = set(json.loads(inventory.read_text())) if inventory.exists() else None
+        if previous != set(apps):
+            update_folders(groups, parent.get_strv("folder-children"), folder, parent, previous, save_setting)
+            Gio.Settings.sync()
+            remember()
+        return
+    if action != "verify":
+        if not backup.exists():
+            before = {}
+            for obj, key in controls:
+                value = obj.get_user_value(key)
+                before[key] = value.unpack() if value is not None else None
+            with backup.open("x") as f:
+                json.dump(before, f)
+        for name, ids in groups.items():
+            target = folder(folder_id(name))
+            target.delay()
+            for key, value in (("name", name), ("translate", False), ("apps", ids),
+                               ("categories", []), ("excluded-apps", [])):
+                save_setting(target, key, value)
+            target.apply()
+        Gio.Settings.sync()
+        save_setting(parent, "folder-children", [folder_id(name) for name in groups])
+        save_setting(shell, "app-filter-mode", [])
+        save_setting(phoc, "scale-to-fit", True)
+        Gio.Settings.sync()
+    children = parent.get_strv("folder-children")
+    assigned = [app for key in children for app in folder(key).get_strv("apps")]
+    if len(assigned) != len(apps) or set(assigned) != set(apps):
+        sys.exit("Grid inventory changed. Run Organize apps again.")
+    if action != "verify":
+        remember()
+        paused.unlink(missing_ok=True)
+        marker.touch()
+    print(f"{len(apps)} apps in {len(children)} folders")
+
+
+if __name__ == "__main__":
+    main()

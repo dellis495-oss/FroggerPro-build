@@ -1,0 +1,15 @@
+[Unit]
+Description=FroggerPro cellular data over the downstream IPA path (ryu-mobile-data)
+After=ModemManager.service ryu-modem.service network-online.target
+Wants=ModemManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# wait for the modem to register before starting the call
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do mmcli -m any 2>/dev/null | grep -q "state: .*\\(registered\\|connected\\)" && exit 0; sleep 2; done; exit 1'
+ExecStart=/usr/local/sbin/ryu-mobile-data up
+ExecStop=/usr/local/sbin/ryu-mobile-data down
+
+[Install]
+WantedBy=multi-user.target
