@@ -15,6 +15,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SETS = ("vendor_ramdisk", "vendor_dlkm", "system_dlkm")
@@ -69,6 +70,15 @@ def cpio_pack(entries):
     return bytes(pad(out, 512))
 
 
+def index(root, release, *extra):
+    """Write the driver lists. Android ships 318 drivers in both vendor_ramdisk and vendor_dlkm; the
+    initramfs holds the vendor_dlkm copies, so the lists must name those. Without an order depmod picks
+    whichever folder it read last."""
+    with tempfile.TemporaryDirectory() as config:
+        (Path(config) / "ryu.conf").write_text("search vendor_dlkm system_dlkm vendor_ramdisk\n")
+        return subprocess.run(["depmod", "-C", config, *extra, "-b", root, release], capture_output=True, text=True)
+
+
 def swap_initramfs(data, old, new, modules):
     """Same programs and settings, every driver and index replaced by the new kernel's."""
     prefix, out, names = f"usr/lib/modules/{old}", [], []
@@ -84,7 +94,10 @@ def swap_initramfs(data, old, new, modules):
         out.append((name, fields, body))
     drivers = {n for n in names if n.endswith(".ko")}
     require(drivers, "the initramfs has no drivers")
-    for line in (modules / "modules.dep").read_text().splitlines():
+    lines = (modules / "modules.dep").read_text().splitlines()
+    unlisted = drivers - {line.partition(":")[0] for line in lines}
+    require(not unlisted, f"{len(unlisted)} initramfs drivers are not in modules.dep: {sorted(unlisted)[:3]}")
+    for line in lines:
         ko, _, deps = line.partition(":")
         missing = set(deps.split()) - drivers if ko in drivers else ()
         require(not missing, f"initramfs driver {ko} now also needs {sorted(missing)}")
@@ -141,8 +154,7 @@ def main(argv):
     now = {p.relative_to(modules) for p in files}
     print(f"drivers: {len(now)}, gone: {sorted(map(str, before - now))}, added: {sorted(map(str, now - before))}")
     require(not before - now, "drivers disappeared")
-    report = subprocess.run(["depmod", "-e", "-F", kobj / "System.map", "-b", root, new],
-                            capture_output=True, text=True)
+    report = index(root, new, "-e", "-F", kobj / "System.map")
     unresolved = [line for line in report.stderr.splitlines() if "unknown symbol" in line]
     require(report.returncode == 0 and not unresolved, f"depmod: {report.stderr[-1500:]}")
 

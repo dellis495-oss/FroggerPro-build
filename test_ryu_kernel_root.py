@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Run: python3 -m unittest test_ryu_kernel_root.py"""
 import importlib.util
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -43,6 +44,26 @@ class KernelRoot(unittest.TestCase):
         (self.new / "vendor_dlkm/a.ko").unlink()
         with self.assertRaises(SystemExit):
             K.swap_initramfs(K.cpio_pack(self.entries), "OLD", "NEW", self.new)
+
+    def test_refuses_driver_list_that_points_elsewhere(self):
+        # 2026-12-22: the list named vendor_ramdisk copies, the initramfs held vendor_dlkm: stuck at the logo.
+        (self.new / "modules.dep").write_text("vendor_ramdisk/a.ko:\n")
+        with self.assertRaises(SystemExit):
+            K.swap_initramfs(K.cpio_pack(self.entries), "OLD", "NEW", self.new)
+
+    @unittest.skipUnless(shutil.which("depmod"), "needs depmod")
+    def test_index_prefers_the_copies_the_initramfs_holds(self):
+        modules = self.new / "root/usr/lib/modules/6.6.0-t"
+        donor = next(Path("/usr/lib/modules").rglob("*.ko*"), None)
+        if donor is None:
+            self.skipTest("no driver on this computer")
+        name = donor.name
+        for folder in ("vendor_ramdisk", "vendor_dlkm"):
+            (modules / folder).mkdir(parents=True)
+            shutil.copyfile(donor, modules / folder / name)
+        (self.new / "root/lib").symlink_to("usr/lib")
+        K.index(self.new / "root", "6.6.0-t")
+        self.assertEqual((modules / "modules.dep").read_text().split(":")[0], f"vendor_dlkm/{name}")
 
 
 if __name__ == "__main__":
