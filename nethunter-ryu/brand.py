@@ -87,13 +87,44 @@ Exec=/usr/bin/ryu-control offline
     return result
 
 
-def install(root, assets):
+PLAIN_SCHEMA = """# FroggerPro hardware settings only. Kali's own look is left alone.
+[org.gnome.Console]
+font-scale=0.6
+# Phosh handles the power key, once gsd-media-keys stops grabbing it.
+[org.gnome.settings-daemon.plugins.media-keys:Phosh]
+power-static=['']
+[org.gnome.desktop.session:Phosh]
+idle-delay=0
+[org.gnome.settings-daemon.plugins.power:Phosh]
+power-button-action='nothing'
+idle-dim=false
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+"""
+
+
+def staged_vendor(root):
     if root.resolve() == Path("/") or os.environ.get("MMDEBSTRAP_HOOK") != "customize":
         raise SystemExit("Only available inside the NetHunter Pro customization hook")
-    etc = root / "etc"
     vendor = root / "usr/lib/os-release"
     if not vendor.is_file() or "ID=kali" not in vendor.read_text().splitlines():
         raise SystemExit("Expected staged Kali Rolling rootfs (ID=kali)")
+    return vendor
+
+
+def install_plain(root):
+    """Stock NetHunter Pro identity: upstream's hostname, Kali's os-release, issue and motd."""
+    staged_vendor(root)
+    (root / "etc/hostname").write_text("kali\n")
+    (root / "etc/hosts").write_text("127.0.0.1 localhost\n127.0.1.1 kali\n::1 localhost\n")
+    (root / "etc/machine-info").write_text(
+        'CHASSIS=handset\nHARDWARE_VENDOR=Nothing\nHARDWARE_MODEL="Phone (4a) Pro"\n')
+    (root / "usr/share/glib-2.0/schemas/99_froggerpro.gschema.override").write_text(PLAIN_SCHEMA)
+
+
+def install(root, assets):
+    vendor = staged_vendor(root)
+    etc = root / "etc"
     for source, dest in ASSETS.items():
         path = root / dest
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -148,6 +179,9 @@ favorites=['org.froggerpro.ryukaeru.tools.desktop', 'org.gnome.Nautilus.desktop'
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--plain"]:
+        install_plain(Path(sys.argv[2]))
+        raise SystemExit
     assets = Path(os.environ["TOP"]) / "device/nothing/FroggerPro/branding"
     for source in ASSETS:
         if not (assets / source).is_file():

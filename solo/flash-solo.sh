@@ -5,7 +5,7 @@
 # Linux alone on FroggerPro: boot images to slot b, Linux inside userdata.
 #   flash-solo.sh BUNDLE             offline check (default). No adb or fastboot calls.
 #   flash-solo.sh BUNDLE --flash     ERASES all Android data. Asks first.
-#   flash-solo.sh BUNDLE --verify    from recovery with adb root: hash userdata (read-only)
+#   flash-solo.sh BUNDLE --verify    from slot a's recovery with adb root: hash userdata (read-only)
 #   flash-solo.sh BUNDLE --repair    same, then rewrite only the chunks that differ. Asks first.
 # The partition table, slot a and super are never written.
 # The bootloader has dropped regions of large flashes, so always --verify before booting Linux.
@@ -55,11 +55,16 @@ if [[ $mode == --flash ]]; then
     fb erase userdata
     fb flash userdata "$B/userdata.simg"
     fb set_active b
-    echo "Written. Now start recovery (not Linux) and run: $0 $B --verify"
+    # Slot b's vendor_boot has no recovery ramdisk, so recovery loops there. Slot a's works.
+    # Never let slot a boot Android normally here: it could format userdata.
+    echo "Written. To check it before the first start, use slot a's recovery (slot b has none):"
+    echo "  fastboot set_active a && fastboot reboot recovery"
+    echo "  $0 $B --verify"
+    echo "  adb reboot bootloader, then: fastboot set_active b && fastboot reboot"
     exit 0
 fi
 
-[[ $(adb get-state 2>/dev/null || true) == recovery ]] || fail "boot the phone into recovery first"
+[[ $(adb get-state 2>/dev/null || true) == recovery ]] || fail "boot slot a's recovery first (slot b cannot start one)"
 [[ $(adb shell id -u | tr -d '\r') == 0 ]] || fail "recovery has no adb root (try: adb root)"
 DEV=$(adb shell readlink -f /dev/block/by-name/userdata | tr -d '\r')
 [[ $DEV == /dev/block/* ]] || fail "cannot find userdata"

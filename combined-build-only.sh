@@ -33,6 +33,7 @@ clean=0
 distro=debian
 distro_set=0
 layout=""
+plain=0
 for arg in "$@"; do
     case "$arg" in
         --build|--check|--plan)
@@ -43,16 +44,22 @@ for arg in "$@"; do
             distro=${arg#--}; distro_set=1 ;;
         --reuse-android) reuse=1 ;;
         --clean) clean=1 ;;
+        --plain) plain=1 ;;
         --layout=super|--layout=ryu_linux)
             [[ -z $layout ]] || fail "Choose one --layout"
             layout=${arg#--layout=} ;;
-        --help|-h) echo "Usage: $0 [--plan | --check | --build] [--debian | --nethunter] [--reuse-android] [--clean] [--layout=ryu_linux|super]"
+        --help|-h) echo "Usage: $0 [--plan | --check | --build] [--debian | --nethunter [--plain]] [--reuse-android] [--clean] [--layout=ryu_linux|super]"
+            echo "  --plain   stock NetHunter Pro: Kali name, look and user (kali), no RyuKaeru apps or Android switch"
             echo "  --clean   full m clean (deletes out/) before the Android build, after every preflight passes"
             echo "  --layout  ryu_linux: 55 GiB sda14 partition (NetHunter default); super: ryu_rootfs in super (Debian default)"
             exit 0 ;;
         *) fail "Unknown option: $arg" ;;
     esac
 done
+(( ! plain )) || [[ $distro == nethunter ]] || fail "--plain needs --nethunter"
+LINUX_USER=ryu
+(( ! plain )) || LINUX_USER=kali
+export LINUX_USER RYU_PLAIN=$plain
 if [[ $distro == nethunter ]]; then
     CFG=$FB/nethunter-ryu
     KALI_KEYRING=$KALI_NH_PRO/kali-archive-keyring.gpg
@@ -63,7 +70,8 @@ if (( reuse )); then echo "RyuKaeru Android: use existing product images, skip R
 elif (( clean )); then echo "RyuKaeru Android: FULL CLEAN (m clean deletes out/), then user OTA and standalone apps"
 else echo "RyuKaeru Android: user OTA and standalone apps at current source versions"; fi
 if [[ $distro == nethunter ]]; then
-    echo "RyuKaeru Linux: NetHunter Pro (Kali Rolling arm64 + Phosh), $KVER, signed boot chain"
+    if (( plain )); then echo "Linux: plain Kali NetHunter Pro (user kali, no RyuKaeru branding or apps), $KVER, signed boot chain"
+    else echo "RyuKaeru Linux: NetHunter Pro (Kali Rolling arm64 + Phosh), $KVER, signed boot chain"; fi
     echo "Read-only donors: $DONOR, $OVERLAY and $KALI_NH_PRO"
 else
     echo "RyuKaeru Linux: Debian 13 arm64 + Phosh, $KVER, signed boot chain"
@@ -79,7 +87,10 @@ echo "Output: $FB/local-builds/RyuKaeru-FroggerPro-<unique run>/$distro/"
 
 cd "$TOP"
 [[ $EUID != 0 ]] || fail "Run as a regular build user"
-# arch-test is optional: mmdebstrap uses it when present; the binfmt check below is what matters.
+# arch-test is optional: without it, mmdebstrap must be told to skip its own emulation check.
+# The binfmt check below is what matters.
+emu_check=()
+command -v arch-test >/dev/null || emu_check=(--skip=check/qemu)
 for tool in python3 mmdebstrap newuidmap newgidmap openssl mkfs.ext4 e2fsck dumpe2fs \
             flock cpio lz4 zstd systemctl sha256sum; do
     command -v "$tool" >/dev/null || fail "Missing host tool: $tool"
@@ -159,7 +170,7 @@ echo "Run directory: $RUN"
 if [[ -n ${RYU_PASSWORD_HASH_FILE:-} ]]; then
     install -m600 "$RYU_PASSWORD_HASH_FILE" "$WORK/credential"
 else
-    echo "Set the local ryu account password (use a strong numeric PIN for the touch keyboard)"
+    echo "Set the local $LINUX_USER account password (use a strong numeric PIN for the touch keyboard)"
     openssl passwd -6 > "$WORK/credential"
 fi
 [[ $(wc -l < "$WORK/credential") == 1 ]] && grep -Eq '^\$6\$[./a-zA-Z0-9]{1,16}\$[./a-zA-Z0-9]{86}$' "$WORK/credential" || fail "Expected one SHA-512 crypt hash"
@@ -203,6 +214,7 @@ cd /tmp
 export TMPDIR="$BOOTSTRAP_TMP"
 if [[ $distro == nethunter ]]; then
     mmdebstrap --mode=unshare --format=tar --variant=minbase --architectures=arm64 \
+        "${emu_check[@]}" \
         --keyring="$KEYDIR" \
         --aptopt='APT::Install-Recommends "false"' --include="$packages" \
         --setup-hook='mkdir -p "$1/etc/apt/preferences.d" && printf "Package: *\nPin: release o=fossfrog\nPin-Priority: 100\n" > "$1/etc/apt/preferences.d/10-fossfrog-priority"' \
@@ -214,6 +226,7 @@ if [[ $distro == nethunter ]]; then
         'deb https://raw.githubusercontent.com/Shubhamvis98/deb/repo rolling main'
 else
     mmdebstrap --mode=unshare --format=tar --variant=minbase --architectures=arm64 \
+        "${emu_check[@]}" \
         --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
         --aptopt='APT::Install-Recommends "false"' --include="$packages" \
         --customize-hook='mkdir -m 700 "$1/tmp/ryukaeru-input"' \
@@ -265,7 +278,9 @@ done
 (cd "$candidate" && "$avb" verify_image --image vbmeta.img --follow_chain_partitions &&
     sha256sum *.img $( [[ $layout == ryu_linux ]] && echo ryu_linux.simg ) > SHA256SUMS && sha256sum -c SHA256SUMS)
 if [[ $distro == nethunter ]]; then
-    printf 'RyuKaeru NetHunter Pro · FroggerPro\nKali Rolling ARM64 · Phosh\nKernel %s\n' "$KVER" > "$candidate/PRODUCT.txt"
+    product='RyuKaeru NetHunter Pro'
+    (( ! plain )) || product='Kali NetHunter Pro'
+    printf '%s · FroggerPro\nKali Rolling ARM64 · Phosh\nKernel %s\n' "$product" "$KVER" > "$candidate/PRODUCT.txt"
 else
     printf 'RyuKaeru Linux 13 · FroggerPro\nDebian ARM64 · Phosh\nKernel %s\n' "$KVER" > "$candidate/PRODUCT.txt"
 fi
