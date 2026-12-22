@@ -14,6 +14,7 @@ class Prompt(unittest.TestCase):
         # Only the original parse boundary, temp cleanup, prompt and validation.
         test = source[:source.index("FB=$(")] + """
 RUN=$1
+public=0
 unset RYU_PASSWORD_HASH_FILE
 openssl() {
     echo waiting >&2
