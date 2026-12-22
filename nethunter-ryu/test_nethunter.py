@@ -110,6 +110,27 @@ class NetHunterTests(unittest.TestCase):
         self.assertNotIn("DisableSandbox\n", box)
         self.assertIn("VALIDSIG $ALARM_KEY", box)
 
+    def test_mobile_data_sets_dns(self):
+        tool = FB / "nethunter-ryu/hw/rootfs/usr/local/sbin/ryu-mobile-data"
+        settings = ("        IPv4 address: 10.1.2.3\n    IPv4 subnet mask: 255.255.255.248\n"
+                    "    IPv4 primary DNS: 10.177.0.34\n  IPv4 secondary DNS: 10.177.0.210\n"
+                    "                 MTU: 1436\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / "log"
+            for name in ("ip", "resolvectl", "python3"):
+                (tmp / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\n')
+                (tmp / name).chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "RYU_STATE": str(tmp)}
+            for text, servers in ((settings, True), (settings.replace("DNS", "XXX"), False)):
+                log.write_text("")
+                (tmp / "settings").write_text(text)
+                r = subprocess.run(["sh", str(tool), "addr"], env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("ip addr replace 10.1.2.3/30 dev rmnet_data0", log.read_text())
+                self.assertEqual("resolvectl dns rmnet_data0 10.177.0.34 10.177.0.210" in log.read_text(), servers)
+                self.assertEqual("no DNS" in r.stderr, not servers)
+
     def test_hardware_kits(self):
         cfg = FB / "nethunter-ryu"
         rootfs = cfg / "hw/rootfs"
@@ -174,6 +195,31 @@ class NetHunterTests(unittest.TestCase):
                          "nmap", "aircrack-ng"):
             self.assertIn(required, pkgs)
         self.assertNotIn("debian-archive-keyring", pkgs)
+
+    def test_full_kali_toolset(self):
+        pkgs = (Path(__file__).with_name("packages")).read_text().split()
+        for meta in ("kali-linux-everything", "kali-linux-nethunter"):
+            self.assertIn(meta, pkgs)
+
+    def test_full_kali_servers_stay_off(self):
+        # kali-linux-everything installs these; nothing may listen until the owner starts it.
+        text = Path(__file__).with_name("customize.sh").read_text()
+        block = text.split("SERVER_UNITS=(", 1)[1].split(")", 1)[0].split()
+        for unit in ("ssh.service", "ssh.socket", "apache2.service", "nginx.service", "smbd.service",
+                     "nmbd.service", "mariadb.service", "postgresql.service", "docker.service",
+                     "docker.socket", "xrdp.service", "avahi-daemon.service", "cups.service",
+                     "rpcbind.service", "redis-server.service", "snmpd.service"):
+            self.assertIn(unit, block)
+        self.assertIn('systemctl --root="$r" disable "$unit"', text)
+        self.assertIn("ryu-enabled-units.txt", text)
+        self.assertNotIn("systemctl --root=\"$r\" disable ssh.service", text)
+
+    def test_bootstrap_scratch_on_disk(self):
+        # A full Kali root (~32 GiB plus the .deb cache) does not fit in a tmpfs /tmp.
+        text = (FB / "combined-build-only.sh").read_text()
+        self.assertIn("BOOTSTRAP_TMP=${RYU_BOOTSTRAP_TMP:-/var/tmp}", text)
+        self.assertIn('export TMPDIR="$BOOTSTRAP_TMP"', text)
+        self.assertIn("Need 64 GiB free in $BOOTSTRAP_TMP", text)
 
 
 if __name__ == "__main__":

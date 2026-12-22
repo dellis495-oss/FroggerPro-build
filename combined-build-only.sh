@@ -10,7 +10,8 @@ CFG=$FB/debian-ryu
 DEBIAN_CFG=$FB/debian-ryu
 LINUX=${RYU_ROOT:-$(dirname "$(dirname "$TOP")")/ryu-linux}
 KALI_NH_PRO=${KALI_NH_PRO:-$(dirname "$(dirname "$TOP")")/kali-nethunter-pro}
-NH=${NETHUNTER_ROOT:-/run/media/reaper/b8ff3f6e-4641-4766-bd1d-71557acd1ce8/Nethunter}
+# Display/seatd overlay from the bring-up. The external drive it came from is retired; archive/ holds the copy.
+NH=${NETHUNTER_ROOT:-$FB/archive}
 OVERLAY=$NH/nethunter-pro-bringup/kali-rootfs/device-overlay
 KVER=6.6.143-4k-ryu-gccb19b2cecea-dirty
 HW=$LINUX/pmb-work/chroot_rootfs_nothing-froggerpro
@@ -115,6 +116,11 @@ python3 "$CFG/brand.py" --check
 bash "$CFG/inputs.sh" "$CFG" --check
 [[ -w /tmp && -x /tmp ]] || fail "Need a traversable, writable /tmp"
 [[ $(df -PB1 /tmp | awk 'NR==2 {print $4}') -ge 4294967296 ]] || fail "Need 4 GiB free in /tmp"
+# mmdebstrap builds the root here. A full Kali root and its .deb cache outgrow a tmpfs /tmp.
+# Disk-backed, world-writable (the namespace's sub-UID must write it), cleaned by mmdebstrap.
+BOOTSTRAP_TMP=${RYU_BOOTSTRAP_TMP:-/var/tmp}
+[[ $(df -PB1 "$BOOTSTRAP_TMP" | awk 'NR==2 {print $4}') -ge 68719476736 ]] ||
+    fail "Need 64 GiB free in $BOOTSTRAP_TMP (set RYU_BOOTSTRAP_TMP)"
 geometry=$(python3 "$DEBIAN_CFG/layout.py" "$DONOR" --verify)
 read -r BOOT_ID ROOT_ID blocks <<< "$geometry"
 export BOOT_ID ROOT_ID
@@ -194,7 +200,7 @@ if [[ $distro == nethunter ]]; then
 fi
 (
 cd /tmp
-export TMPDIR=/tmp
+export TMPDIR="$BOOTSTRAP_TMP"
 if [[ $distro == nethunter ]]; then
     mmdebstrap --mode=unshare --format=tar --variant=minbase --architectures=arm64 \
         --keyring="$KEYDIR" \
