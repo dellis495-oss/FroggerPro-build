@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.mobian_project.CallAudio
+Exec=/usr/local/libexec/ryu-call-audio
+SystemdService=ryu-call-audio.service

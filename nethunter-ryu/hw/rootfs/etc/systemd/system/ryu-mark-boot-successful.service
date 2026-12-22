@@ -1,0 +1,14 @@
+[Unit]
+Description=Mark this A/B slot (Ryu Linux) as booted successfully
+# Like Android's update_verifier: once the system reaches multi-user, stop the
+# bootloader counting this boot against the slot's retry budget.
+After=multi-user.target
+ConditionPathExists=/usr/bin/qbootctl
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/sleep 20
+ExecStart=/usr/bin/qbootctl -m
+
+[Install]
+WantedBy=multi-user.target

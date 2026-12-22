@@ -2,7 +2,7 @@
 # One combined Ryū KaeruOS build: setup wizard credits logos copied in, stale staged files
 # cleared with m installclean, then m bacon builds the official user OTA.
 #
-# Usage: combined-build.sh [COMMIT]
+# Usage: combined-build.sh [COMMIT]   (FULL_CLEAN=1: m clean instead of m installclean)
 #   With no COMMIT the device tree is built as it is checked out now. Give a commit or branch
 #   only to switch the device tree first. SKIP_INSTALLCLEAN=1 keeps the staged out/ files.
 set -u
@@ -48,10 +48,15 @@ echo "[$(date)] starting full user build -> $LOG"
     echo "ABORT: lunch selected an unexpected product or variant" >&2
     exit 5
   fi
-  if [ "${SKIP_INSTALLCLEAN:-0}" != 1 ]; then
+  if [ "${FULL_CLEAN:-0}" = 1 ]; then
+    echo "[$(date)] m clean (full: deletes out/)"
+    m clean || exit 6
+  elif [ "${SKIP_INSTALLCLEAN:-0}" != 1 ]; then
     m installclean || exit 6
   fi
   m bacon || exit $?
+  # Host tools the slot b build and dual-boot flash use; m bacon alone may not rebuild them.
+  m avbtool mkbootimg unpack_bootimg img2simg lpmake fastboot adb || exit 8
   bash "$TREE/frogger-build/select-built-ota.sh" "$TREE/out/target/product/FroggerPro" || exit 7
 ) 9>&- > "$LOG" 2>&1
 rc=$?

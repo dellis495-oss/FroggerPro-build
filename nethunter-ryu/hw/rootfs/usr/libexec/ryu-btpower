@@ -1,0 +1,8 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-only
+# Power the WCN6750 BT core through the vendor btpower driver (BT_CMD_PWR_CTRL).
+import fcntl, os, sys
+state = 1 if (sys.argv[1:] or ["on"])[0] == "on" else 0
+fd = os.open("/dev/btpower", os.O_RDWR)
+fcntl.ioctl(fd, 0xbfad, state)
+os.close(fd)

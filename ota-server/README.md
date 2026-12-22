@@ -28,10 +28,11 @@ https://ota.reapingonline.org/ryukaeruos/FroggerPro/ryukaeruos-releasekey.x509.p
 ### Option A — Cloudflare R2 (Zero-egress static bucket, recommended)
 1. Create an R2 bucket (e.g. `ryukaeruos-ota`) and attach custom domain `ota.reapingonline.org`
    in your `reapingonline.org` Cloudflare DNS zone.
-2. Upload each release from `frogger-build/releases/<tag>/`:
+2. Upload each release from `frogger-build/releases/<tag>/`. Normally `frogger-build/build-and-publish.sh`
+   does this through `upload-r2-release.sh`, with the feed switched last. By hand:
    ```bash
-   REL=frogger-build/releases/RyuKaeruOS-0.1-20261201-FroggerPro
-   rclone copy "$REL/RyuKaeruOS-0.1-20261201-FroggerPro.zip" r2:ryukaeruos-ota/ryukaeruos/FroggerPro/
+   REL=frogger-build/releases/RyuKaeruOS-<ver>-<date>-FroggerPro
+   rclone copy "$REL/RyuKaeruOS-<ver>-<date>-FroggerPro.zip" r2:ryukaeruos-ota/ryukaeruos/FroggerPro/
    rclone copy "$REL/SHA256SUMS" r2:ryukaeruos-ota/ryukaeruos/FroggerPro/
    rclone copy "$REL/ryukaeruos-releasekey.x509.pem" r2:ryukaeruos-ota/ryukaeruos/FroggerPro/
    rclone copy "$REL/FroggerPro.json" r2:ryukaeruos-ota/ryukaeruos/
@@ -43,8 +44,8 @@ https://ota.reapingonline.org/ryukaeruos/FroggerPro/ryukaeruos-releasekey.x509.p
 2. Copy `Caddyfile` (automatic Let's Encrypt TLS) or `nginx-ota.conf` to your server.
 3. Sync the release directory to `/srv/ota/ryukaeruos/`:
    ```bash
-   REL=frogger-build/releases/RyuKaeruOS-0.1-20261201-FroggerPro
-   rsync -avP "$REL/RyuKaeruOS-0.1-20261201-FroggerPro.zip" \
+   REL=frogger-build/releases/RyuKaeruOS-<ver>-<date>-FroggerPro
+   rsync -avP "$REL/RyuKaeruOS-<ver>-<date>-FroggerPro.zip" \
               "$REL/SHA256SUMS" "$REL/ryukaeruos-releasekey.x509.pem" \
               user@ota.reapingonline.org:/srv/ota/ryukaeruos/FroggerPro/
    rsync -avP "$REL/FroggerPro.json" user@ota.reapingonline.org:/srv/ota/ryukaeruos/
@@ -54,12 +55,12 @@ https://ota.reapingonline.org/ryukaeruos/FroggerPro/ryukaeruos-releasekey.x509.p
 
 1. Verify checksums locally:
    ```bash
-   cd frogger-build/releases/RyuKaeruOS-0.1-20261201-FroggerPro && sha256sum -c SHA256SUMS
+   cd frogger-build/releases/RyuKaeruOS-<ver>-<date>-FroggerPro && sha256sum -c SHA256SUMS
    ```
 2. Optional GPG signing (on your host outside sandbox):
    ```bash
-   gpg --armor --detach-sign frogger-build/releases/RyuKaeruOS-0.1-20261201-FroggerPro/SHA256SUMS
-   gpg --armor --detach-sign frogger-build/releases/RyuKaeruOS-0.1-20261201-FroggerPro/FroggerPro.json
+   gpg --armor --detach-sign frogger-build/releases/RyuKaeruOS-<ver>-<date>-FroggerPro/SHA256SUMS
+   gpg --armor --detach-sign frogger-build/releases/RyuKaeruOS-<ver>-<date>-FroggerPro/FroggerPro.json
    ```
 3. Tag & publish GPLv2/GPLv3 source repos on GitHub (`dellis495-oss`) matching the commits in
    `RELEASE_MANIFEST.txt`:
