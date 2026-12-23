@@ -173,6 +173,7 @@ class NetHunterTests(unittest.TestCase):
                     "etc/systemd/system/tqftpserv.service.d/froggerpro.conf",
                     "etc/systemd/system/hexagonrpcd.service.d/froggerpro.conf",
                     "etc/udev/rules.d/59-froggerpro-ssc.rules", "etc/card-defs.xml", "etc/backend_conf.xml",
+                    "etc/sysctl.d/90-ryu-hung-task.conf",
                     "usr/libexec/ryu-bt-attach", "usr/local/sbin/ryu-mobile-data",
                     "usr/local/libexec/ryu-call-audio"):
             self.assertTrue((rootfs / rel).exists(), rel)
