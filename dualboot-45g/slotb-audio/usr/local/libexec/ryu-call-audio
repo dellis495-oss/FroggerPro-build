@@ -16,6 +16,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 import dbus
 import dbus.service
@@ -25,7 +26,9 @@ from gi.repository import GLib
 NAME = "org.mobian_project.CallAudio"
 PATH = "/org/mobian_project/CallAudio"
 IFACE = NAME
-VOICE = "/usr/local/bin/ryu-voice"
+VOICE = os.environ.get("RYU_VOICE_BIN", "/usr/local/bin/ryu-voice")
+AGM_ROUTE = os.environ.get("RYU_AGM_ROUTE_BIN", "/usr/local/bin/ryu-agm-route")
+AUDIO_OUT = os.environ.get("RYU_AUDIO_OUTPUT_BIN", "/usr/local/bin/ryu-audio-output")
 MM = "org.freedesktop.ModemManager1"
 MM_CALL = MM + ".Call"
 # MMCallState: dialing, ringing-out, active, held, waiting keep the voice path up
@@ -39,6 +42,13 @@ def log(*a):
 def amixer(name, value):
     subprocess.run(["amixer", "-q", "-c", "0", "cset", f"name={name}", str(value)],
                    check=False)
+
+
+def run_quiet(cmd):
+    try:
+        subprocess.run(cmd, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as exc:
+        log("command failed:", cmd[0], exc)
 
 
 class CallAudio(dbus.service.Object):
@@ -65,26 +75,42 @@ class CallAudio(dbus.service.Object):
     def _voice_running(self):
         return self.proc is not None and self.proc.poll() is None
 
+    def _disconnect_media(self):
+        # Release PipeWire's shared backends before ryu-voice flips aw882xx profiles
+        # and opens PCM106/PCM108.
+        run_quiet([AGM_ROUTE, "-D", "100", "-d", "100", "-i", "MI2S-LPAIF-RX-PRIMARY", "-x"])
+        run_quiet([AGM_ROUTE, "-D", "100", "-C", "-d", "101", "-i", "CODEC_DMA-LPAIF_RXTX-TX-3", "-x"])
+        time.sleep(0.15)
+
+    def _restore_media(self):
+        run_quiet([AUDIO_OUT, "speaker"])
+        run_quiet([
+            AGM_ROUTE, "-D", "100", "-C", "-d", "101", "-i", "CODEC_DMA-LPAIF_RXTX-TX-3",
+            "-dkv", "0xA3000004", "-skv", "0xB1000001", "-c", "2", "-r", "48000", "-b", "16",
+        ])
+
     def _start_voice(self):
         if self._voice_running():
             return True
+        self._disconnect_media()
         args = [VOICE] + (["-s"] if self.speaker else [])
         log("start", " ".join(args))
         self.proc = subprocess.Popen(args, stdout=sys.stdout, stderr=sys.stderr)
         return True
 
     def _stop_voice(self):
-        if not self._voice_running():
-            self.proc = None
-            return
-        log("stop voice")
-        self.proc.send_signal(signal.SIGTERM)
-        try:
-            self.proc.wait(timeout=8)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
-            self.proc.wait()
+        was_started = self.proc is not None
+        if self._voice_running():
+            log("stop voice")
+            self.proc.send_signal(signal.SIGTERM)
+            try:
+                self.proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
         self.proc = None
+        if was_started:
+            self._restore_media()
 
     def _set_mode(self, mode):
         if mode == 1:
