@@ -227,6 +227,8 @@ class NetHunterTests(unittest.TestCase):
                 self.assertNotEqual(path.read_bytes()[:4], b"\x7fELF", rel)
         self.assertIn("<name>PCM106</name>", (rootfs / "etc/card-defs.xml").read_text())
         # Keep Phoc on synchronous pixman scanout (gles2+zink leaks unlocked apps on lockscreen).
+        for gpu_conf in ("etc/systemd/system/phosh.service.d/zz-turnip-gpu.conf", "etc/environment.d/95-froggerpro-gpu.conf"):
+            self.assertIn("MESA_VK_WSI_DEBUG=sw", (rootfs / gpu_conf).read_text())
         self.assertIn("Environment=WLR_RENDERER=pixman",
                       (rootfs / "etc/systemd/system/phosh.service.d/zz-turnip-gpu.conf").read_text())
         self.assertIn("Environment=GSK_RENDERER=cairo",
