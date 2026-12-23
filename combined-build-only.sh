@@ -10,6 +10,7 @@ CFG=$FB/debian-ryu
 DEBIAN_CFG=$FB/debian-ryu
 LINUX=${RYU_ROOT:-$(dirname "$(dirname "$TOP")")/ryu-linux}
 KALI_NH_PRO=${KALI_NH_PRO:-$(dirname "$(dirname "$TOP")")/kali-nethunter-pro}
+KAERU_KEYBOARD=${KAERU_KEYBOARD:-$(dirname "$(dirname "$TOP")")/kaeru-keyboard/stage-arm64}
 # Display/seatd overlay from the bring-up. The external drive it came from is retired; archive/ holds the copy.
 NH=${NETHUNTER_ROOT:-$FB/archive}
 OVERLAY=$NH/nethunter-pro-bringup/kali-rootfs/device-overlay
@@ -25,7 +26,7 @@ AVB_KEY=${AVB_KEY:-$TOP/vendor/lineage-priv/keys/avb_rsa4096.pem}
 # Slot b DTB with the WCN6750 Bluetooth serdev node (the vendor_boot_b live since 2026-12-17).
 BT_DTB=${BT_DTB:-$FB/dualboot-45g/bt-dtb/dtb.slow}
 BT_DTB_SHA256=38d9103e7926eb1de838ae7becda48de3ba22b37139f8de8167f7c28e9faae6c
-export TOP ROM_OUT LINUX KALI_NH_PRO DEVICE OVERLAY KVER HW VENDOR_BOOT DTBO AVB_KEY
+export TOP ROM_OUT LINUX KALI_NH_PRO KAERU_KEYBOARD DEVICE OVERLAY KVER HW VENDOR_BOOT DTBO AVB_KEY
 export PATH="/usr/sbin:/sbin:$PATH"
 fail() { echo "Stopped: $*" >&2; exit 1; }
 mode=plan
@@ -118,9 +119,9 @@ req_files=(
 if [[ $distro == nethunter ]]; then
     req_files+=(
         "$KALI_KEYRING" "$CFG/fossfrog.gpg"
-        "$KALI_NH_PRO/overlays/skel/.local/share/squeekboard/keyboards/terminal/us.yaml"
         "$KALI_NH_PRO/overlays/kali-motd/disable-minimal-warning"
     )
+    (( plain )) || req_files+=("$KAERU_KEYBOARD/SHA256SUMS")
 else
     req_files+=(/usr/share/keyrings/debian-archive-keyring.gpg)
 fi

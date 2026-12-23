@@ -94,11 +94,13 @@ install -d "$r/var/lib/ryu-audio/dsproot"
 ln -sfn /run/msm-firmware-loader/mnt/dsp_b "$r/var/lib/ryu-audio/dsproot/dsp"
 ln -sfn /etc/acdbdata "$r/var/lib/ryu-audio/dsproot/acdb"
 
-# NetHunter Pro overlays: Squeekboard terminal layout and Kali MOTD suppression.
-copy "$WORK/overlays/skel/.local/share/squeekboard/keyboards/terminal/us.yaml" \
-    etc/skel/.local/share/squeekboard/keyboards/terminal/us.yaml
+# NetHunter Pro overlay: Kali MOTD suppression.
 copy "$WORK/overlays/kali-motd/disable-minimal-warning" \
     etc/kali-motd/disable-minimal-warning
+# KaeruKeyboard on-screen keyboard (RyuKaeru builds; plain keeps phosh-osk-stevia).
+if (( ! PLAIN )); then
+    copy_tree "$WORK/kaeru-keyboard" "$r"
+fi
 
 # The image has basic NetHunter. RyuHeart > Packages > Everything adds the full toolset on
 # the phone. The plain image has no RyuHeart, so it gets a launcher instead.
@@ -218,10 +220,17 @@ for exe in /sbin/init /usr/bin/phoc /usr/bin/phosh-session /usr/bin/gnome-sessio
     test -x "$exe" || { echo "Missing $exe" >&2; exit 1; }
 done
 if [ "$PLAIN" = 0 ]; then
-    for exe in /usr/bin/ryu-control /usr/bin/ryukaeru-tools; do
+    for exe in /usr/bin/ryu-control /usr/bin/ryukaeru-tools \
+               /usr/bin/kaeru-keyboard /usr/bin/kaeru-keyboard-session; do
         test -x "$exe" || { echo "Missing $exe" >&2; exit 1; }
     done
+    update-alternatives --install /usr/share/applications/sm.puri.OSK0.desktop Phosh-OSK \
+        /usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.desktop 50 \
+        --slave /usr/lib/systemd/user/mobi.phosh.OSK.service Phosh-OSK.service \
+        /usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.service
 fi
+test -f /usr/share/applications/sm.puri.OSK0.desktop
+test -f /usr/lib/systemd/user/mobi.phosh.OSK.service
 test -f /usr/lib/systemd/user/gnome-session@.target || { echo "Missing gnome-session@.target" >&2; exit 1; }
 for group in input render video dialout netdev bluetooth plugdev audio; do
     getent group "$group" >/dev/null || groupadd --system "$group"

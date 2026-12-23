@@ -352,10 +352,12 @@ class NetHunterTests(unittest.TestCase):
         pkgs = (Path(__file__).with_name("packages")).read_text().split()
         for required in ("kali-archive-keyring", "kali-linux-core", "nethunter", "hijacker",
                          "kalitorify", "network-scanner", "gir1.2-gtk-3.0", "gir1.2-adw-1",
-                         "phosh", "squeekboard", "gnome-session-bin", "gnome-session-common",
+                         "phosh", "phosh-osk-stevia", "libgtk-layer-shell0",
+                         "gnome-session-bin", "gnome-session-common",
                          "systemd-timesyncd", "protection-domain-mapper",
                          "nmap", "aircrack-ng", "xwayland"):
             self.assertIn(required, pkgs)
+        self.assertNotIn("squeekboard", pkgs)
         self.assertNotIn("debian-archive-keyring", pkgs)
 
     def test_slim_image_with_full_toolset_on_phone(self):
@@ -697,6 +699,96 @@ class NetHunterTests(unittest.TestCase):
             self.assertIn("ip link del rmnet_data1", out)
             self.assertIn("python3 - 20", out)
             self.assertFalse((state / "ims/handle6").exists())
+
+
+    def test_kaeru_keyboard(self):
+        cfg = FB / "nethunter-ryu"
+        hook = (cfg / "customize.sh").read_text()
+        inputs = (cfg / "inputs.sh").read_text()
+        build = (FB / "combined-build-only.sh").read_text()
+        for text in (hook, inputs, build):
+            self.assertNotIn("squeekboard/keyboards/terminal/us.yaml", text)
+            self.assertIn("overlays/kali-motd/disable-minimal-warning", text)
+        self.assertIn("KAERU_KEYBOARD=${KAERU_KEYBOARD:-", build)
+        self.assertIn("KAERU_KEYBOARD", build.split("export TOP", 1)[1].splitlines()[0])
+        self.assertIn('copy_tree "$WORK/kaeru-keyboard" "$r"', hook)
+        self.assertIn("/usr/bin/kaeru-keyboard /usr/bin/kaeru-keyboard-session", hook)
+        self.assertIn(
+            "update-alternatives --install /usr/share/applications/sm.puri.OSK0.desktop Phosh-OSK",
+            hook,
+        )
+        self.assertIn("/usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.desktop 50", hook)
+        self.assertIn(
+            "--slave /usr/lib/systemd/user/mobi.phosh.OSK.service Phosh-OSK.service",
+            hook,
+        )
+        self.assertIn("/usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.service", hook)
+        self.assertIn("test -f /usr/share/applications/sm.puri.OSK0.desktop", hook)
+        self.assertIn("test -f /usr/lib/systemd/user/mobi.phosh.OSK.service", hook)
+        self.assertIn("--transform='s|^|kaeru-keyboard/|'", inputs)
+        # Exercise inputs.sh's KaeruKeyboard validation directly (missing, bad checksum, plain skip).
+        base_env = {
+            **os.environ,
+            "KALI_NH_PRO": "/nonexistent",
+            "TOP": "/nonexistent",
+            "LINUX": "/nonexistent",
+            "HW": "/nonexistent",
+            "KVER": "0",
+            "DEVICE": "/nonexistent",
+            "OVERLAY": "/nonexistent",
+            "SLOTB_HW": "/nonexistent",
+            "RYU_PLAIN": "0",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            missing = subprocess.run(
+                ["bash", str(cfg / "inputs.sh"), str(cfg), "--check"],
+                env={**base_env, "KAERU_KEYBOARD": str(tmp / "absent")},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("Missing KaeruKeyboard stage", missing.stderr)
+
+            kb = tmp / "stage-arm64"
+            files = (
+                "usr/bin/kaeru-keyboard",
+                "usr/bin/kaeru-keyboard-session",
+                "usr/share/kaeru-keyboard/words.tsv",
+                "usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.desktop",
+                "usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.service",
+            )
+            for rel in files:
+                p = kb / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(rel + "\n")
+            (kb / "SHA256SUMS").write_text("0" * 64 + "  usr/bin/kaeru-keyboard\n")
+            bad_sum = subprocess.run(
+                ["bash", str(cfg / "inputs.sh"), str(cfg), "--check"],
+                env={**base_env, "KAERU_KEYBOARD": str(kb)},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(bad_sum.returncode, 0)
+            self.assertIn("SHA256SUMS mismatch", bad_sum.stderr)
+
+            import hashlib
+            (kb / "SHA256SUMS").write_text("".join(
+                f"{hashlib.sha256((kb / rel).read_bytes()).hexdigest()}  {rel}\n" for rel in files
+            ))
+            good_kb = subprocess.run(
+                ["bash", str(cfg / "inputs.sh"), str(cfg), "--check"],
+                env={**base_env, "KAERU_KEYBOARD": str(kb)},
+                capture_output=True, text=True,
+            )
+            self.assertNotIn("KaeruKeyboard", good_kb.stderr)
+            self.assertNotIn("SHA256SUMS", good_kb.stderr)
+
+            plain = subprocess.run(
+                ["bash", str(cfg / "inputs.sh"), str(cfg), "--check"],
+                env={**base_env, "RYU_PLAIN": "1", "KAERU_KEYBOARD": str(tmp / "absent")},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(plain.returncode, 0)
+            self.assertNotIn("KaeruKeyboard", plain.stderr)
 
 
 if __name__ == "__main__":

@@ -6,12 +6,29 @@ DEBIAN_CFG=$(dirname "$CFG_DIR")/debian-ryu
 FOSSFROG_SHA=cb1ca15d92444fbcaa609a5d989b211b46ff21bb49f84f64a3abb86378180bfc
 # Private hardware inputs (AudioReach build, Qualcomm audio/BT/sensor data): never in git.
 SLOTB_HW=${SLOTB_HW:-$(dirname "$CFG_DIR")/local-builds/slotb-hw}
+# Prebuilt arm64 KaeruKeyboard stage (for RyuKaeru builds; plain keeps phosh-osk-stevia).
+KAERU_KEYBOARD=${KAERU_KEYBOARD:-$(dirname "$(dirname "${TOP:-$(dirname "$(dirname "$CFG_DIR")")}")")/kaeru-keyboard/stage-arm64}
+KAERU_KB_FILES=(
+    usr/bin/kaeru-keyboard
+    usr/bin/kaeru-keyboard-session
+    usr/share/kaeru-keyboard/words.tsv
+    usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.desktop
+    usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.service
+)
+check_kaeru_keyboard() {
+    [[ ${RYU_PLAIN:-0} == 0 ]] || return 0
+    [[ -d $KAERU_KEYBOARD ]] || { echo "Missing KaeruKeyboard stage: $KAERU_KEYBOARD" >&2; exit 1; }
+    [[ -r $KAERU_KEYBOARD/SHA256SUMS ]] || { echo "Missing $KAERU_KEYBOARD/SHA256SUMS" >&2; exit 1; }
+    for f in "${KAERU_KB_FILES[@]}"; do
+        [[ -r $KAERU_KEYBOARD/$f ]] || { echo "Missing KaeruKeyboard input: $KAERU_KEYBOARD/$f" >&2; exit 1; }
+    done
+    (cd "$KAERU_KEYBOARD" && sha256sum -c --quiet SHA256SUMS) || { echo "SHA256SUMS mismatch in $KAERU_KEYBOARD" >&2; exit 1; }
+}
 files=(
     -C "$CFG_DIR" brand.py customize.sh fossfrog.gpg logind-session.conf mobile hw tools public
     -C "$(dirname "$SLOTB_HW")" "$(basename "$SLOTB_HW")"
     -C "$DEBIAN_CFG" ryukaeru-tools.py
-    -C "$KALI_NH_PRO" overlays/skel/.local/share/squeekboard/keyboards/terminal/us.yaml
-    overlays/kali-motd/disable-minimal-warning
+    -C "$KALI_NH_PRO" overlays/kali-motd/disable-minimal-warning
     -C "$TOP" device/nothing/FroggerPro/branding/{kaeru-emblem-512.png,kaeru-wallpaper-1260x2800.jpg,icons/mipmap-xxxhdpi/ic_launcher.png}
     -C "$LINUX" ryu-linux-base/{install.sh,apps/ryu-control.py,apps/ryuheart_core.py,apps/kaeru-osint-linux.py,bin,etc,systemd,share}
     -C "$HW" "usr/lib/modules/$KVER" usr/lib/firmware usr/bin/qbootctl usr/lib/ld-musl-aarch64.so.1
@@ -38,6 +55,7 @@ if [[ ${RYU_PUBLIC:-0} != 0 ]]; then
 fi
 case ${2:-} in
     --check)
+        check_kaeru_keyboard
         files=("${files[@]}")
         for ((i=0; i<${#files[@]}; ++i)); do
             if [[ ${files[i]} == -C ]]; then
@@ -49,10 +67,15 @@ case ${2:-} in
         printf '%s  %s\n' "$FOSSFROG_SHA" "$CFG_DIR/fossfrog.gpg" | sha256sum -c --quiet
         SLOTB_HW=$SLOTB_HW "$CFG_DIR/stage-slotb-hw.sh" --check >/dev/null ;;
     --transfer)
+        check_kaeru_keyboard
         SLOTB_HW=$SLOTB_HW "$CFG_DIR/stage-slotb-hw.sh" --check >/dev/null
         printf '%s  %s\n' "$FOSSFROG_SHA" "$CFG_DIR/fossfrog.gpg" | sha256sum -c --quiet
         umask 077
         tar --create --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" --exclude=__pycache__ "${skip[@]}" \
-            "${files[@]}" -C "$WORK" credential ;;
+            "${files[@]}" -C "$WORK" credential
+        if [[ ${RYU_PLAIN:-0} == 0 ]]; then
+            tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \
+                --transform='s|^|kaeru-keyboard/|' -C "$KAERU_KEYBOARD" "${KAERU_KB_FILES[@]}"
+        fi ;;
     *) exit 2 ;;
 esac
