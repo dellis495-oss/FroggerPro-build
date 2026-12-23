@@ -92,7 +92,82 @@ class Dualboot(unittest.TestCase):
             result = subprocess.run(["bash", script, distro], env=env, capture_output=True, text=True, timeout=4)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Preflight PASSED", result.stdout)
+            self.assertIn("ryu_rootfs inside super", result.stdout)
             self.assertFalse(marker.exists())
+        # Separate 55 GiB partition: Linux stays out of super and --check names every target.
+        (fb / "ryu-linux-rootfs.img").unlink()
+        (fb / "LAYOUT.txt").write_text("ryu_linux\n")
+        (fb / "ryu_linux.simg").write_bytes(bytes(32))
+        for size, code in ((45 * 2**30, 1), (55 * 2**30, 0)):
+            with (fb / "ryu_linux.img").open("wb") as image:
+                image.truncate(size)
+            result = subprocess.run(["bash", script, "--nethunter", "--check", "--boot-linux"], env=env,
+                                    capture_output=True, text=True, timeout=4)
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertFalse(marker.exists())
+        self.assertIn(f"Slot B: RyuKaeru NetHunter Pro (Kali Rolling / Phosh) from {fb}", result.stdout)
+        self.assertIn("ryu_linux partition (59055800320 bytes, 55 GiB)", result.stdout)
+        self.assertIn("super: Android slot A only", result.stdout)
+        self.assertIn("Active slot afterwards: b (Linux)", result.stdout)
+        self.assertNotIn("ryu_rootfs", result.stdout)
+
+    def flash_with_partition(self, size, answer):
+        """Run --flash against fake device tools; return (result, fastboot log)."""
+        fb = self.root / "frogger-build"
+        tools = self.root / "out/host/linux-x86/bin"
+        out = self.root / "out/target/product/FroggerPro"
+        for folder in (fb, tools, out):
+            folder.mkdir(parents=True, exist_ok=True)
+        for name in ("flash-dualboot-clean.sh", "ryu_linux_layout.py"):
+            (fb / name).write_bytes((FB / name).read_bytes())
+        (fb / "dualboot_bundle.py").write_text(f'import sys; print(sys.argv[1]); print({str(fb)!r})')
+        for name in "system system_ext product vendor odm system_dlkm vendor_dlkm".split():
+            (out / (name + ".img")).write_bytes(bytes(32))
+        (fb / "LAYOUT.txt").write_text("ryu_linux\n")
+        (fb / "ryu_linux.simg").write_bytes(bytes(32))
+        with (fb / "ryu_linux.img").open("wb") as image:
+            image.truncate(55 * 2**30)
+        log = self.root / "fastboot.log"
+        log.write_text("")
+        scripts = {
+            fb / "flash-lineage.sh": "exit 0",
+            tools / "adb": "exit 1",
+            tools / "lpmake": 'echo "lpmake $*" >> "$LOG"',
+            tools / "avbtool": 'echo "Rollback Index: 42"; for i in boot recovery vbmeta_system vbmeta_vendor '
+                               'dtbo init_boot pvmfw vendor_boot; do echo "Partition Name: $i"; done',
+            tools / "fastboot": 'if [ "$1" = devices ]; then echo "TEST fastboot"; exit; fi\n'
+                                'shift 2\ncase "$*" in\n"getvar unlocked") echo "unlocked: yes" >&2 ;;\n'
+                                f'"getvar partition-size:ryu_linux") echo "{size}" >&2 ;;\n'
+                                '*) echo "$*" >> "$LOG" ;;\nesac',
+        }
+        for path, text in scripts.items():
+            path.write_text("#!/bin/sh\n" + text + "\n")
+            path.chmod(0o755)
+        env = dict(os.environ, PATH=f"{tools}:/usr/bin:/bin", LOG=str(log))
+        env.pop("ANDROID_SERIAL", None)
+        result = subprocess.run(["bash", fb / "flash-dualboot-clean.sh", "--nethunter", "--flash"], env=env,
+                                input=answer, capture_output=True, text=True, timeout=10)
+        return result, log.read_text()
+
+    def test_flash_refuses_wrong_partition(self):
+        for size in ("getvar:partition-size:ryu_linux FAILED (remote: 'Variable Not found')",
+                     "partition-size:ryu_linux: 0xB40000000"):  # missing, then 45 GiB
+            result, log = self.flash_with_partition(size, "DUALBOOT\n")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("no 55 GiB ryu_linux partition", result.stderr)
+            self.assertEqual(log, "")
+
+    def test_flash_writes_separate_partition(self):
+        size = "partition-size:ryu_linux: 0xDC0000000"
+        result, log = self.flash_with_partition(size, "no\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(log, "")
+        result, log = self.flash_with_partition(size, "DUALBOOT\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("flash ryu_linux ", log)
+        self.assertIn("flash super ", log)
+        self.assertNotIn("ryu_rootfs", log)
+        self.assertTrue(log.endswith("set_active a\n"))
 
     def test_argument_guards(self):
         # No actual Android tree or device tools in this fixture.

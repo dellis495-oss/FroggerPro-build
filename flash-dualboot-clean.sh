@@ -121,7 +121,7 @@ ok "$LINUX_NAME AVB chain cryptographically verified (boot, recovery, vbmeta_sys
 
 echo
 echo "========================================================================"
-echo "  [3/3] Combined super Partition Sizing (Android Slot A + ryu_rootfs)"
+echo "  [3/3] super Partition Sizing (Android Slot A$([[ $LAYOUT == super ]] && echo ' + ryu_rootfs'))"
 echo "========================================================================"
 img_size() {
     local magic blk blks
@@ -168,6 +168,18 @@ echo "  Combined super usage:         $((COMBINED_TOTAL / 1048576)) / $((GROUP_M
 ok "Android slot A$([[ $LAYOUT == super ]] && echo ' + ryu_rootfs') fit cleanly inside super"
 
 if [[ $ACTION != flash ]]; then
+    echo
+    echo "== --flash would write (after checking the phone and asking you to confirm)"
+    echo "  Slot A: RyuKaeru Android from $OUT"
+    echo "  Slot B: $LINUX_NAME from $RYU_DIR"
+    if [[ $LAYOUT == ryu_linux ]]; then
+        echo "  Linux root: ryu_linux partition ($RYU_LINUX_BYTES bytes, $RYU_LINUX_GIB GiB) from ryu_linux.simg"
+        echo "  super: Android slot A only"
+        echo "  NOT checked offline: the phone must already have a $RYU_LINUX_GIB GiB ryu_linux partition."
+    else
+        echo "  Linux root: ryu_rootfs inside super from ryu-linux-rootfs.img"
+    fi
+    echo "  Active slot afterwards: $([ "$BOOT_LINUX" -eq 1 ] && echo 'b (Linux)' || echo 'a (Android)')"
     echo
     echo "== Dual-Boot Preflight PASSED (no changes made). =="
     exit 0
@@ -274,7 +286,7 @@ for p in recovery vbmeta_system vbmeta_vendor; do
     fb flash "${p}_b" "$RYU_DIR/$p.img"
 done
 
-echo "== Flashing combined super (Android Slot A + ryu_rootfs)"
+echo "== Flashing super (Android Slot A$([[ $LAYOUT == super ]] && echo ' + ryu_rootfs'))"
 fb flash super "$SUPER"
 if [[ $LAYOUT == ryu_linux ]]; then
     echo "== Flashing $LINUX_NAME root to ryu_linux ($RYU_LINUX_GIB GiB)"

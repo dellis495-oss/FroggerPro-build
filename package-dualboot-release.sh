@@ -93,6 +93,11 @@ KEY_A="$("$AVB" info_image --image "$OUT/vbmeta.img" | awk '/^Public key \(sha1\
     || fail "Slot A AVB chain failed verification"
 ok "Slot A (Android) AVB chain verified against pkmd.bin (Flags=0, Rollback=$RB_A)"
 
+# The installer below only writes super, so a ryu_linux bundle would leave slot B without a root.
+if [ -f "$RYU_DIR/LAYOUT.txt" ] && [ "$(<"$RYU_DIR/LAYOUT.txt")" != super ]; then
+    fail "$RYU_DIR uses the $(<"$RYU_DIR/LAYOUT.txt") layout; release bundles only support Linux inside super"
+fi
+
 # Verify Slot B against the EXACT SAME pkmd.bin
 for p in boot init_boot vendor_boot dtbo pvmfw recovery vbmeta vbmeta_system vbmeta_vendor ryu-linux-rootfs; do
     [ -f "$RYU_DIR/$p.img" ] || fail "missing $RYU_DIR/$p.img"
