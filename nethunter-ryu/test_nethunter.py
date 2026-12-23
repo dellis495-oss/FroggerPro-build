@@ -367,6 +367,82 @@ class NetHunterTests(unittest.TestCase):
         self.assertIn('export TMPDIR="$BOOTSTRAP_TMP"', text)
         self.assertIn("Need 16 GiB free in $BOOTSTRAP_TMP", text)
 
+    def test_slotctl_boot_lun_request_and_rollback(self):
+        """A failed boot LUN switch must leave the GPT as it was, or XBL ends up in EDL."""
+        import ctypes
+        import errno
+        import importlib.machinery
+        import importlib.util
+        import struct
+        from unittest import mock
+
+        tool = FB / "nethunter-ryu/hw/rootfs/usr/local/sbin/ryu-slotctl"
+        loader = importlib.machinery.SourceFileLoader("ryu_slotctl_lun", str(tool))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("ryu_slotctl_lun", loader))
+        loader.exec_module(mod)
+        state = {"lun": 2, "writes": [], "fail": None}
+
+        def kernel(fd, op, sg, mutate=True):
+            # bsg_transport_check_proto() in block/bsg-lib.c; values from linux/bsg.h.
+            guard, proto, sub = struct.unpack_from("<iII", sg, 0)
+            if (guard, proto, sub) != (ord("Q"), 0, 2):
+                raise OSError(errno.EINVAL, "Invalid argument")
+            size, req = struct.unpack_from("<IQ", sg, 12)
+            rlen, rsp = struct.unpack_from("<IQ", sg, 44)
+            self.assertEqual((size, rlen), (36, 40))
+            raw = ctypes.string_at(req, size)
+            self.assertEqual(raw[17:20], bytes(3))
+            if raw[16] == 4:
+                self.assertEqual(raw[9], 0x81)
+                value = struct.unpack_from(">I", raw, 24)[0]
+                if value == state["fail"]:
+                    raise OSError(errno.EIO, "I/O error")
+                state["lun"] = value
+                state["writes"].append(value)
+            else:
+                self.assertEqual((raw[16], raw[9]), (3, 0x01))
+            ctypes.memmove(rsp + 28, struct.pack(">I", state["lun"]), 4)
+            return 0
+
+        def disk(path):
+            entries = bytearray(128 * 128)
+            for i, name in enumerate(("boot_a", "boot_b", "uefi_a", "uefi_b")):
+                off = i * 128
+                entries[off:off + 16] = bytes([i % 2 + 1]) * 16
+                entries[off + 54] = 0x7F if name.endswith("_b") else 0x7B
+                entries[off + 56:off + 56 + 2 * len(name)] = name.encode("utf-16-le")
+            img = bytearray(64 * 4096)
+            for lba, other, arr in ((1, 63, 2), (63, 1, 59)):
+                hdr = bytearray(92)
+                hdr[:8] = b"EFI PART"
+                struct.pack_into("<I", hdr, 12, 92)
+                struct.pack_into("<QQ", hdr, 24, lba, other)
+                struct.pack_into("<QIII", hdr, 72, arr, 128, 128, mod.crc32_u32(entries))
+                struct.pack_into("<I", hdr, 16, mod.crc32_u32(hdr))
+                img[lba * 4096:lba * 4096 + 92] = hdr
+                img[arr * 4096:arr * 4096 + len(entries)] = entries
+            path.write_bytes(img)
+
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(mod.fcntl, "ioctl", kernel):
+            img = Path(td) / "sde.img"
+            disk(img)
+            before = img.read_bytes()
+            self.assertEqual(mod.ufs_query_boot_lun(os.devnull), 2)
+            mod.set_active_slot([str(img)], 0, bsg_path=os.devnull, dry_run=True)
+            self.assertEqual((img.read_bytes(), state["writes"]), (before, []))
+            for refused in (2, 1):  # the no-op trial write, then the real one
+                state["fail"] = refused
+                with self.assertRaises(Exception):
+                    mod.set_active_slot([str(img)], 0, bsg_path=os.devnull)
+                self.assertEqual(img.read_bytes(), before, f"boot LUN {refused} refused")
+                self.assertEqual(state["lun"], 2)
+            state["fail"] = None
+            mod.set_active_slot([str(img)], 0, bsg_path=os.devnull)
+            self.assertEqual(state["lun"], 1)
+            after = mod.GptDisk(str(img))
+            self.assertEqual((after.get_ab_flags("uefi_a"), after.get_ab_flags("uefi_b")), (0x3F, 0x7B))
+            self.assertEqual(bytes(after.get_entry("uefi_a")[:16]), b"\x02" * 16)
+
     def test_slotctl_sm7750_gpt_roundtrip(self):
         import importlib.machinery
         import importlib.util
@@ -402,6 +478,9 @@ class NetHunterTests(unittest.TestCase):
                              "uefisecapp", "vendor_boot", "imagefv", "boot", "abl")
             }
 
+            before_sda = mod.GptDisk(imgs[0], readonly=True)
+            sda_guids = {n: bytes(before_sda.get_entry(n)[:16]) for n in before_sda.entries_by_name}
+
             # Switch A -> B: all 33 pairs (31 sde + 2 sda) must swap TypeGUIDs cleanly
             res_b = mod.set_active_slot(imgs, 1, dry_run=False, skip_ufs=True)
             self.assertEqual(res_b["total_pairs"], 33)
@@ -410,6 +489,13 @@ class NetHunterTests(unittest.TestCase):
                 self.assertEqual(bytes(after_b.get_entry(f"{base}_a")[:16]), gb, base)
                 self.assertEqual(bytes(after_b.get_entry(f"{base}_b")[:16]), ga, base)
                 self.assertEqual(bytes(after_b.get_entry(f"{base}_b", backup=True)[:16]), ga, base)
+            # sda: only the active flag moves, as the bootloader does it
+            sda_b = mod.GptDisk(imgs[0], readonly=True)
+            for base in ("vbmeta_system", "vbmeta_vendor"):
+                for slot in ("_a", "_b"):
+                    self.assertEqual(bytes(sda_b.get_entry(base + slot)[:16]), sda_guids[base + slot])
+                self.assertEqual(sda_b.get_ab_flags(f"{base}_a") & 4, 0)
+                self.assertEqual(sda_b.get_ab_flags(f"{base}_b") & 4, 4)
             # Preserve byte 55 (0x10) on uefi and bit 0 (0x01) on imagefv
             self.assertEqual(after_b.get_entry("uefi_b")[55], 0x10)
             self.assertEqual(after_b.get_entry("imagefv_b")[48] & 1, 1)
