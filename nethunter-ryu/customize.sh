@@ -182,6 +182,8 @@ install -Dm644 /dev/stdin "$r/etc/containers/storage.conf" <<'STORAGE'
 driver = "overlay"
 graphroot = "/var/lib/containers/storage"
 runroot = "/run/containers/storage"
+# Without this, podman run as an ordinary user tries to write to graphroot and fails.
+rootless_storage_path = "$HOME/.local/share/containers/storage"
 
 [storage.options.overlay]
 mount_program = "/usr/bin/fuse-overlayfs"
@@ -213,7 +215,7 @@ for exe in /sbin/init /usr/bin/phoc /usr/bin/phosh-session /usr/bin/gnome-sessio
            /usr/local/bin/agm_server /usr/local/bin/hexagonrpcd /usr/local/bin/ryu-voice \
            /usr/libexec/ryu-bt-attach /usr/libexec/ryu-modem /usr/libexec/ryu-charger \
            /usr/lib/systemd/system-generators/ryu-charger-generator /usr/local/sbin/ryu-mobile-data \
-           /usr/local/libexec/ryu-mobile-data-watch /usr/bin/podman \
+           /usr/local/libexec/ryu-mobile-data-watch /usr/bin/podman /usr/bin/newuidmap /usr/bin/pasta \
            /usr/bin/kali-full-tools /usr/bin/kgx /usr/bin/nm-online /usr/bin/kalitorify /usr/bin/networkscanner /usr/bin/nmap /usr/bin/aircrack-ng; do
     test -x "$exe" || { echo "Missing $exe" >&2; exit 1; }
 done
@@ -256,6 +258,11 @@ for source in battery ac; do
 done
 python3 -c 'import gi; gi.require_version("Adw","1"); from gi.repository import Adw; assert hasattr(Adw,"PreferencesDialog")'
 python3 -c 'import gi; gi.require_version("Gtk","3.0"); gi.require_version("Notify","0.7"); from gi.repository import Gtk, Notify'
+# flatpak reads remotes.d only when root next changes something, so the App store saw no Flathub.
+if [ "$PLAIN" = 0 ]; then
+    flatpak remote-add --system --if-not-exists flathub /usr/share/ryukaeru/flathub.flatpakrepo
+    flatpak remotes --system --columns=name | grep -qx flathub
+fi
 dpkg-query -W > /usr/share/ryu-nethunter-packages.tsv
 GUEST
 if (( PUBLIC )); then
