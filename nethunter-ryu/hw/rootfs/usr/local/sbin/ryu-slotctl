@@ -51,7 +51,7 @@ BLKSSZGET = 0x1268
 BLKGETSIZE64 = 0x80081272
 SG_IO = 0x2285
 BSG_PROTOCOL_SCSI = 0
-BSG_SUB_PROTOCOL_SCSI_TRANSPORT = 1
+BSG_SUB_PROTOCOL_SCSI_TRANSPORT = 2  # linux/bsg.h; 1 is SCSI_TMF and gives EINVAL
 UTP_UPIU_QUERY_REQ = 0x16
 QUERY_REQ_FUNC_STD_READ = 0x01
 QUERY_REQ_FUNC_STD_WRITE = 0x81
@@ -68,6 +68,10 @@ UFS_BOOT_LUN_PARTITIONS = frozenset({
     "multiimgoem", "multiimgqti",
     "tme_fw", "tme_seq_patch", "tme_cfg",
 })
+
+# On this phone the bootloader moves only the active flag for these (both on sda) and
+# leaves their type GUIDs alone; do the same so slot A ends up as fastboot leaves it.
+FLAG_ONLY_PARTITIONS = frozenset({"vbmeta_system", "vbmeta_vendor"})
 
 
 def parse_slot(val: str) -> int:
@@ -375,6 +379,15 @@ def detect_current_slot(disks: list[GptDisk], bsg_path: str | None) -> int:
     raise RuntimeError("Unable to determine current boot slot from cmdline, GPT, or UFS")
 
 
+def _set_boot_lun(bsg_path: str, lun: int) -> None:
+    if lun not in (BOOT_LUN_A_ID, BOOT_LUN_B_ID):
+        raise RuntimeError(f"Refusing to write UFS bBootLunEn={lun}")
+    ufs_query_boot_lun(bsg_path, write_lun=lun)
+    got = ufs_query_boot_lun(bsg_path, write_lun=None)
+    if got != lun:
+        raise RuntimeError(f"UFS bBootLunEn read-back mismatch: wrote {lun}, got {got}")
+
+
 def set_active_slot(
     disk_paths: list[str],
     target_slot: int,
@@ -422,6 +435,9 @@ def set_active_slot(
                 active_guid = bytes(pb[:TYPE_GUID_SIZE])
                 inactive_guid = bytes(pa[:TYPE_GUID_SIZE])
 
+            if base in FLAG_ONLY_PARTITIONS and a_act != (target_slot == 0):
+                active_guid, inactive_guid = inactive_guid, active_guid
+
             if target_slot == 0:
                 # Target A active, B inactive (exact Qualcomm UPDATE_SLOT)
                 pa[:TYPE_GUID_SIZE] = active_guid
@@ -453,16 +469,28 @@ def set_active_slot(
 
     target_lun = BOOT_LUN_A_ID if target_slot == 0 else BOOT_LUN_B_ID
     if not dry_run:
-        for d in disks:
-            if d.ab_pairs():
-                d.commit()
-        if not skip_ufs and bsg_path:
-            ufs_query_boot_lun(bsg_path, write_lun=target_lun)
-            verify_lun = ufs_query_boot_lun(bsg_path, write_lun=None)
-            if verify_lun != target_lun:
-                raise RuntimeError(
-                    f"UFS bBootLunEn read-back mismatch: wrote {target_lun}, got {verify_lun}"
-                )
+        use_ufs = not skip_ufs and bool(bsg_path)
+        if use_ufs:
+            # Prove the boot LUN is writable (rewriting its current value) before touching any GPT.
+            _set_boot_lun(bsg_path, current_lun)
+        originals = [GptDisk(p, readonly=True) for p in disk_paths]
+        try:
+            for d in disks:
+                if d.ab_pairs():
+                    d.commit()
+            if use_ufs:
+                _set_boot_lun(bsg_path, target_lun)
+        except Exception as exc:
+            # GPTs on one slot with the boot LUN on the other is what loops XBL into EDL.
+            try:
+                for d in originals:
+                    if d.ab_pairs():
+                        d.commit()
+                if use_ufs and ufs_query_boot_lun(bsg_path) != current_lun:
+                    _set_boot_lun(bsg_path, current_lun)
+            except Exception as undo:
+                raise RuntimeError(f"{exc}; UNDO FAILED ({undo}). Do not reboot") from exc
+            raise RuntimeError(f"{exc}; slot change undone") from exc
 
     return {
         "target_slot": target_slot,
