@@ -130,19 +130,22 @@ format)
     $Q --wda-set-data-format="link-layer-protocol=raw-ip,ul-protocol=qmap,dl-protocol=qmap,dl-datagram-max-size=16384,dl-max-datagrams=32,ep-type=embedded,ep-iface-number=1" >/dev/null && echo format-ok
     : > "$STATE/format_ok" ;;
 ipa)
-    if [ -f "$STATE/ipa_ok" ]; then
+    if [ ! -f "$STATE/ipa_ok" ]; then
+        # Ingress needs INGRESS_FORMAT_AGG_DATA (1<<5): without it the WAN_CONS handler
+        # parses every buffer as an IPA status packet and BUG()s in skb_pull on the
+        # first downlink QMAP frame. With it, aggregated QMAP goes straight to rmnet_core.
+        ipa_ext 6 'struct.pack("<I",1<<1)' 1
+        ipa_ext 7 'struct.pack("<III",(1<<1)|(1<<5),16384,32)' 1
+        : > "$STATE/ipa_ok"
+    fi
+    if [ -f "$STATE/ipa_mux_$MUX" ]; then
         echo "ipa already configured"
         return 0
     fi
-    # Ingress needs INGRESS_FORMAT_AGG_DATA (1<<5): without it the WAN_CONS handler
-    # parses every buffer as an IPA status packet and BUG()s in skb_pull on the
-    # first downlink QMAP frame. With it, aggregated QMAP goes straight to rmnet_core.
-    ipa_ext 6 'struct.pack("<I",1<<1)' 1
-    ipa_ext 7 'struct.pack("<III",(1<<1)|(1<<5),16384,32)' 1
-    # Both channels now: one for data, one for calls.
-    ipa_ext 5 'struct.pack("<I16s",1,b"rmnet_data0")' 1
-    ipa_ext 5 'struct.pack("<I16s",2,b"rmnet_data1")' 1
-    : > "$STATE/ipa_ok" ;;
+    # Register this link's mux channel independently of ipa_ok so mux 2 (rmnet_data1)
+    # is never skipped when an older ipa_ok marker already exists.
+    ipa_ext 5 "struct.pack(\"<I16s\",$MUX,b\"$DEV\")" 1
+    : > "$STATE/ipa_mux_$MUX" ;;
 link)
     modprobe rmnet_core
     ip link set rmnet_ipa0 up

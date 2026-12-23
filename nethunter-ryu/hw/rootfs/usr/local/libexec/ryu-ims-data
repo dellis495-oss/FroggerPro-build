@@ -72,7 +72,7 @@ def parse_start(fields):
 
 def changed(txn, local, call, address):
     """Indication that a connection is up (address) or down (None)."""
-    body = result(0, 0) if address else result(1, 13)
+    body = result(0, 0) if address else result(0, 13)
     body += tlv(1, bytes([local])) + tlv(0x10, struct.pack("<I", call["connection"]))
     if address:
         raw = address.encode()

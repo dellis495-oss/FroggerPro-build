@@ -622,6 +622,7 @@ class NetHunterTests(unittest.TestCase):
         service.work(service.jobs.get_nowait())
         self.assertEqual(ran, [("up", "ims", 6, 1)])
         up = ims.tlvs(sent.pop()[0][7:])
+        self.assertEqual(up[2], bytes(4))
         self.assertEqual(up[0x11], b"\x01\0\0\0\x0b2001:db8::5")
         # Closing it, then an unknown request, which is only acknowledged.
         service.handle(ims.packet(0, 8, 0x21, ims.tlv(1, b"\x01") + ims.tlv(0x10, b"\x01\0\0\0")), (0, 9))
@@ -635,7 +636,7 @@ class NetHunterTests(unittest.TestCase):
         service.handle(start, (0, 9))
         service.work(service.jobs.get_nowait())
         down = ims.tlvs(sent.pop()[0][7:])
-        self.assertEqual(down[2], b"\x01\0\x0d\0")
+        self.assertEqual(down[2], b"\x00\0\x0d\0")
         self.assertNotIn(0x11, down)
         self.assertEqual(service.calls, {})
         service.handle(start[:30], (0, 9))
@@ -660,6 +661,26 @@ class NetHunterTests(unittest.TestCase):
                 r = subprocess.run(["sh", str(tool), stage], env=env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 return log.read_text()
+
+            # An older ipa_ok marker must not skip registering mux 2 (rmnet_data1) or mux 1 (rmnet_data0).
+            (state / "ipa_ok").write_text("")
+            out = run("ipa", ims)
+            self.assertIn('python3 - 5 struct.pack("<I16s",2,b"rmnet_data1") 1', out)
+            self.assertNotIn("python3 - 6", out)
+            self.assertNotIn("python3 - 7", out)
+            self.assertTrue((state / "ipa_mux_2").exists())
+            self.assertEqual(run("ipa", ims), "")
+            out = run("ipa", env)
+            self.assertIn('python3 - 5 struct.pack("<I16s",1,b"rmnet_data0") 1', out)
+            self.assertTrue((state / "ipa_mux_1").exists())
+            self.assertEqual(run("ipa", env), "")
+            for marker in ("ipa_ok", "ipa_mux_1", "ipa_mux_2"):
+                (state / marker).unlink()
+            out = run("ipa", ims)
+            self.assertIn("python3 - 6", out)
+            self.assertIn("python3 - 7", out)
+            self.assertIn('python3 - 5 struct.pack("<I16s",2,b"rmnet_data1") 1', out)
+            self.assertTrue((state / "ipa_ok").exists())
 
             (state / "ims/settings6").write_text("IPv6 address: 2001:db8::5/64\n MTU: 1428\n")
             out = run("addr", ims)
