@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: ReapinOnline <reaper@reapingonline.org>
+"""IMS Data service (QMI 770) for the FroggerPro modem.
+
+The modem runs the calling (IMS) software itself, but asks the phone's OS to open the
+carrier's "ims" data connection for it. This answers those requests and opens the
+connection through ryu-mobile-data on its own channel (rmnet_data1), apart from Mobile
+Data. The message layout is the one documented by 81voltd (GPL-2.0-or-later).
+"""
+import ctypes
+import ipaddress
+import os
+import queue
+import re
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+HELPER = os.environ.get("RYU_MOBILE_DATA_BIN", "/usr/local/sbin/ryu-mobile-data")
+STATE = os.environ.get("RYU_STATE", "/run/ryu-mobile-data") + "/ims"
+AF_QIPCRTR, SOCK_DGRAM, CTRL = 42, 2, 0xFFFFFFFE
+START, STOP = 0x20, 0x21
+FAMILY = {0: 4, 1: 6}
+
+
+def log(*args):
+    print("ryu-ims-data:", *args, flush=True)
+
+
+def tlvs(data):
+    """Return {type: value}; a truncated message raises ValueError."""
+    out, i = {}, 0
+    while i < len(data):
+        if i + 3 > len(data):
+            raise ValueError("truncated TLV header")
+        kind, size = struct.unpack_from("<BH", data, i)
+        i += 3
+        if i + size > len(data):
+            raise ValueError("truncated TLV")
+        out[kind] = data[i:i + size]
+        i += size
+    return out
+
+
+def tlv(kind, value):
+    return struct.pack("<BH", kind, len(value)) + value
+
+
+def packet(flags, txn, msg, body):
+    return struct.pack("<BHHH", flags, txn & 0xFFFF, msg, len(body)) + body
+
+
+def result(status=0, code=0):
+    return tlv(2, struct.pack("<HH", status, code))
+
+
+def parse_start(fields):
+    """Decode a start request into apn, family (4 or 6), profile, connection, subscription."""
+    spec = fields[1]
+    size = spec[0]
+    apn = spec[1:1 + size].decode("ascii")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", apn):
+        raise ValueError("bad APN")
+    _, _, family, profile, _ = struct.unpack_from("<IIIHH", spec, 1 + size)
+    return {"apn": apn, "family": FAMILY[family], "profile": profile,
+            "connection": struct.unpack("<I", fields[0x10])[0],
+            "subscription": struct.unpack("<I", fields[0x13])[0]}
+
+
+def changed(txn, local, call, address):
+    """Indication that a connection is up (address) or down (None)."""
+    body = result(0, 0) if address else result(1, 13)
+    body += tlv(1, bytes([local])) + tlv(0x10, struct.pack("<I", call["connection"]))
+    if address:
+        raw = address.encode()
+        body += tlv(0x11, struct.pack("<IB", 0 if call["family"] == 4 else 1, len(raw)) + raw)
+    return packet(4, txn, START, body + tlv(0x12, struct.pack("<I", call["subscription"])))
+
+
+class Qrtr:
+    def __init__(self):
+        self.c = ctypes.CDLL(None, use_errno=True)
+        self.fd = self.ok(self.c.socket(AF_QIPCRTR, SOCK_DGRAM, 0))
+        addr, size = self.addr(0, 0), ctypes.c_uint32(12)
+        self.ok(self.c.getsockname(self.fd, addr, ctypes.byref(size)))
+        self.node, self.port = self.peer(addr)
+
+    @staticmethod
+    def ok(value):
+        if value < 0:
+            raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
+        return value
+
+    @staticmethod
+    def addr(node, port):
+        return ctypes.create_string_buffer(struct.pack("<HxxII", AF_QIPCRTR, node, port), 12)
+
+    @staticmethod
+    def peer(addr):
+        return struct.unpack("<HxxII", addr.raw)[1:]
+
+    def send(self, data, node, port):
+        self.ok(self.c.sendto(self.fd, data, len(data), 0, self.addr(node, port), 12))
+
+    def announce(self):
+        self.send(struct.pack("<5I", 4, 770, 1, self.node, self.port), self.node, CTRL)
+
+    def recv(self):
+        buf, addr, size = ctypes.create_string_buffer(65536), self.addr(0, 0), ctypes.c_uint32(12)
+        length = self.ok(self.c.recvfrom(self.fd, buf, 65536, 0, addr, ctypes.byref(size)))
+        return buf.raw[:length], self.peer(addr)
+
+
+class Service:
+    def __init__(self, link, helper=None):
+        self.link, self.calls, self.jobs, self.txn = link, {}, queue.Queue(), 0
+        self.helper = helper or self.run_helper
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def run_helper(action, call):
+        """Open or close one IP family. Returns its address, or None."""
+        family = str(call["family"])
+        env = dict(os.environ, RYU_LINK="ims", RYU_IP_TYPE=family, RYU_APN=call["apn"],
+                   RYU_PROFILE=str(call["profile"]))
+        done = subprocess.run([HELPER, action], env=env, capture_output=True, text=True, timeout=120)
+        # Addresses identify the subscriber: keep them out of the log.
+        if done.returncode:
+            log(f"{action} ipv{family} failed:", (done.stderr.strip().splitlines() or ["no reason given"])[-1])
+            return None
+        if action != "up":
+            return None
+        name = "settings6" if call["family"] == 6 else "settings"
+        with open(f"{STATE}/{name}", encoding="utf-8") as handle:
+            found = re.search(rf"IPv{family} address: *(\S+)", handle.read())
+        return str(ipaddress.ip_interface(found[1]).ip) if found else None
+
+    def handle(self, data, peer):
+        """Answer one request. Slow work goes to the worker."""
+        if len(data) < 7 or data[0] != 0:
+            return
+        _, txn, msg, size = struct.unpack_from("<BHHH", data)
+        try:
+            fields = tlvs(data[7:7 + size])
+            if msg == START:
+                body = self.start(parse_start(fields), peer)
+            elif msg == STOP:
+                body = self.stop(fields)
+            else:
+                body = result()     # link-local address reports and similar: acknowledge
+        except (KeyError, IndexError, ValueError, struct.error) as err:
+            log(f"bad request 0x{msg:02x}: {err!r}")
+            body = result(1, 1)
+        self.link.send(packet(2, txn, msg, body), *peer)
+
+    def start(self, call, peer):
+        with self.lock:
+            same = [n for n, c in self.calls.items() if c["family"] == call["family"]]
+            local = same[0] if same else next(n for n in range(1, 256) if n not in self.calls)
+            self.calls[local] = dict(call, peer=peer)
+            current = self.calls[local]
+        log(f"modem asks for {call['apn']} over IPv{call['family']}")
+        self.jobs.put(("up", local, current))
+        return (result() + tlv(0x10, bytes([local])) + tlv(0x11, struct.pack("<I", call["connection"]))
+                + tlv(0x12, struct.pack("<I", call["subscription"])))
+
+    def stop(self, fields):
+        ident = fields[1][0]
+        with self.lock:
+            call = self.calls.pop(ident, None)
+        if call:
+            log(f"modem closes {call['apn']} over IPv{call['family']}")
+            self.jobs.put(("down", ident, call))
+        return result() + tlv(0x10, struct.pack("<b", -6)) + tlv(0x11, fields.get(0x10, bytes(4)))
+
+    def work(self, job):
+        action, local, call = job
+        with self.lock:
+            wanted = self.calls.get(local) is call
+        if action == "up" and not wanted:
+            return
+        try:
+            address = self.helper(action, call)
+        except (OSError, subprocess.SubprocessError, ValueError) as err:
+            log(f"{action} failed: {type(err).__name__}")
+            address = None
+        if action != "up":
+            return
+        with self.lock:
+            if self.calls.get(local) is not call:
+                return      # closed meanwhile; its "down" is queued behind this
+            if not address:
+                del self.calls[local]
+        log(f"IPv{call['family']} connection", "is up" if address else "could not be opened")
+        self.txn += 1
+        self.link.send(changed(self.txn, local, call, address), *call["peer"])
+
+    def worker(self):
+        while True:
+            try:
+                self.work(self.jobs.get())
+            except OSError as err:
+                log(f"could not tell the modem: {err}")
+
+
+def main():
+    link = Qrtr()
+    service = Service(link)
+    threading.Thread(target=service.worker, daemon=True).start()
+    link.announce()
+    log("waiting for the modem")
+    while True:
+        try:
+            data, peer = link.recv()
+            if peer[1] != CTRL:
+                service.handle(data, peer)
+        except OSError as err:
+            log(f"socket: {err}")
+            time.sleep(1)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

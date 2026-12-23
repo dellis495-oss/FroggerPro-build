@@ -12,13 +12,21 @@
 #   call   QMI WDS bind-mux-data-port + start-network (APN, IPv4 and/or IPv6), read settings
 #   addr   IPv4/IPv6 addresses, fallback default routes (metric 700) and DNS on rmnet_data0
 #   down   stop network(s), delete rmnet_data0
+#
+# RYU_LINK=ims (used by ryu-ims-data) runs the same steps for the carrier's calls
+# connection on mux 2 / rmnet_data1. The modem owns that connection's address, so the
+# link gets no address, route or DNS here. RYU_IP_TYPE=4|6 limits call and down to one family.
 set -eu
 # APN order: RYU_APN in the environment, RYU_APN in the file, the SIM's own default profile,
 # then RYU_APN_FALLBACK in the file. A public image ships no fallback.
 CONF=${RYU_CONF:-/etc/default/ryu-mobile-data}
-MUX=1
 Q="qmicli -d qrtr://0 --device-open-proxy"
 STATE=${RYU_STATE:-/run/ryu-mobile-data}
+case "${RYU_LINK:-data}" in
+data) MUX=1 DEV=rmnet_data0 LS=$STATE ;;
+ims)  MUX=2 DEV=rmnet_data1 LS=$STATE/ims ;;
+*)    echo "ryu-mobile-data: unknown RYU_LINK" >&2; exit 2 ;;
+esac
 
 conf_value() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'"; }
 
@@ -57,9 +65,13 @@ except OSError as e:
 P
 }
 
-cid_file()      { [ "$1" = 6 ] && echo "$STATE/cid6"      || echo "$STATE/cid"; }
-handle_file()   { [ "$1" = 6 ] && echo "$STATE/handle6"   || echo "$STATE/handle"; }
-settings_file() { [ "$1" = 6 ] && echo "$STATE/settings6" || echo "$STATE/settings"; }
+cid_file()      { [ "$1" = 6 ] && echo "$LS/cid6"      || echo "$LS/cid"; }
+handle_file()   { [ "$1" = 6 ] && echo "$LS/handle6"   || echo "$LS/handle"; }
+settings_file() { [ "$1" = 6 ] && echo "$LS/settings6" || echo "$LS/settings"; }
+
+wants() { # 4 or 6: is this family selected?
+    case "${RYU_IP_TYPE:-both}" in 4|ipv4) [ "$1" = 4 ] ;; 6|ipv6) [ "$1" = 6 ] ;; esac
+}
 
 stop_family() { # 4 or 6
     f=$1
@@ -81,7 +93,7 @@ start_family() { # 4 or 6, apn
     echo "$cid" > "$cf"
     $Q --client-cid="$cid" --client-no-release-cid --wds-bind-mux-data-port="mux-id=$MUX,ep-type=embedded,ep-iface-number=1" >/dev/null 2>&1 || { stop_family "$f"; return 1; }
     $Q --client-cid="$cid" --client-no-release-cid --wds-set-ip-family="$f" >/dev/null 2>&1 || true
-    out=$($Q --client-cid="$cid" --client-no-release-cid --wds-start-network="apn=$apn,ip-type=$f" 2>&1 || true)
+    out=$($Q --client-cid="$cid" --client-no-release-cid --wds-start-network="apn=$apn,${RYU_PROFILE:+3gpp-profile=$RYU_PROFILE,}ip-type=$f" 2>&1 || true)
     h=$(printf '%s\n' "$out" | sed -n "s/.*handle: '\([0-9]*\)'.*/\1/p")
     if [ -z "$h" ]; then
         reason=$(printf '%s\n' "$out" | grep -E "reason|error" | tr '\n' ' ')
@@ -127,15 +139,17 @@ ipa)
     # first downlink QMAP frame. With it, aggregated QMAP goes straight to rmnet_core.
     ipa_ext 6 'struct.pack("<I",1<<1)' 1
     ipa_ext 7 'struct.pack("<III",(1<<1)|(1<<5),16384,32)' 1
-    ipa_ext 5 'struct.pack("<I16s",'$MUX',b"rmnet_data0")' 1
+    # Both channels now: one for data, one for calls.
+    ipa_ext 5 'struct.pack("<I16s",1,b"rmnet_data0")' 1
+    ipa_ext 5 'struct.pack("<I16s",2,b"rmnet_data1")' 1
     : > "$STATE/ipa_ok" ;;
 link)
     modprobe rmnet_core
     ip link set rmnet_ipa0 up
-    ip link show rmnet_data0 >/dev/null 2>&1 || ip link add link rmnet_ipa0 name rmnet_data0 type rmnet mux_id $MUX ;;
+    ip link show $DEV >/dev/null 2>&1 || ip link add link rmnet_ipa0 name $DEV type rmnet mux_id $MUX ;;
 call)
     echo "using APN: $APN"
-    echo "$APN" > "$STATE/apn"
+    echo "$APN" > "$LS/apn"
     ok=0
     case "${RYU_IP_TYPE:-both}" in
         4|ipv4) start_family 4 "$APN" && ok=1 || true ;;
@@ -147,12 +161,19 @@ call)
     [ "$ok" -eq 1 ] || { echo "ryu-mobile-data: no IPv4 or IPv6 bearer established for APN $APN" >&2; return 1; } ;;
 addr)
     MTU=""
-    [ -s "$STATE/settings" ]  && MTU=$(sed -n "s/.*MTU: //p" "$STATE/settings"  | head -n1)
-    [ -z "$MTU" ] && [ -s "$STATE/settings6" ] && MTU=$(sed -n "s/.*MTU: //p" "$STATE/settings6" | head -n1)
+    [ -s "$LS/settings" ]  && MTU=$(sed -n "s/.*MTU: //p" "$LS/settings"  | head -n1)
+    [ -z "$MTU" ] && [ -s "$LS/settings6" ] && MTU=$(sed -n "s/.*MTU: //p" "$LS/settings6" | head -n1)
+    if [ "$DEV" = rmnet_data1 ]; then
+        # No kernel-made address either: it would answer the modem's traffic.
+        sysctl -qw net.ipv6.conf.$DEV.accept_ra=0 net.ipv6.conf.$DEV.autoconf=0 net.ipv6.conf.$DEV.addr_gen_mode=1
+        ip link set $DEV mtu "${MTU:-1400}" up
+        ipa_ext 20 'struct.pack("<I",0)' >/dev/null
+        return 0
+    fi
     ip link set rmnet_data0 mtu "${MTU:-1400}" up
     DNS=""
-    if [ -s "$STATE/settings" ]; then
-        A=$(sed -n "s/.*IPv4 address: //p" "$STATE/settings" | head -n1)
+    if [ -s "$LS/settings" ]; then
+        A=$(sed -n "s/.*IPv4 address: //p" "$LS/settings" | head -n1)
         if [ -n "$A" ]; then
             ip addr replace "$A/30" dev rmnet_data0
             # Wi-Fi stays preferred (metric 600); cellular is the fallback default route.
@@ -161,19 +182,19 @@ addr)
             ip rule add from "$A" table 700 pref 700
             ip route replace default dev rmnet_data0 table 700
             ip route replace default dev rmnet_data0 metric 700
-            D4=$(sed -n "s/.*IPv4 [a-z]* DNS: *//p" "$STATE/settings" | tr '\n' ' ')
+            D4=$(sed -n "s/.*IPv4 [a-z]* DNS: *//p" "$LS/settings" | tr '\n' ' ')
             DNS="$DNS $D4"
         fi
     fi
-    if [ -s "$STATE/settings6" ]; then
-        A6=$(sed -n "s/.*IPv6 address: //p" "$STATE/settings6" | head -n1)
+    if [ -s "$LS/settings6" ]; then
+        A6=$(sed -n "s/.*IPv6 address: //p" "$LS/settings6" | head -n1)
         if [ -n "$A6" ]; then
             ip -6 addr replace "$A6" dev rmnet_data0 nodad
             ip -6 rule del pref 700 2>/dev/null || true
             ip -6 rule add from "${A6%%/*}" table 700 pref 700
             ip -6 route replace default dev rmnet_data0 table 700
             ip -6 route replace default dev rmnet_data0 metric 700
-            D6=$(sed -n "s/.*IPv6 [a-z]* DNS: *//p" "$STATE/settings6" | tr '\n' ' ')
+            D6=$(sed -n "s/.*IPv6 [a-z]* DNS: *//p" "$LS/settings6" | tr '\n' ' ')
             DNS="$DNS $D6"
         fi
     fi
@@ -189,21 +210,34 @@ addr)
     # keep the IPA clock voted while data is up (netmgrd does the same)
     ipa_ext 20 'struct.pack("<I",0)' >/dev/null ;;
 down)
-    stop_family 4
-    stop_family 6
-    rm -f "$STATE/apn"
+    for f in 4 6; do if wants $f; then stop_family $f; fi; done
+    if [ -s "$LS/handle" ] || [ -s "$LS/handle6" ]; then return 0; fi
+    rm -f "$LS/apn"
+    if [ "$DEV" = rmnet_data1 ]; then
+        ip link del $DEV 2>/dev/null || true
+        [ -s "$STATE/handle" ] || [ -s "$STATE/handle6" ] ||
+            ipa_ext 20 'struct.pack("<I",1)' >/dev/null 2>&1 || true
+        return 0
+    fi
     ip rule del pref 700 2>/dev/null || true
     ip route flush table 700 2>/dev/null || true
     ip -6 rule del pref 700 2>/dev/null || true
     ip -6 route flush table 700 2>/dev/null || true
     ip link del rmnet_data0 2>/dev/null || true
-    ipa_ext 20 'struct.pack("<I",1)' >/dev/null 2>&1 || true ;;
+    # The calls connection needs the clock too.
+    [ -s "$STATE/ims/handle" ] || [ -s "$STATE/ims/handle6" ] ||
+        ipa_ext 20 'struct.pack("<I",1)' >/dev/null 2>&1 || true ;;
 *) echo "usage: $0 [check|port|format|ipa|link|call|addr|down|up]"; exit 2 ;;
 esac
 }
 
 case "${1:-check}" in up|call) need_apn ;; esac
-mkdir -p "$STATE"
+mkdir -p "$LS"
+# Data and calls share the modem port and the IPA, so only one run at a time. flock -o keeps
+# the lock out of qmi-proxy, which qmicli starts and leaves running.
+if [ -z "${RYU_LOCKED:-}" ] && [ "${1:-check}" != check ]; then
+    RYU_LOCKED=1 exec flock -o -w 90 "$STATE/lock" sh "$0" "$@"
+fi
 case "${1:-check}" in
 up) for s in port format ipa link call addr; do echo "== $s"; stage "$s"; done ;;
 *) stage "$1" ;;

@@ -587,6 +587,96 @@ class NetHunterTests(unittest.TestCase):
         # Only the modem, only the device flag, and only once.
         self.assertEqual(writes, [("/modem", "Autoconnect", False)])
 
+    def test_calls_connection(self):
+        """ryu-ims-data answers the modem and opens the connection it asks for."""
+        import importlib.util
+        from importlib.machinery import SourceFileLoader
+        source = Path(__file__).parent / "hw/rootfs/usr/local/libexec/ryu-ims-data"
+        with patch.object(sys, "dont_write_bytecode", True):
+            loader = SourceFileLoader("ryu_ims_data", str(source))
+            ims = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+            loader.exec_module(ims)
+        sent, ran = [], []
+
+        class Link:
+            def send(self, data, node, port):
+                sent.append((data, node, port))
+
+        def helper(action, call):
+            ran.append((action, call["apn"], call["family"], call["profile"]))
+            return answers.pop(0) if action == "up" else None
+
+        service = ims.Service(Link(), helper)
+        # Start request as this phone's modem sent it on 2026-12-23.
+        start = bytes.fromhex("0007002000330001140003696d730000000002000000010000000100ffff"
+                              "10040065000000110400000000001204000100000013040001000000")
+        answers = ["2001:db8::5"]
+        service.handle(start, (0, 9))
+        reply, *peer = sent.pop()
+        self.assertEqual(peer, [0, 9])
+        self.assertEqual(reply[:5], bytes.fromhex("0207002000"))
+        fields = ims.tlvs(reply[7:])
+        self.assertEqual((fields[2], fields[0x10], fields[0x11], fields[0x12]),
+                         (bytes(4), b"\x01", b"\x65\0\0\0", b"\x01\0\0\0"))
+        self.assertEqual(ran, [])       # answered before the slow part
+        service.work(service.jobs.get_nowait())
+        self.assertEqual(ran, [("up", "ims", 6, 1)])
+        up = ims.tlvs(sent.pop()[0][7:])
+        self.assertEqual(up[0x11], b"\x01\0\0\0\x0b2001:db8::5")
+        # Closing it, then an unknown request, which is only acknowledged.
+        service.handle(ims.packet(0, 8, 0x21, ims.tlv(1, b"\x01") + ims.tlv(0x10, b"\x01\0\0\0")), (0, 9))
+        service.work(service.jobs.get_nowait())
+        self.assertEqual(ran[-1][0], "down")
+        sent.clear()
+        service.handle(ims.packet(0, 9, 0x23, ims.tlv(1, b"x")), (0, 9))
+        self.assertEqual(sent.pop()[0], ims.packet(2, 9, 0x23, ims.result()))
+        # A refused connection is reported as down; a damaged request gets an error, not a crash.
+        answers = [None]
+        service.handle(start, (0, 9))
+        service.work(service.jobs.get_nowait())
+        down = ims.tlvs(sent.pop()[0][7:])
+        self.assertEqual(down[2], b"\x01\0\x0d\0")
+        self.assertNotIn(0x11, down)
+        self.assertEqual(service.calls, {})
+        service.handle(start[:30], (0, 9))
+        self.assertEqual(ims.tlvs(sent.pop()[0][7:])[2][:2], b"\x01\0")
+        hook = (FB / "nethunter-ryu/customize.sh").read_text()
+        self.assertNotIn("ryu-ims-data", hook)      # off until a call has worked
+
+    def test_calls_link_is_separate_from_data(self):
+        tool = FB / "nethunter-ryu/hw/rootfs/usr/local/sbin/ryu-mobile-data"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log, state = tmp / "log", tmp / "state"
+            (state / "ims").mkdir(parents=True)
+            for name in ("ip", "python3", "sysctl", "resolvectl", "modprobe", "qmicli"):
+                (tmp / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\n')
+                (tmp / name).chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "RYU_STATE": str(state)}
+            ims = {**env, "RYU_LINK": "ims", "RYU_IP_TYPE": "6"}
+
+            def run(stage, env):
+                log.write_text("")
+                r = subprocess.run(["sh", str(tool), stage], env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                return log.read_text()
+
+            (state / "ims/settings6").write_text("IPv6 address: 2001:db8::5/64\n MTU: 1428\n")
+            out = run("addr", ims)
+            self.assertIn("ip link set rmnet_data1 mtu 1428 up", out)
+            self.assertNotIn("route", out)
+            self.assertNotIn("2001:db8", out)
+            self.assertNotIn("resolvectl", out)
+            # Turning Mobile Data off keeps the IPA clock while the calls link is up, and vice versa.
+            for name in ("ims/handle6", "ims/cid6"):
+                (state / name).write_text("7\n")
+            self.assertNotIn("python3 - 20", run("down", env))
+            self.assertTrue((state / "ims/handle6").exists())
+            out = run("down", ims)
+            self.assertIn("ip link del rmnet_data1", out)
+            self.assertIn("python3 - 20", out)
+            self.assertFalse((state / "ims/handle6").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
