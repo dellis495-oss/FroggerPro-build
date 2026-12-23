@@ -3,6 +3,16 @@
 Kali NetHunter Pro with the Phosh phone desktop, running as the only system on the phone.
 This is an early build. Read all of this page before you start.
 
+> **Phone calls do not work, and that includes emergency calls such as 911 or 112.** Do not use
+> this as your only phone. Keep another working phone with you.
+
+## What does not work yet
+
+* **Calls**: they stay on "Calling" and never connect. Carriers that carry calls over LTE need
+  VoLTE, which this system does not have yet. Expect incoming calls to fail too.
+* **Mobile data**: the switch in Settings does not work on this phone's modem. Use Wi-Fi.
+* **SIM changes**: restart the phone after you insert or move a SIM.
+
 ## What it does to your phone
 
 * **Erases every app, photo and file on the phone.** Back up first.
@@ -26,8 +36,9 @@ This is an early build. Read all of this page before you start.
 
 The installer asks you to choose a password. There is no default one: without this step the
 Linux user stays locked. The password goes only into your copy of the image, so do not share the
-folder after that. The first start makes new device keys and reads your phone's own sensor
-calibration.
+folder after that. The first start makes new device keys, reads your phone's own sensor
+calibration, and copies the firmware files for sound, sensors, vibration and Bluetooth from the
+Android system in slot A. The image does not contain those files, so keep Android in slot A.
 
 This phone's bootloader has sometimes dropped parts of large writes. If slot A has a recovery
 that gives `adb root`, run `./install.sh . --verify` from there before the first start, and
