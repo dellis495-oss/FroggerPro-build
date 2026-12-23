@@ -338,6 +338,9 @@ polkit.addRule(function(action, subject) {
 POLICY
 # Keep the user manager alive across SSH logouts.
 install -Dm644 /dev/null "$r/var/lib/systemd/linger/$LINUX_USER"
+# First-boot backlight (of 16383). systemd-backlight saves the user's own level at each shutdown.
+install -d "$r/var/lib/systemd/backlight"
+echo 6000 > "$r/var/lib/systemd/backlight/platform-ae00000.qcom,mdss_mdp:backlight:panel0-backlight"
 if [[ -f $r/usr/lib/systemd/system/lightdm.service ]]; then
     systemctl --root="$r" disable lightdm.service
 fi
