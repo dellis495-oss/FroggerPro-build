@@ -180,10 +180,8 @@ fi
 install -Dm644 /dev/stdin "$r/etc/containers/storage.conf" <<'STORAGE'
 [storage]
 driver = "overlay"
-graphroot = "/var/lib/containers/storage"
-runroot = "/run/containers/storage"
-# Without this, podman run as an ordinary user tries to write to graphroot and fails.
-rootless_storage_path = "$HOME/.local/share/containers/storage"
+# No graphroot or runroot: the defaults suit root and ordinary users, but a graphroot set here
+# applies to both, so podman without root fails on /var/lib/containers.
 
 [storage.options.overlay]
 mount_program = "/usr/bin/fuse-overlayfs"

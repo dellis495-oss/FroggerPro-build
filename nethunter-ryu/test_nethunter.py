@@ -128,7 +128,7 @@ class NetHunterTests(unittest.TestCase):
         self.assertIn('ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, 1"', hook)
         self.assertIn('pidns = "host"', hook)
         self.assertIn('mount_program = "/usr/bin/fuse-overlayfs"', hook)
-        self.assertIn('rootless_storage_path = "$HOME/', hook)
+        self.assertNotIn("\ngraphroot =", hook)
         self.assertIn("flatpak remote-add --system --if-not-exists flathub", hook)
         packages = (FB / "nethunter-ryu/packages").read_text().split()
         for name in ("podman", "crun", "fuse-overlayfs", "netavark", "uidmap", "passt"):
