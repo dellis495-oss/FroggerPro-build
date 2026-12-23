@@ -1,6 +1,6 @@
 systemd-sysv dbus-user-session libpam-systemd systemd-resolved systemd-timesyncd udev kmod
 kali-archive-keyring ca-certificates locales sudo polkitd pkexec libcap2-bin passwd
-phosh phoc phosh-mobile-settings squeekboard gnome-session-bin gnome-session-common seatd
+phosh phoc xwayland phosh-mobile-settings squeekboard gnome-session-bin gnome-session-common seatd
 libgl1-mesa-dri gnome-console gnome-control-center gnome-text-editor nautilus
 fonts-dejavu-core fonts-noto-core fonts-noto-cjk adwaita-icon-theme gsettings-desktop-schemas
 python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gtk-3.0 gir1.2-gdkpixbuf-2.0

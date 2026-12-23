@@ -283,13 +283,14 @@ rm -f -- "$r/usr/lib/systemd/system/wpa_supplicant@.service" \
     "$r/usr/lib/systemd/system/wpa_supplicant-nl80211@.service"
 
 systemctl --root="$r" mask systemd-repart.service systemd-firstboot.service
-# This kernel lacks user namespaces (UPower exits 217/USER) and SUNRPC.
-# Re-evaluate both exceptions when replacing the pinned kernel.
+# Without user namespaces UPower exits 217/USER.
 if [[ ${KERNEL_NS:?} == 0 ]]; then
-    install -d "$r/etc/systemd/system/upower.service.d" "$r/etc/systemd/system-generators"
+    install -d "$r/etc/systemd/system/upower.service.d"
     printf '[Service]\nPrivateUsers=no\n' > "$r/etc/systemd/system/upower.service.d/90-froggerpro.conf"
-    ln -s /dev/null "$r/etc/systemd/system-generators/rpc-pipefs-generator"
 fi
+# No SUNRPC in the kernel, with or without the container options.
+install -d "$r/etc/systemd/system-generators"
+ln -s /dev/null "$r/etc/systemd/system-generators/rpc-pipefs-generator"
 # pd-mapper expects a single directory, whereas the vendor kernel reports
 # a comma-separated firmware search path. Limit the override to this unit.
 install -d "$r/etc/systemd/system/pd-mapper.service.d"
@@ -386,6 +387,7 @@ systemctl --root="$r" enable phosh.service seatd.service NetworkManager.service 
 (( PUBLIC )) || printf 'RYU_APN_FALLBACK=wholesale\n' > "$r/etc/default/ryu-mobile-data"
 systemctl --root="$r" enable rmtfs.service tqftpserv.service ModemManager.service ryu-modem.service \
     ryu-bt.service ryu-audiopd.service ryu-agm.service ryu-haptics.service ryu-mark-boot-successful.service \
+    ryu-cpu-governor.service \
     ryu-mobile-data-watch.service
 # USB power on a phone that is off boots to a charging screen (ryu-charger-generator).
 systemctl --root="$r" enable ryu-reboot-marker.service

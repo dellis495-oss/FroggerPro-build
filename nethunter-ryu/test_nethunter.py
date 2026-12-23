@@ -121,7 +121,7 @@ class NetHunterTests(unittest.TestCase):
         self.assertIn("mask lightdm.service plymouth-start.service plymouth-quit.service", hook)
         self.assertIn("SystemMaxUse=512M", hook)
         # The clock starts weeks behind, so an age limit deletes the log of the start itself.
-        self.assertNotIn("MaxRetentionSec=", hook)
+        self.assertIn("\nMaxRetentionSec=0\n", hook)
         self.assertIn('touch "$r/usr/lib/clock-epoch"', hook)
         self.assertIn("pstore.conf.d/70-$TAG.conf", hook)
         self.assertIn('ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, 1"', hook)
@@ -253,6 +253,38 @@ class NetHunterTests(unittest.TestCase):
                      "libtinyalsa2", "android-libcutils", "python3-dbus", "wireplumber"):
             self.assertIn(name, packages)
 
+    def test_inputs_leave_out_python_caches(self):
+        self.assertIn("--exclude=__pycache__", (FB / "nethunter-ryu/inputs.sh").read_text())
+
+    def test_cpu_governor(self):
+        cfg = FB / "nethunter-ryu"
+        self.assertIn("ryu-cpu-governor.service", (cfg / "customize.sh").read_text())
+        tool = cfg / "hw/rootfs/usr/libexec/ryu-cpu-governor"
+        everything = "walt conservative powersave performance schedutil"
+        cases = ((everything, True, None, "walt", 0), (everything, False, None, "schedutil", 0),
+                 ("performance schedutil", True, None, "schedutil", 0),
+                 (everything, True, "GOVERNOR=performance\n", "performance", 0),
+                 (everything, True, "GOVERNOR=nonsense\n", "performance", 1))
+        for available, walt, conf, want, code in cases:
+            with self.subTest(available=available, walt=walt, conf=conf), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                policies = [root / f"cpufreq/policy{n}" for n in (0, 3, 7)]
+                for policy in policies:
+                    policy.mkdir(parents=True)
+                    (policy / "scaling_available_governors").write_text(available + "\n")
+                    (policy / "scaling_governor").write_text("performance\n")
+                (root / "proc/walt" if walt else root / "proc").mkdir(parents=True)
+                if conf:
+                    (root / "conf").write_text(conf)
+                env = {**os.environ, "RYU_CPUFREQ": str(root / "cpufreq"), "RYU_PROC_SYS": str(root / "proc"),
+                       "RYU_CONF": str(root / "conf")}
+                subprocess.run(["sh", str(tool)], env=env, check=True, stdout=subprocess.DEVNULL)
+                self.assertEqual((policies[0] / "scaling_governor").read_text(), "performance\n")
+                result = subprocess.run(["sh", str(tool), "apply"], env=env, capture_output=True)
+                self.assertEqual(result.returncode, code)
+                for policy in policies:
+                    self.assertEqual((policy / "scaling_governor").read_text(), want + "\n")
+
     def test_haptics(self):
         """feedbackd needs a force-feedback device; the RT6010 driver has none."""
         cfg = Path(__file__).parent
@@ -319,7 +351,7 @@ class NetHunterTests(unittest.TestCase):
                          "kalitorify", "network-scanner", "gir1.2-gtk-3.0", "gir1.2-adw-1",
                          "phosh", "squeekboard", "gnome-session-bin", "gnome-session-common",
                          "systemd-timesyncd", "protection-domain-mapper",
-                         "nmap", "aircrack-ng"):
+                         "nmap", "aircrack-ng", "xwayland"):
             self.assertIn(required, pkgs)
         self.assertNotIn("debian-archive-keyring", pkgs)
 

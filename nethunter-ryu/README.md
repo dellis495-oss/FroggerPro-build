@@ -25,6 +25,10 @@ the solo image (`solo/build-solo.py`). The password is still chosen at build tim
 * **Slim image**: about 1,070 packages and 2.4 GiB. It has the phone interface, hardware support, `kali-linux-core`, the NetHunter apps and the explicit tools in `packages`: `aircrack-ng`, `hcxdumptool`, `wifite`, `nmap`, `tshark`, `hydra`, `sqlmap`, `ffuf`, `responder`, `impacket-scripts` and the rest.
 * **Everyday apps**: Firefox with its phone layout, Calculator, Clocks, Contacts, an image viewer and a PDF viewer. `ryu-layout` sorts launchers into folders and splits Kali's own menu sections (about 560 launchers with the full toolset) into Recon, Web, Wireless, Passwords and so on.
 * **Vibration**: `ryu-haptics` offers the RT6010 motor to feedbackd as a force-feedback device. `sudo /usr/libexec/ryu-haptics --test` gives one short buzz. That buzz was felt on the phone on 2026-12-22; calls and notifications through feedbackd are not tested yet.
+* **CPU speed**: the kernel command line starts every CPU in `performance`. `ryu-cpu-governor` switches to
+  `walt`, as Android does, once the desktop starts. For full speed all the time, put `GOVERNOR=performance` in
+  `/etc/default/ryu-cpu-governor`. Not tested on the phone yet.
+* **X11 apps**: Xwayland is included, for Kali tools that have no Wayland support (Java and older toolkits).
 * **App store**: the pinned kernel has no user or PID namespaces, so Flatpak apps cannot start, and Kali publishes no AppStream catalogue. Until the kernel changes, GNOME Software is hidden and the App store button searches and installs Kali packages.
 * **Full Kali toolset, on the phone**: RyuHeart → Packages → Everything adds `kali-linux-nethunter` and `kali-linux-everything` (`tools/packages`; about 2,800 packages and 30 GiB, which took over an hour to set up under emulation on the PC). It runs in `kali-full-tools.service`, and continues after a restart. Nothing is asked or installed at startup. The plain image has no RyuHeart, so it has a **Full Kali tools** launcher instead. `kali-full-tools status` shows progress. Servers (sshd, Apache, Samba, MariaDB, Docker, CUPS and more, listed in `SERVER_UNITS` in `customize.sh`) stay disabled. LightDM stays masked and Phosh remains the only session. `/usr/share/ryu-enabled-units.txt` lists what starts at boot.
 * **FroggerPro hardware & RyuKaeru suite**: `6.6.143-4k-ryu` modules + firmware, `msm-firmware-loader`, `froggerpro-wifi`, `ryu-adsp`, `qbootctl`, `froggerpro-switch-android` (Slot A switcher), `RyuHeart` (`ryu-control`), `KaeruOSINT`, and `RyuKaeru Tools`.
@@ -80,10 +84,9 @@ scaling settings. Favorites stay independent. The backup is in
 `$XDG_STATE_HOME/ryukaeru/before-folders.json` (normally under ~/.local/state).
 Check coverage as the phone user with `ryu-layout verify`.
 
-Home → App store opens GNOME Software. Fresh builds include the Flatpak plugin
-and the Flathub remote definition from https://dl.flathub.org/repo/flathub.flatpakrepo.
-The compact incremental image offers installation of missing packages on first use.
-The launcher asks before installing. The Android launcher requires confirmation.
+Home → App store searches and installs Kali packages while the kernel has no user namespaces.
+With a kernel that has them (`RYU_CONTAINER_NS=1 ryu-linux/build-ryu-kernel.sh`) the same button
+opens GNOME Software with Flathub. The Android launcher requires confirmation.
 
 See the [RyuHeart mobile guide](RyuHeart.md) for terminal sessions, backups and package management.
 
