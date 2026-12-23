@@ -208,7 +208,8 @@ for exe in /sbin/init /usr/bin/phoc /usr/bin/phosh-session /usr/bin/gnome-sessio
            /lib/ld-musl-aarch64.so.1 \
            /usr/lib/in.fossfrog.nethunter/nhlauncher /usr/bin/hijacker \
            /usr/local/bin/agm_server /usr/local/bin/hexagonrpcd /usr/local/bin/ryu-voice \
-           /usr/libexec/ryu-bt-attach /usr/libexec/ryu-modem /usr/local/sbin/ryu-mobile-data /usr/bin/podman \
+           /usr/libexec/ryu-bt-attach /usr/libexec/ryu-modem /usr/local/sbin/ryu-mobile-data \
+           /usr/local/libexec/ryu-mobile-data-watch /usr/bin/podman \
            /usr/bin/kali-full-tools /usr/bin/kgx /usr/bin/nm-online /usr/bin/kalitorify /usr/bin/networkscanner /usr/bin/nmap /usr/bin/aircrack-ng; do
     test -x "$exe" || { echo "Missing $exe" >&2; exit 1; }
 done
@@ -318,10 +319,20 @@ cat > "$r/etc/polkit-1/rules.d/49-ryu-network.rules" <<POLICY
 polkit.addRule(function(action, subject) {
     if (subject.user !== "$LINUX_USER" || (subject.session && !subject.local))
         return;
-    var allowed = ["network-control", "wifi.scan", "enable-disable-wifi",
-                   "settings.modify.own", "settings.modify.system"];
+    var nmAllowed = [
+        "network-control", "wifi.scan", "enable-disable-wifi",
+        "enable-disable-wwan", "enable-disable-network",
+        "settings.modify.own", "settings.modify.system"
+    ];
     if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 &&
-        allowed.indexOf(action.id.slice("org.freedesktop.NetworkManager.".length)) !== -1)
+        nmAllowed.indexOf(action.id.slice("org.freedesktop.NetworkManager.".length)) !== -1)
+        return polkit.Result.YES;
+    var mmAllowed = [
+        "Device.Control", "Voice", "Messaging", "USSD",
+        "Location", "Time", "CellBroadcast", "Contacts"
+    ];
+    if (action.id.indexOf("org.freedesktop.ModemManager1.") === 0 &&
+        mmAllowed.indexOf(action.id.slice("org.freedesktop.ModemManager1.".length)) !== -1)
         return polkit.Result.YES;
 });
 POLICY
@@ -363,9 +374,12 @@ systemctl --root="$r" enable phosh.service seatd.service NetworkManager.service 
     bluetooth.service msm-firmware-loader.service msm-firmware-loader-unpack.service \
     froggerpro-wifi.service ryu-adsp.service kali-full-tools.service
 (( PLAIN )) || systemctl --root="$r" enable ryu-ids.timer ryu-posture.service
-# Hardware kits. ryu-mobile-data stays off: start it by hand (or enable it) once the APN fits.
+# Hardware kits. ryu-mobile-data itself stays off; the watcher runs it when Mobile Data is on in Settings.
+# A public image must not guess a carrier, so only a private one gets this last-resort APN.
+(( PUBLIC )) || printf 'RYU_APN_FALLBACK=wholesale\n' > "$r/etc/default/ryu-mobile-data"
 systemctl --root="$r" enable rmtfs.service tqftpserv.service ModemManager.service ryu-modem.service \
-    ryu-bt.service ryu-audiopd.service ryu-agm.service ryu-haptics.service ryu-mark-boot-successful.service
+    ryu-bt.service ryu-audiopd.service ryu-agm.service ryu-haptics.service ryu-mark-boot-successful.service \
+    ryu-mobile-data-watch.service
 systemctl --root="$r" add-wants sysinit.target hexagonrpcd.service
 systemctl --root="$r" --global enable ryu-call-audio.service
 systemctl --root="$r" set-default graphical.target

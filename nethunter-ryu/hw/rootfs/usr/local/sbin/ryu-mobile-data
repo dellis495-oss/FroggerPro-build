@@ -9,33 +9,90 @@
 #   format QMI WDA set-data-format: raw-ip, QMAP up/down
 #   ipa    rmnet_ipa0 ioctls: egress MAP, ingress MAP+deagg, ADD_MUX_CHANNEL (mux 1, rmnet_data0)
 #   link   rmnet_core link rmnet_data0 (mux 1) on rmnet_ipa0, both up
-#   call   QMI WDS bind-mux-data-port + start-network (APN), read settings
-#   addr   IPv4 address, fallback default route (metric 700) and DNS on rmnet_data0
-#   down   stop network, delete rmnet_data0
+#   call   QMI WDS bind-mux-data-port + start-network (APN, IPv4 and/or IPv6), read settings
+#   addr   IPv4/IPv6 addresses, fallback default routes (metric 700) and DNS on rmnet_data0
+#   down   stop network(s), delete rmnet_data0
 set -eu
-# The APN depends on the SIM, so the image ships none. RYU_APN in the environment wins over the file.
+# APN order: RYU_APN in the environment, RYU_APN in the file, the SIM's own default profile,
+# then RYU_APN_FALLBACK in the file. A public image ships no fallback.
 CONF=${RYU_CONF:-/etc/default/ryu-mobile-data}
-APN=${RYU_APN:-$(sed -n 's/^RYU_APN=//p' "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'")}
+MUX=1
+Q="qmicli -d qrtr://0 --device-open-proxy"
+STATE=${RYU_STATE:-/run/ryu-mobile-data}
+
+conf_value() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'"; }
+
+detect_apn() { # read-only query of the profiles stored in the modem
+    $Q --wds-get-profile-list=3gpp 2>/dev/null | awk '
+        /APN:/ { sub(/.*APN: \047/, ""); sub(/\047.*/, ""); cur=$0 }
+        /APN type: \047default\047/ { if (cur != "") { print cur; exit } }
+    ' || true
+}
+
 need_apn() {
+    APN=${RYU_APN:-$(conf_value RYU_APN)}
+    [ -n "$APN" ] || APN=$(detect_apn)
+    [ -n "$APN" ] || APN=$(conf_value RYU_APN_FALLBACK)
     case "$APN" in
     ''|*[!A-Za-z0-9._-]*)
         echo "Set your carrier's APN first: echo RYU_APN=<apn> | sudo tee $CONF" >&2
         exit 1 ;;
     esac
 }
-MUX=1
-Q="qmicli -d qrtr://0 --device-open-proxy"
-STATE=${RYU_STATE:-/run/ryu-mobile-data}
 
-ipa_ext() { # sub-cmd, packed-args (python struct expression)
-python3 - "$1" "$2" <<'P'
-import fcntl,socket,struct,ctypes,sys
-sub=int(sys.argv[1]); data=eval(sys.argv[2]) if sys.argv[2] else b""
+ipa_ext() { # sub-cmd, packed-args (python struct expression), optional ignore_einval
+python3 - "$1" "$2" "${3:-0}" <<'P'
+import errno,fcntl,socket,struct,ctypes,sys
+sub=int(sys.argv[1]); data=eval(sys.argv[2]) if sys.argv[2] else b""; ignore=int(sys.argv[3])
 s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
 buf=ctypes.create_string_buffer(struct.pack("<I",sub)+data.ljust(60,b"\0"),64)
-fcntl.ioctl(s,0x89FD,struct.pack("16sP",b"rmnet_ipa0",ctypes.addressof(buf)))
-print(buf.raw[4:12].hex())
+try:
+    fcntl.ioctl(s,0x89FD,struct.pack("16sP",b"rmnet_ipa0",ctypes.addressof(buf)))
+    print(buf.raw[4:12].hex())
+except OSError as e:
+    if ignore and e.errno in (errno.EINVAL, errno.EEXIST, errno.EFAULT):
+        print("already-configured")
+    else:
+        raise
 P
+}
+
+cid_file()      { [ "$1" = 6 ] && echo "$STATE/cid6"      || echo "$STATE/cid"; }
+handle_file()   { [ "$1" = 6 ] && echo "$STATE/handle6"   || echo "$STATE/handle"; }
+settings_file() { [ "$1" = 6 ] && echo "$STATE/settings6" || echo "$STATE/settings"; }
+
+stop_family() { # 4 or 6
+    f=$1
+    cf=$(cid_file "$f"); hf=$(handle_file "$f"); sf=$(settings_file "$f")
+    if [ -s "$hf" ] && [ -s "$cf" ]; then
+        $Q --client-cid="$(cat "$cf")" --wds-stop-network="$(cat "$hf")" >/dev/null 2>&1 || true
+    elif [ -s "$cf" ]; then
+        $Q --client-cid="$(cat "$cf")" --wds-noop >/dev/null 2>&1 || true
+    fi
+    rm -f "$hf" "$cf" "$sf"
+}
+
+start_family() { # 4 or 6, apn
+    f=$1; apn=$2
+    cf=$(cid_file "$f"); hf=$(handle_file "$f"); sf=$(settings_file "$f")
+    stop_family "$f"
+    cid=$($Q --wds-noop --client-no-release-cid 2>/dev/null | sed -n "s/.*CID: '\([0-9]*\)'.*/\1/p")
+    [ -n "$cid" ] || return 1
+    echo "$cid" > "$cf"
+    $Q --client-cid="$cid" --client-no-release-cid --wds-bind-mux-data-port="mux-id=$MUX,ep-type=embedded,ep-iface-number=1" >/dev/null 2>&1 || { stop_family "$f"; return 1; }
+    $Q --client-cid="$cid" --client-no-release-cid --wds-set-ip-family="$f" >/dev/null 2>&1 || true
+    out=$($Q --client-cid="$cid" --client-no-release-cid --wds-start-network="apn=$apn,ip-type=$f" 2>&1 || true)
+    h=$(printf '%s\n' "$out" | sed -n "s/.*handle: '\([0-9]*\)'.*/\1/p")
+    if [ -z "$h" ]; then
+        reason=$(printf '%s\n' "$out" | grep -E "reason|error" | tr '\n' ' ')
+        printf '  ipv%s failed: %s\n' "$f" "$reason" >&2
+        stop_family "$f"
+        return 1
+    fi
+    echo "$h" > "$hf"
+    $Q --client-cid="$cid" --client-no-release-cid --wds-get-current-settings > "$sf" 2>&1 || true
+    grep -E "IPv[46] address|gateway|DNS|MTU" "$sf" || true
+    return 0
 }
 
 stage() {
@@ -46,42 +103,85 @@ check)
     $Q --dms-get-operating-mode | grep Mode
     $Q --wda-get-data-format=ep-type=embedded,ep-iface-number=1 2>&1 | grep -i -E "protocol|error" || true ;;
 port)
-    P=$(ipa_ext 16 ''); RX=$((0x$(echo $P | cut -c1-2))); TX=$((0x$(echo $P | cut -c9-10)))
-    $Q --dpm-open-port="hw-data-ep-type=embedded,hw-data-ep-iface-number=1,hw-data-rx-id=$RX,hw-data-tx-id=$TX" ;;
+    if [ -f "$STATE/port_ok" ]; then
+        echo "port already open"
+        return 0
+    fi
+    P=$(ipa_ext 16 ''); RX=$((0x$(echo "$P" | cut -c1-2))); TX=$((0x$(echo "$P" | cut -c9-10)))
+    $Q --dpm-open-port="hw-data-ep-type=embedded,hw-data-ep-iface-number=1,hw-data-rx-id=$RX,hw-data-tx-id=$TX"
+    : > "$STATE/port_ok" ;;
 format)
-    $Q --wda-set-data-format="link-layer-protocol=raw-ip,ul-protocol=qmap,dl-protocol=qmap,dl-datagram-max-size=16384,dl-max-datagrams=32,ep-type=embedded,ep-iface-number=1" >/dev/null && echo format-ok ;;
+    if [ -f "$STATE/format_ok" ]; then
+        echo "format already set"
+        return 0
+    fi
+    $Q --wda-set-data-format="link-layer-protocol=raw-ip,ul-protocol=qmap,dl-protocol=qmap,dl-datagram-max-size=16384,dl-max-datagrams=32,ep-type=embedded,ep-iface-number=1" >/dev/null && echo format-ok
+    : > "$STATE/format_ok" ;;
 ipa)
+    if [ -f "$STATE/ipa_ok" ]; then
+        echo "ipa already configured"
+        return 0
+    fi
     # Ingress needs INGRESS_FORMAT_AGG_DATA (1<<5): without it the WAN_CONS handler
     # parses every buffer as an IPA status packet and BUG()s in skb_pull on the
     # first downlink QMAP frame. With it, aggregated QMAP goes straight to rmnet_core.
-    ipa_ext 6 'struct.pack("<I",1<<1)'
-    ipa_ext 7 'struct.pack("<III",(1<<1)|(1<<5),16384,32)'
-    ipa_ext 5 'struct.pack("<I16s",'$MUX',b"rmnet_data0")' ;;
+    ipa_ext 6 'struct.pack("<I",1<<1)' 1
+    ipa_ext 7 'struct.pack("<III",(1<<1)|(1<<5),16384,32)' 1
+    ipa_ext 5 'struct.pack("<I16s",'$MUX',b"rmnet_data0")' 1
+    : > "$STATE/ipa_ok" ;;
 link)
     modprobe rmnet_core
     ip link set rmnet_ipa0 up
     ip link show rmnet_data0 >/dev/null 2>&1 || ip link add link rmnet_ipa0 name rmnet_data0 type rmnet mux_id $MUX ;;
 call)
-    CID=$($Q --wds-noop --client-no-release-cid | sed -n "s/.*CID: '\([0-9]*\)'.*/\1/p"); echo $CID > $STATE/cid
-    $Q --client-cid=$CID --client-no-release-cid --wds-bind-mux-data-port="mux-id=$MUX,ep-type=embedded,ep-iface-number=1" >/dev/null
-    $Q --client-cid=$CID --client-no-release-cid --wds-start-network="apn=$APN,ip-type=4" | sed -n "s/.*handle: '\([0-9]*\)'.*/\1/p" > $STATE/handle
-    $Q --client-cid=$CID --client-no-release-cid --wds-get-current-settings > $STATE/settings
-    grep -E "IPv4 address|gateway|DNS|MTU" $STATE/settings ;;
+    echo "using APN: $APN"
+    echo "$APN" > "$STATE/apn"
+    ok=0
+    case "${RYU_IP_TYPE:-both}" in
+        4|ipv4) start_family 4 "$APN" && ok=1 || true ;;
+        6|ipv6) start_family 6 "$APN" && ok=1 || true ;;
+        *)
+            start_family 4 "$APN" && ok=1 || true
+            start_family 6 "$APN" && ok=1 || true ;;
+    esac
+    [ "$ok" -eq 1 ] || { echo "ryu-mobile-data: no IPv4 or IPv6 bearer established for APN $APN" >&2; return 1; } ;;
 addr)
-    A=$(sed -n "s/.*IPv4 address: //p" $STATE/settings); MTU=$(sed -n "s/.*MTU: //p" $STATE/settings)
-    ip link set rmnet_data0 mtu ${MTU:-1400} up
-    ip addr replace $A/30 dev rmnet_data0
-    # Wi-Fi stays preferred (metric 600); cellular is the fallback default route.
-    # Source rule so replies to the cellular address pass strict rp_filter.
-    ip rule del pref 700 2>/dev/null || true
-    ip rule add from $A table 700 pref 700
-    ip route replace default dev rmnet_data0 table 700
-    ip route replace default dev rmnet_data0 metric 700
+    MTU=""
+    [ -s "$STATE/settings" ]  && MTU=$(sed -n "s/.*MTU: //p" "$STATE/settings"  | head -n1)
+    [ -z "$MTU" ] && [ -s "$STATE/settings6" ] && MTU=$(sed -n "s/.*MTU: //p" "$STATE/settings6" | head -n1)
+    ip link set rmnet_data0 mtu "${MTU:-1400}" up
+    DNS=""
+    if [ -s "$STATE/settings" ]; then
+        A=$(sed -n "s/.*IPv4 address: //p" "$STATE/settings" | head -n1)
+        if [ -n "$A" ]; then
+            ip addr replace "$A/30" dev rmnet_data0
+            # Wi-Fi stays preferred (metric 600); cellular is the fallback default route.
+            # Source rule so replies to the cellular address pass strict rp_filter.
+            ip rule del pref 700 2>/dev/null || true
+            ip rule add from "$A" table 700 pref 700
+            ip route replace default dev rmnet_data0 table 700
+            ip route replace default dev rmnet_data0 metric 700
+            D4=$(sed -n "s/.*IPv4 [a-z]* DNS: *//p" "$STATE/settings" | tr '\n' ' ')
+            DNS="$DNS $D4"
+        fi
+    fi
+    if [ -s "$STATE/settings6" ]; then
+        A6=$(sed -n "s/.*IPv6 address: //p" "$STATE/settings6" | head -n1)
+        if [ -n "$A6" ]; then
+            ip -6 addr replace "$A6" dev rmnet_data0 nodad
+            ip -6 rule del pref 700 2>/dev/null || true
+            ip -6 rule add from "${A6%%/*}" table 700 pref 700
+            ip -6 route replace default dev rmnet_data0 table 700
+            ip -6 route replace default dev rmnet_data0 metric 700
+            D6=$(sed -n "s/.*IPv6 [a-z]* DNS: *//p" "$STATE/settings6" | tr '\n' ' ')
+            DNS="$DNS $D6"
+        fi
+    fi
     # NetworkManager does not manage this link, so give systemd-resolved the carrier's
     # DNS here. Without it names stop resolving as soon as Wi-Fi is off.
-    D=$(sed -n "s/.*IPv4 [a-z]* DNS: *//p" $STATE/settings)
-    if [ -n "$D" ]; then
-        resolvectl dns rmnet_data0 $D && resolvectl default-route rmnet_data0 yes ||
+    DNS=$(printf '%s' "$DNS" | awk '{$1=$1; print}')
+    if [ -n "$DNS" ]; then
+        resolvectl dns rmnet_data0 $DNS && resolvectl default-route rmnet_data0 yes ||
             echo "warning: could not set DNS on rmnet_data0" >&2
     else
         echo "warning: the carrier sent no DNS servers" >&2
@@ -89,9 +189,13 @@ addr)
     # keep the IPA clock voted while data is up (netmgrd does the same)
     ipa_ext 20 'struct.pack("<I",0)' >/dev/null ;;
 down)
-    [ -s $STATE/handle ] && $Q --client-cid=$(cat $STATE/cid) --wds-stop-network=$(cat $STATE/handle) || true
+    stop_family 4
+    stop_family 6
+    rm -f "$STATE/apn"
     ip rule del pref 700 2>/dev/null || true
     ip route flush table 700 2>/dev/null || true
+    ip -6 rule del pref 700 2>/dev/null || true
+    ip -6 route flush table 700 2>/dev/null || true
     ip link del rmnet_data0 2>/dev/null || true
     ipa_ext 20 'struct.pack("<I",1)' >/dev/null 2>&1 || true ;;
 *) echo "usage: $0 [check|port|format|ipa|link|call|addr|down|up]"; exit 2 ;;
@@ -101,6 +205,6 @@ esac
 case "${1:-check}" in up|call) need_apn ;; esac
 mkdir -p "$STATE"
 case "${1:-check}" in
-up) for s in port format ipa link call addr; do echo "== $s"; stage $s; done ;;
+up) for s in port format ipa link call addr; do echo "== $s"; stage "$s"; done ;;
 *) stage "$1" ;;
 esac

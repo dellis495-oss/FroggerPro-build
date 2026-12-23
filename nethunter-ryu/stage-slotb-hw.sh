@@ -26,6 +26,7 @@ ANDROID_OUT=${ANDROID_OUT:-$TOP/out/target/product/FroggerPro}
 REQUIRED=(
     usr/local/bin/agm_server usr/local/bin/hexagonrpcd usr/local/bin/ryu-agm-route usr/local/bin/ryu-voice
     usr/local/lib/libagm.so.1 usr/local/lib/alsa-lib/libasound_module_pcm_agm.so
+    usr/local/lib/aarch64-linux-gnu/libvulkan_freedreno.so
     etc/acdbdata/QRD_kera_acdb_cal.acdb etc/acdbdata/QRD_kera_workspaceFileXml.qwsp
     usr/lib/firmware/qca/msbtfw12.tlv usr/lib/firmware/qca/msnv12.bin
     var/lib/droid-juicer/sensors/vendor/etc/sensors/sns_reg_config
@@ -54,6 +55,7 @@ pull() {
         --exclude=usr/local/share/man --exclude=usr/local/share/doc --exclude=usr/local/etc/acdbdata usr/local' \
         | tar -x -C "$tmp"
     "${ssh[@]}" 'cd / && sudo -n tar --create --file=- --numeric-owner --owner=0 --group=0 \
+        usr/local/lib/aarch64-linux-gnu/libvulkan_freedreno.so usr/local/bin/vulkaninfo \
         usr/lib/firmware/qca/msbtfw12.tlv usr/lib/firmware/qca/msbtfw12.ver usr/lib/firmware/qca/msnv12.bin \
         var/lib/droid-juicer/sensors/mnt/vendor/persist var/lib/droid-juicer/sensors/persist \
         var/lib/droid-juicer/sensors/sensors' | tar -x -C "$tmp"
