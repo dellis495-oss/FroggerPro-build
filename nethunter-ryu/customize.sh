@@ -167,16 +167,17 @@ PSTORE
 install -Dm644 /dev/stdin "$r/usr/lib/udev/rules.d/61-froggerpro-accel-mount.rules" <<'ACCEL'
 SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp-secure", ENV{ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, 1"
 ACCEL
-# Containers for RyuHeart (ryu-box). The pinned kernel has no PID or user namespaces
-# and no pids cgroup; its overlayfs needs CAP_SYS_ADMIN for nested copy-up inside a
-# container, so podman uses fuse-overlayfs. Re-evaluate when replacing the kernel.
+# Containers for RyuHeart (ryu-box). A kernel without PID and user namespaces and the pids
+# cgroup needs the host PID namespace. With either kernel, overlayfs needs CAP_SYS_ADMIN for
+# nested copy-up inside a container, so podman uses fuse-overlayfs.
 if [[ ${KERNEL_NS:?} == 0 ]]; then
     install -Dm644 /dev/stdin "$r/etc/containers/containers.conf.d/50-froggerpro.conf" <<'CTR'
 [containers]
 pidns = "host"
 pids_limit = 0
 CTR
-    install -Dm644 /dev/stdin "$r/etc/containers/storage.conf" <<'STORAGE'
+fi
+install -Dm644 /dev/stdin "$r/etc/containers/storage.conf" <<'STORAGE'
 [storage]
 driver = "overlay"
 graphroot = "/var/lib/containers/storage"
@@ -186,7 +187,6 @@ runroot = "/run/containers/storage"
 mount_program = "/usr/bin/fuse-overlayfs"
 mountopt = "nodev"
 STORAGE
-fi
 # Flatpak needs PID and user namespaces, and Kali publishes no app catalogue, so without them
 # GNOME Software is an empty window. Hide it; the App store button installs Kali packages.
 # A launcher in /usr/local wins over the packaged one and survives package updates.
