@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: ReapinOnline <reaper@reapingonline.org>
+# Plugging USB into a phone that is off makes the bootloader start it with
+# androidboot.mode=charger. Boot to the charging screen then, not the desktop.
+# Not when Linux itself asked for this restart (marker from ryu-reboot-marker.service:
+# the bootloader may report charger for a plain reboot with USB in, too).
+# Turn the feature off with: touch /etc/ryu-charger.disabled
+BOOTCONFIG=${RYU_BOOTCONFIG:-/proc/bootconfig}
+ROOT=${RYU_ROOT:-}
+early=${2:-}
+[ -n "$early" ] || exit 0
+[ -e "$ROOT/etc/ryu-charger.disabled" ] && exit 0
+[ -e "$ROOT/var/lib/ryu-charger/rebooting" ] && exit 0
+grep -Eq '^androidboot\.mode *= *"?charger"? *$' "$BOOTCONFIG" 2>/dev/null || exit 0
+# generator.early outranks /etc, where the image sets graphical.target as default.
+ln -sf /usr/lib/systemd/system/ryu-charger.target "$early/default.target"
+exit 0
