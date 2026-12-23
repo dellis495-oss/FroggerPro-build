@@ -44,6 +44,8 @@ if [ -n "$M" ]; then
 else
     echo "no BT MAC from modem; hci0 stays unconfigured" >&2
 fi
+modprobe -a rfcomm bnep hidp 2>/dev/null || true
+rfkill unblock bluetooth 2>/dev/null || true
 # The UART stays awake while BT is on: with the default 150 ms autosuspend the
 # port drops HCI responses after idle (seen: 0x0c56 and 0xfc14 timeouts). This
 # holds the UART wakeup source, so deep sleep needs `systemctl stop ryu-bt`.

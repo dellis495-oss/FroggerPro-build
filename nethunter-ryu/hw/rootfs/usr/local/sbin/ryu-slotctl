@@ -1,0 +1,645 @@
+#!/usr/bin/env python3
+"""FroggerPro (Qualcomm SM7750/Kera UFS) A/B slot controller.
+
+Replaces postmarketOS's outdated 21-partition qbootctl, which skipped modern
+SM7750 boot-chain partitions (uefi, shrm, aop_config, cpucp, cpucp_dtb,
+uefisecapp, vendor_boot, init_boot, pvmfw, spuservice, featenabler, imagefv,
+vm-bootsys, soccp_debug, soccp_dcd, dsp, bluetooth, vbmeta_vendor, etc.) and
+left XBL in an EDL loop after switching from slot B to slot A.
+
+This tool dynamically discovers EVERY same-disk *_a / *_b partition pair across
+all UFS GPT LUNs (matching Qualcomm hardware/qcom-caf/bootctrl UPDATE_SLOT
+semantics), updates both primary and backup GPTs with verified CRC32s, and
+switches UFS bBootLunEn via /dev/bsg/ufs-bsg0 with read-back verification.
+"""
+import argparse
+import ctypes
+import fcntl
+import glob
+import os
+import re
+import stat
+import struct
+import sys
+import uuid
+import zlib
+
+# GPT / Qualcomm A/B constants (hardware/qcom-caf/bootctrl/gpt-utils/gpt-utils.h)
+GPT_SIGNATURE = b"EFI PART"
+HEADER_SIZE_OFFSET = 12
+HEADER_CRC_OFFSET = 16
+PRIMARY_LBA_OFFSET = 24
+BACKUP_LBA_OFFSET = 32
+PENTRIES_LBA_OFFSET = 72
+PARTITION_COUNT_OFFSET = 80
+PENTRY_SIZE_OFFSET = 84
+PARTITION_CRC_OFFSET = 88
+
+TYPE_GUID_SIZE = 16
+ATTRIBUTE_FLAG_OFFSET = 48
+AB_FLAG_OFFSET = ATTRIBUTE_FLAG_OFFSET + 6  # byte 54 (bits 48..55 of attrs)
+PARTITION_NAME_OFFSET = 56
+PARTITION_NAME_BYTES = 72
+
+AB_PARTITION_ATTR_SLOT_ACTIVE = 1 << 2      # 0x04
+AB_PARTITION_ATTR_BOOT_SUCCESSFUL = 1 << 6  # 0x40
+AB_PARTITION_ATTR_UNBOOTABLE = 1 << 7       # 0x80
+AB_SLOT_ACTIVE_VAL = 0x3F                   # active=1, priority=3, retries=7
+
+# Linux block / UFS BSG constants
+BLKSSZGET = 0x1268
+BLKGETSIZE64 = 0x80081272
+SG_IO = 0x2285
+BSG_PROTOCOL_SCSI = 0
+BSG_SUB_PROTOCOL_SCSI_TRANSPORT = 1
+UTP_UPIU_QUERY_REQ = 0x16
+QUERY_REQ_FUNC_STD_READ = 0x01
+QUERY_REQ_FUNC_STD_WRITE = 0x81
+QUERY_REQ_OP_READ_ATTR = 0x03
+QUERY_REQ_OP_WRITE_ATTR = 0x04
+QUERY_ATTR_IDN_BOOT_LU_EN = 0x00
+BOOT_LUN_A_ID = 1
+BOOT_LUN_B_ID = 2
+
+# UFS boot LUN partitions live on separate disks (sdb vs sdc) and are switched
+# via bBootLunEn, never via GPT GUID swap.
+UFS_BOOT_LUN_PARTITIONS = frozenset({
+    "xbl", "xbl_config", "xbl_ac_config",
+    "multiimgoem", "multiimgqti",
+    "tme_fw", "tme_seq_patch", "tme_cfg",
+})
+
+
+def parse_slot(val: str) -> int:
+    s = val.strip().lower().lstrip("_")
+    if s in ("0", "a"):
+        return 0
+    if s in ("1", "b"):
+        return 1
+    raise ValueError(f"Expected slot a/b or 0/1, got {val!r}")
+
+
+def slot_suffix(slot: int) -> str:
+    return "_a" if slot == 0 else "_b"
+
+
+def get_block_info(fd: int, path: str) -> tuple[int, int]:
+    st = os.fstat(fd)
+    if stat.S_ISBLK(st.st_mode):
+        ssz = struct.unpack("I", fcntl.ioctl(fd, BLKSSZGET, b"\x00" * 4))[0]
+        size = struct.unpack("Q", fcntl.ioctl(fd, BLKGETSIZE64, b"\x00" * 8))[0]
+        return ssz, size
+    # Regular file (used in unit tests / offline verification)
+    size = st.st_size
+    # Auto-detect 4096 vs 512 sector size by checking GPT signature at LBA 1
+    for ssz in (4096, 512):
+        os.lseek(fd, ssz, os.SEEK_SET)
+        if os.read(fd, 8) == GPT_SIGNATURE:
+            return ssz, size
+    raise RuntimeError(f"No valid EFI GPT signature found on {path}")
+
+
+def crc32_u32(data: bytes | bytearray) -> int:
+    return zlib.crc32(data) & 0xFFFFFFFF
+
+
+def decode_gpt_name(entry: bytes | bytearray) -> str:
+    raw = bytes(entry[PARTITION_NAME_OFFSET:PARTITION_NAME_OFFSET + PARTITION_NAME_BYTES])
+    return raw.decode("utf-16-le", errors="ignore").split("\x00", 1)[0]
+
+
+class GptDisk:
+    def __init__(self, devpath: str, readonly: bool = True):
+        self.devpath = devpath
+        flags = os.O_RDONLY if readonly else (os.O_RDWR | os.O_DSYNC)
+        fd = os.open(devpath, flags)
+        try:
+            self.block_size, self.disk_size = get_block_info(fd, devpath)
+            self.pri_hdr = self._read_header(fd, 1)
+            self.bak_lba = struct.unpack_from("<Q", self.pri_hdr, BACKUP_LBA_OFFSET)[0]
+            self.bak_hdr = self._read_header(fd, self.bak_lba)
+            self.num_entries = struct.unpack_from("<I", self.pri_hdr, PARTITION_COUNT_OFFSET)[0]
+            self.entry_size = struct.unpack_from("<I", self.pri_hdr, PENTRY_SIZE_OFFSET)[0]
+            self.pri_ent_lba = struct.unpack_from("<Q", self.pri_hdr, PENTRIES_LBA_OFFSET)[0]
+            self.bak_ent_lba = struct.unpack_from("<Q", self.bak_hdr, PENTRIES_LBA_OFFSET)[0]
+            self.arr_size = self.num_entries * self.entry_size
+            self.pri_arr = self._read_array(fd, self.pri_ent_lba, self.pri_hdr)
+            self.bak_arr = self._read_array(fd, self.bak_ent_lba, self.bak_hdr)
+        finally:
+            os.close(fd)
+        self.entries_by_name = self._index_entries()
+
+    def _read_header(self, fd: int, lba: int) -> bytearray:
+        os.lseek(fd, lba * self.block_size, os.SEEK_SET)
+        sec = bytearray(os.read(fd, self.block_size))
+        if len(sec) < 92 or sec[:8] != GPT_SIGNATURE:
+            raise RuntimeError(f"{self.devpath}: invalid GPT signature at LBA {lba}")
+        hsize = struct.unpack_from("<I", sec, HEADER_SIZE_OFFSET)[0]
+        if hsize < 92 or hsize > self.block_size:
+            raise RuntimeError(f"{self.devpath}: invalid GPT header size {hsize} at LBA {lba}")
+        expected_crc = struct.unpack_from("<I", sec, HEADER_CRC_OFFSET)[0]
+        tmp = bytearray(sec[:hsize])
+        struct.pack_into("<I", tmp, HEADER_CRC_OFFSET, 0)
+        actual_crc = crc32_u32(tmp)
+        if actual_crc != expected_crc:
+            raise RuntimeError(
+                f"{self.devpath}: bad GPT header CRC at LBA {lba} "
+                f"(expected {expected_crc:#x}, got {actual_crc:#x})"
+            )
+        return sec
+
+    def _read_array(self, fd: int, lba: int, hdr: bytearray) -> bytearray:
+        os.lseek(fd, lba * self.block_size, os.SEEK_SET)
+        arr = bytearray(os.read(fd, self.arr_size))
+        if len(arr) != self.arr_size:
+            raise RuntimeError(f"{self.devpath}: short read of GPT entries at LBA {lba}")
+        expected_crc = struct.unpack_from("<I", hdr, PARTITION_CRC_OFFSET)[0]
+        actual_crc = crc32_u32(arr)
+        if actual_crc != expected_crc:
+            raise RuntimeError(
+                f"{self.devpath}: bad GPT partition array CRC at LBA {lba} "
+                f"(expected {expected_crc:#x}, got {actual_crc:#x})"
+            )
+        return arr
+
+    def _index_entries(self) -> dict[str, tuple[int, int]]:
+        pri_idx: dict[str, int] = {}
+        bak_idx: dict[str, int] = {}
+        for i in range(self.num_entries):
+            poff = i * self.entry_size
+            pname = decode_gpt_name(self.pri_arr[poff:poff + self.entry_size])
+            if pname:
+                pri_idx[pname] = poff
+            bname = decode_gpt_name(self.bak_arr[poff:poff + self.entry_size])
+            if bname:
+                bak_idx[bname] = poff
+        out: dict[str, tuple[int, int]] = {}
+        for name, poff in pri_idx.items():
+            if name in bak_idx:
+                out[name] = (poff, bak_idx[name])
+        return out
+
+    def ab_pairs(self) -> list[str]:
+        bases = []
+        for name in sorted(self.entries_by_name):
+            if name.endswith("_a"):
+                base = name[:-2]
+                if (base + "_b") in self.entries_by_name and base not in UFS_BOOT_LUN_PARTITIONS:
+                    bases.append(base)
+        return bases
+
+    def get_entry(self, name: str, backup: bool = False) -> memoryview:
+        poff, boff = self.entries_by_name[name]
+        off = boff if backup else poff
+        arr = self.bak_arr if backup else self.pri_arr
+        return memoryview(arr)[off:off + self.entry_size]
+
+    def get_ab_flags(self, name: str) -> int:
+        return self.get_entry(name, backup=False)[AB_FLAG_OFFSET]
+
+    def update_crcs(self) -> None:
+        pri_arr_crc = crc32_u32(self.pri_arr)
+        bak_arr_crc = crc32_u32(self.bak_arr)
+        struct.pack_into("<I", self.pri_hdr, PARTITION_CRC_OFFSET, pri_arr_crc)
+        struct.pack_into("<I", self.bak_hdr, PARTITION_CRC_OFFSET, bak_arr_crc)
+        for hdr in (self.pri_hdr, self.bak_hdr):
+            hsize = struct.unpack_from("<I", hdr, HEADER_SIZE_OFFSET)[0]
+            struct.pack_into("<I", hdr, HEADER_CRC_OFFSET, 0)
+            hcrc = crc32_u32(hdr[:hsize])
+            struct.pack_into("<I", hdr, HEADER_CRC_OFFSET, hcrc)
+
+    def commit(self) -> None:
+        self.update_crcs()
+        fd = os.open(self.devpath, os.O_RDWR | os.O_DSYNC)
+        try:
+            # Write primary header + array, then backup header + array
+            os.lseek(fd, 1 * self.block_size, os.SEEK_SET)
+            if os.write(fd, self.pri_hdr) != len(self.pri_hdr):
+                raise RuntimeError(f"{self.devpath}: short write primary header")
+            os.lseek(fd, self.pri_ent_lba * self.block_size, os.SEEK_SET)
+            if os.write(fd, self.pri_arr) != len(self.pri_arr):
+                raise RuntimeError(f"{self.devpath}: short write primary entries")
+            os.lseek(fd, self.bak_lba * self.block_size, os.SEEK_SET)
+            if os.write(fd, self.bak_hdr) != len(self.bak_hdr):
+                raise RuntimeError(f"{self.devpath}: short write backup header")
+            os.lseek(fd, self.bak_ent_lba * self.block_size, os.SEEK_SET)
+            if os.write(fd, self.bak_arr) != len(self.bak_arr):
+                raise RuntimeError(f"{self.devpath}: short write backup entries")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def find_ufs_bsg_device() -> str | None:
+    for cand in ("/dev/bsg/ufs-bsg0", "/dev/ufs-bsg0", "/dev/ufs-bsg"):
+        if os.path.exists(cand):
+            return cand
+    matches = sorted(glob.glob("/dev/bsg/ufs-bsg*"))
+    return matches[0] if matches else None
+
+
+def ufs_query_boot_lun(bsg_path: str, write_lun: int | None = None) -> int:
+    """Read or write UFS bBootLunEn attribute (idn=0x00) via Linux UFS BSG."""
+    req = ctypes.create_string_buffer(36)
+    rsp = ctypes.create_string_buffer(40)
+    sg = ctypes.create_string_buffer(160)
+
+    if write_lun is None:
+        func = QUERY_REQ_FUNC_STD_READ
+        opcode = QUERY_REQ_OP_READ_ATTR
+        val = 0
+    else:
+        func = QUERY_REQ_FUNC_STD_WRITE
+        opcode = QUERY_REQ_OP_WRITE_ATTR
+        val = int(write_lun)
+
+    # struct ufs_bsg_request:
+    #   msgcode (u32 LE @0)
+    #   upiu_req.header (3 x u32 BE @4..15)
+    #   upiu_req.qr (opcode@16, idn@17, index@18, sel@19, rsvd@20..21, len@22..23, value@24..27 BE)
+    struct.pack_into("<I", req, 0, UTP_UPIU_QUERY_REQ)
+    struct.pack_into(">III", req, 4, UTP_UPIU_QUERY_REQ << 24, func << 16, 0)
+    struct.pack_into(">BBBBHHI", req, 16, opcode, QUERY_ATTR_IDN_BOOT_LU_EN, 0, 0, 0, 0, val)
+
+    # struct sg_io_v4 (verified offsets on 64-bit Linux):
+    struct.pack_into("<iII", sg, 0, ord("Q"), BSG_PROTOCOL_SCSI, BSG_SUB_PROTOCOL_SCSI_TRANSPORT)
+    struct.pack_into("<IQ", sg, 12, len(req), ctypes.addressof(req))
+    struct.pack_into("<IQ", sg, 44, len(rsp), ctypes.addressof(rsp))
+
+    fd = os.open(bsg_path, os.O_RDWR)
+    try:
+        fcntl.ioctl(fd, SG_IO, sg, True)
+    finally:
+        os.close(fd)
+
+    result = struct.unpack_from("<i", rsp, 0)[0]
+    driver_status, transport_status, device_status = struct.unpack_from("<III", sg, 108)
+    info = struct.unpack_from("<I", sg, 124)[0]
+    if info or result:
+        raise RuntimeError(
+            f"UFS BSG query failed (result={result}, info={info:#x}, "
+            f"dev={device_status:#x}, trans={transport_status:#x}, drv={driver_status:#x})"
+        )
+    return struct.unpack_from(">I", rsp, 28)[0]
+
+
+def parent_disk_of(part_dev: str) -> str | None:
+    real = os.path.realpath(part_dev)
+    base = os.path.basename(real)
+    # Use sysfs when available
+    sys_part = f"/sys/class/block/{base}"
+    if os.path.exists(sys_part):
+        sys_real = os.path.realpath(sys_part)
+        parent_name = os.path.basename(os.path.dirname(sys_real))
+        parent_dev = f"/dev/{parent_name}"
+        if os.path.exists(parent_dev):
+            return parent_dev
+    m = re.match(r"^(/dev/(?:sd[a-z]+|mmcblk\d+|nvme\d+n\d+))(?:p?\d+)$", real)
+    return m.group(1) if m else None
+
+
+def discover_ab_disks(explicit_disks: list[str] | None = None) -> list[str]:
+    if explicit_disks:
+        return list(dict.fromkeys(explicit_disks))
+    disks: dict[str, None] = {}
+    for label_dir in ("/dev/disk/by-partlabel", "/dev/block/bootdevice/by-name"):
+        if not os.path.isdir(label_dir):
+            continue
+        names = set(os.listdir(label_dir))
+        for name in sorted(names):
+            if not name.endswith("_a"):
+                continue
+            base = name[:-2]
+            if base in UFS_BOOT_LUN_PARTITIONS or (base + "_b") not in names:
+                continue
+            da = parent_disk_of(os.path.join(label_dir, name))
+            db = parent_disk_of(os.path.join(label_dir, base + "_b"))
+            if da and da == db:
+                disks[da] = None
+        if disks:
+            break
+    if not disks:
+        # Fallback: scan /dev/sd[a-z] for valid GPTs containing _a/_b pairs
+        for cand in sorted(glob.glob("/dev/sd[a-z]")):
+            try:
+                d = GptDisk(cand, readonly=True)
+                if d.ab_pairs():
+                    disks[cand] = None
+            except Exception:
+                continue
+    return list(disks.keys())
+
+
+def detect_current_slot(disks: list[GptDisk], bsg_path: str | None) -> int:
+    # 1. Check /proc/cmdline if bootloader passed androidboot.slot_suffix
+    try:
+        with open("/proc/cmdline", "r", encoding="utf-8", errors="ignore") as f:
+            cmdline = f.read()
+        m = re.search(r"(?:^|\s)(?:androidboot\.)?slot_suffix=(_[ab])\b", cmdline)
+        if m:
+            return parse_slot(m.group(1))
+    except OSError:
+        pass
+
+    # 2. Check boot_a / boot_b GPT ACTIVE bit
+    gpt_slot = None
+    for d in disks:
+        if "boot_a" in d.entries_by_name and "boot_b" in d.entries_by_name:
+            a_act = bool(d.get_ab_flags("boot_a") & AB_PARTITION_ATTR_SLOT_ACTIVE)
+            b_act = bool(d.get_ab_flags("boot_b") & AB_PARTITION_ATTR_SLOT_ACTIVE)
+            if a_act ^ b_act:
+                gpt_slot = 0 if a_act else 1
+                break
+
+    # 3. Cross-check UFS bBootLunEn when available
+    lun_slot = None
+    if bsg_path:
+        try:
+            lun = ufs_query_boot_lun(bsg_path, write_lun=None)
+            if lun == BOOT_LUN_A_ID:
+                lun_slot = 0
+            elif lun == BOOT_LUN_B_ID:
+                lun_slot = 1
+        except Exception:
+            pass
+
+    if gpt_slot is not None and lun_slot is not None and gpt_slot != lun_slot:
+        raise RuntimeError(
+            f"Slot mismatch: GPT boot active={slot_suffix(gpt_slot)} "
+            f"but UFS bBootLunEn={slot_suffix(lun_slot)}"
+        )
+    if gpt_slot is not None:
+        return gpt_slot
+    if lun_slot is not None:
+        return lun_slot
+    raise RuntimeError("Unable to determine current boot slot from cmdline, GPT, or UFS")
+
+
+def set_active_slot(
+    disk_paths: list[str],
+    target_slot: int,
+    bsg_path: str | None = None,
+    dry_run: bool = False,
+    skip_ufs: bool = False,
+) -> dict:
+    if target_slot not in (0, 1):
+        raise ValueError(f"Invalid target slot {target_slot}")
+
+    # Verify UFS BSG is reachable BEFORE touching any GPT!
+    current_lun = None
+    if not skip_ufs:
+        if not bsg_path:
+            raise RuntimeError(
+                "UFS BSG device (/dev/bsg/ufs-bsg0) not found; refusing to modify GPT without switching boot LUN"
+            )
+        current_lun = ufs_query_boot_lun(bsg_path, write_lun=None)
+
+    disks = [GptDisk(p, readonly=True) for p in disk_paths]
+    total_pairs = 0
+    swapped: list[str] = []
+
+    for d in disks:
+        pairs = d.ab_pairs()
+        for base in pairs:
+            na, nb = f"{base}_a", f"{base}_b"
+            pa = d.get_entry(na, backup=False)
+            pb = d.get_entry(nb, backup=False)
+            pa_bak = d.get_entry(na, backup=True)
+            pb_bak = d.get_entry(nb, backup=True)
+
+            a_act = bool(pa[AB_FLAG_OFFSET] & AB_PARTITION_ATTR_SLOT_ACTIVE)
+            b_act = bool(pb[AB_FLAG_OFFSET] & AB_PARTITION_ATTR_SLOT_ACTIVE)
+            if a_act == b_act:
+                raise RuntimeError(
+                    f"{d.devpath}: {base} has invalid active flags "
+                    f"(_a={pa[AB_FLAG_OFFSET]:#04x}, _b={pb[AB_FLAG_OFFSET]:#04x}); aborting"
+                )
+
+            if a_act:
+                active_guid = bytes(pa[:TYPE_GUID_SIZE])
+                inactive_guid = bytes(pb[:TYPE_GUID_SIZE])
+            else:
+                active_guid = bytes(pb[:TYPE_GUID_SIZE])
+                inactive_guid = bytes(pa[:TYPE_GUID_SIZE])
+
+            if target_slot == 0:
+                # Target A active, B inactive (exact Qualcomm UPDATE_SLOT)
+                pa[:TYPE_GUID_SIZE] = active_guid
+                pa_bak[:TYPE_GUID_SIZE] = active_guid
+                pa[AB_FLAG_OFFSET] = AB_SLOT_ACTIVE_VAL
+                pa_bak[AB_FLAG_OFFSET] = AB_SLOT_ACTIVE_VAL
+
+                pb[:TYPE_GUID_SIZE] = inactive_guid
+                pb_bak[:TYPE_GUID_SIZE] = inactive_guid
+                pb[AB_FLAG_OFFSET] &= ~AB_PARTITION_ATTR_SLOT_ACTIVE
+                pb_bak[AB_FLAG_OFFSET] &= ~AB_PARTITION_ATTR_SLOT_ACTIVE
+            else:
+                # Target B active, A inactive
+                pb[:TYPE_GUID_SIZE] = active_guid
+                pb_bak[:TYPE_GUID_SIZE] = active_guid
+                pb[AB_FLAG_OFFSET] = AB_SLOT_ACTIVE_VAL
+                pb_bak[AB_FLAG_OFFSET] = AB_SLOT_ACTIVE_VAL
+
+                pa[:TYPE_GUID_SIZE] = inactive_guid
+                pa_bak[:TYPE_GUID_SIZE] = inactive_guid
+                pa[AB_FLAG_OFFSET] &= ~AB_PARTITION_ATTR_SLOT_ACTIVE
+                pa_bak[AB_FLAG_OFFSET] &= ~AB_PARTITION_ATTR_SLOT_ACTIVE
+
+            total_pairs += 1
+            swapped.append(f"{os.path.basename(d.devpath)}:{base}")
+
+    if total_pairs == 0:
+        raise RuntimeError("No A/B partition pairs found on target disks")
+
+    target_lun = BOOT_LUN_A_ID if target_slot == 0 else BOOT_LUN_B_ID
+    if not dry_run:
+        for d in disks:
+            if d.ab_pairs():
+                d.commit()
+        if not skip_ufs and bsg_path:
+            ufs_query_boot_lun(bsg_path, write_lun=target_lun)
+            verify_lun = ufs_query_boot_lun(bsg_path, write_lun=None)
+            if verify_lun != target_lun:
+                raise RuntimeError(
+                    f"UFS bBootLunEn read-back mismatch: wrote {target_lun}, got {verify_lun}"
+                )
+
+    return {
+        "target_slot": target_slot,
+        "target_suffix": slot_suffix(target_slot),
+        "total_pairs": total_pairs,
+        "swapped": swapped,
+        "previous_lun": current_lun,
+        "target_lun": target_lun,
+        "dry_run": dry_run,
+    }
+
+
+def update_slot_flag(
+    disk_paths: list[str],
+    slot: int,
+    attr_bit: int,
+    dry_run: bool = False,
+) -> int:
+    sfx = slot_suffix(slot)
+    disks = [GptDisk(p, readonly=True) for p in disk_paths]
+    count = 0
+    for d in disks:
+        changed = False
+        for base in d.ab_pairs():
+            name = f"{base}{sfx}"
+            p = d.get_entry(name, backup=False)
+            pb = d.get_entry(name, backup=True)
+            if not (p[AB_FLAG_OFFSET] & attr_bit) or not (pb[AB_FLAG_OFFSET] & attr_bit):
+                p[AB_FLAG_OFFSET] |= attr_bit
+                pb[AB_FLAG_OFFSET] |= attr_bit
+                changed = True
+            count += 1
+        if changed and not dry_run:
+            d.commit()
+    return count
+
+
+def dump_status(disk_paths: list[str], bsg_path: str | None) -> int:
+    disks = [GptDisk(p, readonly=True) for p in disk_paths]
+    lun = None
+    if bsg_path:
+        try:
+            lun = ufs_query_boot_lun(bsg_path, write_lun=None)
+        except Exception as e:
+            print(f"UFS bBootLunEn: unreadable ({e})", file=sys.stderr)
+
+    print(f"UFS bBootLunEn: {lun} ({'_a' if lun == 1 else '_b' if lun == 2 else 'unknown'})")
+    slot_a_count = 0
+    slot_b_count = 0
+    inconsistent = []
+    boot_flags = {}
+
+    for d in disks:
+        for base in d.ab_pairs():
+            fa = d.get_ab_flags(f"{base}_a")
+            fb = d.get_ab_flags(f"{base}_b")
+            a_act = bool(fa & AB_PARTITION_ATTR_SLOT_ACTIVE)
+            b_act = bool(fb & AB_PARTITION_ATTR_SLOT_ACTIVE)
+            if a_act and not b_act:
+                slot_a_count += 1
+            elif b_act and not a_act:
+                slot_b_count += 1
+            else:
+                inconsistent.append(f"{base} (_a={fa:#04x}, _b={fb:#04x})")
+            if base == "boot":
+                boot_flags = {"_a": fa, "_b": fb}
+
+    for sfx in ("_a", "_b"):
+        if sfx in boot_flags:
+            f = boot_flags[sfx]
+            print(f"SLOT {sfx}:")
+            print(f"\tActive      : {int(bool(f & AB_PARTITION_ATTR_SLOT_ACTIVE))}")
+            print(f"\tSuccessful  : {int(bool(f & AB_PARTITION_ATTR_BOOT_SUCCESSFUL))}")
+            print(f"\tBootable    : {int(not bool(f & AB_PARTITION_ATTR_UNBOOTABLE))}")
+
+    print(f"A/B pairs: {slot_a_count} active on _a, {slot_b_count} active on _b")
+    if inconsistent:
+        print("INCONSISTENT PAIRS:", ", ".join(inconsistent), file=sys.stderr)
+        return 1
+    if slot_a_count and slot_b_count:
+        print("WARNING: Half-swapped GPT detected! Run ryu-slotctl -s a or -s b to align all pairs.", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="ryu-slotctl",
+        description="FroggerPro SM7750/Kera UFS A/B slot switcher (qbootctl-compatible)",
+    )
+    ap.add_argument("-c", action="store_true", help="get the current slot")
+    ap.add_argument("-a", action="store_true", help="get the active slot")
+    ap.add_argument("-s", metavar="SLOT", help="set active slot (a/b or 0/1)")
+    ap.add_argument("-m", nargs="?", const="CURRENT", metavar="SLOT", help="mark slot boot successful")
+    ap.add_argument("-u", nargs="?", const="CURRENT", metavar="SLOT", help="mark slot unbootable")
+    ap.add_argument("-b", metavar="SLOT", help="check if SLOT is bootable")
+    ap.add_argument("-n", metavar="SLOT", help="check if SLOT is marked successful")
+    ap.add_argument("-x", nargs="?", const="CURRENT", metavar="SLOT", help="get slot suffix")
+    ap.add_argument("--dry-run", action="store_true", help="compute changes without writing disk/UFS")
+    ap.add_argument("--disk", action="append", help="explicit GPT disk image/device (for testing)")
+    ap.add_argument("--skip-ufs", action="store_true", help="skip UFS bBootLunEn ioctl (for offline tests)")
+    args = ap.parse_args(argv)
+
+    disk_paths = discover_ab_disks(args.disk)
+    if not disk_paths:
+        print("No UFS A/B GPT disks found", file=sys.stderr)
+        return 1
+
+    bsg_path = None if args.skip_ufs else find_ufs_bsg_device()
+
+    if args.s is not None:
+        slot = parse_slot(args.s)
+        res = set_active_slot(disk_paths, slot, bsg_path=bsg_path, dry_run=args.dry_run, skip_ufs=args.skip_ufs)
+        mode = " (dry-run)" if args.dry_run else ""
+        print(
+            f"SLOT {slot} ({res['target_suffix']}): Set as active slot{mode} "
+            f"[{res['total_pairs']} A/B pairs, UFS LUN {res['target_lun']}]"
+        )
+        return 0
+
+    if args.m is not None:
+        disks = [GptDisk(p, readonly=True) for p in disk_paths]
+        slot = detect_current_slot(disks, bsg_path) if args.m == "CURRENT" else parse_slot(args.m)
+        count = update_slot_flag(disk_paths, slot, AB_PARTITION_ATTR_BOOT_SUCCESSFUL, dry_run=args.dry_run)
+        print(f"SLOT {slot_suffix(slot)}: Marked boot successful ({count} A/B pairs)")
+        return 0
+
+    if args.u is not None:
+        disks = [GptDisk(p, readonly=True) for p in disk_paths]
+        slot = detect_current_slot(disks, bsg_path) if args.u == "CURRENT" else parse_slot(args.u)
+        count = update_slot_flag(disk_paths, slot, AB_PARTITION_ATTR_UNBOOTABLE, dry_run=args.dry_run)
+        print(f"SLOT {slot_suffix(slot)}: Set as unbootable ({count} A/B pairs)")
+        return 0
+
+    disks = [GptDisk(p, readonly=True) for p in disk_paths]
+
+    if args.c:
+        cur = detect_current_slot(disks, bsg_path)
+        print(f"Current slot: {slot_suffix(cur)}")
+        return 0
+
+    if args.a:
+        cur = detect_current_slot(disks, bsg_path)
+        print(f"Active slot: {slot_suffix(cur)}")
+        return 0
+
+    if args.x is not None:
+        slot = detect_current_slot(disks, bsg_path) if args.x == "CURRENT" else parse_slot(args.x)
+        print(slot_suffix(slot))
+        return 0
+
+    if args.b is not None:
+        slot = parse_slot(args.b)
+        sfx = slot_suffix(slot)
+        for d in disks:
+            if f"boot{sfx}" in d.entries_by_name:
+                bootable = not bool(d.get_ab_flags(f"boot{sfx}") & AB_PARTITION_ATTR_UNBOOTABLE)
+                print(f"SLOT {sfx}: is {'' if bootable else 'not '}marked bootable")
+                return 0 if bootable else 1
+        return 1
+
+    if args.n is not None:
+        slot = parse_slot(args.n)
+        sfx = slot_suffix(slot)
+        for d in disks:
+            if f"boot{sfx}" in d.entries_by_name:
+                succ = bool(d.get_ab_flags(f"boot{sfx}") & AB_PARTITION_ATTR_BOOT_SUCCESSFUL)
+                print(f"SLOT {sfx}: is {'' if succ else 'not '}marked successful")
+                return 0 if succ else 1
+        return 1
+
+    return dump_status(disk_paths, bsg_path)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        print(f"ryu-slotctl: {exc}", file=sys.stderr)
+        sys.exit(1)

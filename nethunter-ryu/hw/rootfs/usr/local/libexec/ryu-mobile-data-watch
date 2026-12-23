@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: ReapinOnline <reaper@reapingonline.org>
+"""Bridge GNOME Settings / Phosh Mobile Data switch to ryu-mobile-data.
+
+GNOME Settings (cc-wwan-data) and Phosh toggle Mobile Data by setting
+connection.autoconnect on a NetworkManager gsm profile (with gsm.apn) and
+WwanEnabled on NetworkManager. Upstream ModemManager cannot drive the
+downstream rmnet_ipa0 netdev directly, so this daemon watches NetworkManager
+and ModemManager over D-Bus and runs /usr/local/sbin/ryu-mobile-data up/down
+to match the user's Mobile Data switch and APN.
+"""
+
+import os
+import signal
+import subprocess
+import sys
+
+from gi.repository import Gio, GLib
+
+NM_BUS = "org.freedesktop.NetworkManager"
+NM_PATH = "/org/freedesktop/NetworkManager"
+NM_SETTINGS_PATH = "/org/freedesktop/NetworkManager/Settings"
+MM_BUS = "org.freedesktop.ModemManager1"
+MM_PATH = "/org/freedesktop/ModemManager1"
+HELPER = os.environ.get("RYU_MOBILE_DATA_BIN", "/usr/local/sbin/ryu-mobile-data")
+STATE_DIR = os.environ.get("RYU_STATE", "/run/ryu-mobile-data")
+
+
+def log(msg: str) -> None:
+    print(f"ryu-mobile-data-watch: {msg}", flush=True)
+
+
+class MobileDataBridge:
+    def __init__(self) -> None:
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        self.pending_id = 0
+        self.active_apn: str | None = None
+        self.last_failed_key: tuple[str, str] | None = None
+
+        # Subscribe to NetworkManager property/settings changes
+        self.bus.signal_subscribe(
+            NM_BUS,
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            NM_PATH,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            self._on_event,
+        )
+        self.bus.signal_subscribe(
+            NM_BUS,
+            "org.freedesktop.NetworkManager.Settings",
+            None,
+            NM_SETTINGS_PATH,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            self._on_event,
+        )
+        self.bus.signal_subscribe(
+            NM_BUS,
+            "org.freedesktop.NetworkManager.Settings.Connection",
+            "Updated",
+            None,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            self._on_event,
+        )
+        # Subscribe to ModemManager state/registration changes
+        self.bus.signal_subscribe(
+            MM_BUS,
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            None,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            self._on_mm_event,
+        )
+        self.bus.signal_subscribe(
+            MM_BUS,
+            "org.freedesktop.DBus.ObjectManager",
+            None,
+            MM_PATH,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            self._on_mm_event,
+        )
+
+    def _on_event(self, *_args) -> None:
+        # User changed NM settings or WWAN switch; allow immediate retry
+        self.last_failed_key = None
+        self.schedule_reconcile()
+
+    def _on_mm_event(self, *_args) -> None:
+        self.schedule_reconcile()
+
+    def schedule_reconcile(self, delay_ms: int = 500) -> None:
+        if self.pending_id:
+            GLib.source_remove(self.pending_id)
+        self.pending_id = GLib.timeout_add(delay_ms, self._run_reconcile)
+
+    def _run_reconcile(self) -> bool:
+        self.pending_id = 0
+        try:
+            self.reconcile()
+        except Exception as exc:
+            log(f"reconcile error: {exc}")
+        return False
+
+    def _get_wwan_enabled(self) -> bool:
+        try:
+            res = self.bus.call_sync(
+                NM_BUS,
+                NM_PATH,
+                "org.freedesktop.DBus.Properties",
+                "Get",
+                GLib.Variant("(ss)", (NM_BUS, "WwanEnabled")),
+                GLib.VariantType("(v)"),
+                Gio.DBusCallFlags.NONE,
+                3000,
+                None,
+            )
+            return bool(res.unpack()[0])
+        except Exception:
+            return False
+
+    def _desired_gsm_apn(self) -> tuple[bool, str]:
+        """Return (want_data, apn) from NetworkManager gsm connections."""
+        if not self._get_wwan_enabled():
+            return False, ""
+        try:
+            res = self.bus.call_sync(
+                NM_BUS,
+                NM_SETTINGS_PATH,
+                "org.freedesktop.NetworkManager.Settings",
+                "ListConnections",
+                None,
+                GLib.VariantType("(ao)"),
+                Gio.DBusCallFlags.NONE,
+                3000,
+                None,
+            )
+            paths = res.unpack()[0]
+        except Exception:
+            return False, ""
+
+        candidates: list[tuple[int, int, str]] = []
+        for path in paths:
+            try:
+                sres = self.bus.call_sync(
+                    NM_BUS,
+                    path,
+                    "org.freedesktop.NetworkManager.Settings.Connection",
+                    "GetSettings",
+                    None,
+                    GLib.VariantType("(a{sa{sv}})"),
+                    Gio.DBusCallFlags.NONE,
+                    3000,
+                    None,
+                )
+                settings = sres.unpack()[0]
+            except Exception:
+                continue
+            conn = settings.get("connection", {})
+            if conn.get("type") != "gsm":
+                continue
+            # NetworkManager defaults connection.autoconnect to True when omitted
+            if not conn.get("autoconnect", True):
+                continue
+            prio = int(conn.get("autoconnect-priority", 0))
+            ts = int(conn.get("timestamp", 0))
+            apn = str(settings.get("gsm", {}).get("apn", "") or "").strip()
+            candidates.append((prio, ts, apn))
+
+        if not candidates:
+            return False, ""
+        candidates.sort(reverse=True)
+        return True, candidates[0][2]
+
+    def _modem_registered(self) -> tuple[bool, str]:
+        """Return (is_registered, modem_path)."""
+        try:
+            res = self.bus.call_sync(
+                MM_BUS,
+                MM_PATH,
+                "org.freedesktop.DBus.ObjectManager",
+                "GetManagedObjects",
+                None,
+                GLib.VariantType("(a{oa{sa{sv}}})"),
+                Gio.DBusCallFlags.NONE,
+                3000,
+                None,
+            )
+            objs = res.unpack()[0]
+        except Exception:
+            return False, ""
+
+        for path, ifaces in objs.items():
+            modem = ifaces.get("org.freedesktop.ModemManager1.Modem")
+            if not modem:
+                continue
+            # MM_MODEM_STATE_REGISTERED = 8, DISCONNECTING = 9, CONNECTING = 10, CONNECTED = 11
+            state = int(modem.get("State", 0))
+            if state >= 8:
+                return True, path
+        return False, ""
+
+    def _link_up(self) -> bool:
+        return os.path.exists("/sys/class/net/rmnet_data0")
+
+    def reconcile(self) -> None:
+        want, apn = self._desired_gsm_apn()
+        registered, modem_path = self._modem_registered()
+
+        if not want:
+            if self.active_apn is not None or self._link_up():
+                log("Mobile Data off -> bringing down rmnet_data0")
+                subprocess.run([HELPER, "down"], check=False)
+                self.active_apn = None
+                self.last_failed_key = None
+            return
+
+        if not registered:
+            return
+
+        if self.active_apn == apn and self._link_up():
+            return
+
+        fail_key = (modem_path, apn)
+        if self.last_failed_key == fail_key:
+            return
+
+        if self.active_apn is not None or self._link_up():
+            log(f"APN changed ({self.active_apn!r} -> {apn!r}) -> restarting")
+            subprocess.run([HELPER, "down"], check=False)
+            self.active_apn = None
+
+        env = os.environ.copy()
+        if apn:
+            env["RYU_APN"] = apn
+        else:
+            env.pop("RYU_APN", None)
+        log(f"Mobile Data on (APN={apn or 'auto'}) -> running {HELPER} up")
+        res = subprocess.run([HELPER, "up"], env=env, capture_output=True, text=True)
+        if res.returncode == 0:
+            self.active_apn = apn
+            self.last_failed_key = None
+            log(f"Mobile Data connected (APN={apn or 'auto'})")
+        else:
+            self.last_failed_key = fail_key
+            err = (res.stderr or res.stdout).strip().splitlines()
+            tail = err[-1] if err else f"exit {res.returncode}"
+            log(f"Mobile Data up failed (APN={apn or 'auto'}): {tail}")
+            subprocess.run([HELPER, "down"], check=False)
+
+
+def main() -> int:
+    bridge = MobileDataBridge()
+    loop = GLib.MainLoop()
+
+    def _quit(*_args) -> bool:
+        loop.quit()
+        return False
+
+    try:
+        from gi.repository import GLibUnix
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _quit)
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _quit)
+    except Exception:
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _quit)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _quit)
+    log("ready")
+    bridge.schedule_reconcile(200)
+    loop.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

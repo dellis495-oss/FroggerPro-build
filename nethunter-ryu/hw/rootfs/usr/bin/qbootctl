@@ -1,0 +1,5 @@
+#!/bin/sh
+# FroggerPro replacement for postmarketOS qbootctl: swaps ALL SM7750 A/B GPT
+# pairs (uefi, shrm, cpucp, aop_config, uefisecapp, vendor_boot, etc.) so
+# switching slots never leaves XBL in an EDL loop.
+exec /usr/local/sbin/ryu-slotctl "$@"

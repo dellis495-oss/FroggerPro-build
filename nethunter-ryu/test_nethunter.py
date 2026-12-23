@@ -156,13 +156,22 @@ class NetHunterTests(unittest.TestCase):
                 r = subprocess.run(["sh", str(tool), "up"], env=env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(r.returncode, 1, text)
                 self.assertIn("Set your carrier's APN first", r.stderr)
-                self.assertFalse(log.exists(), "nothing may touch the modem without an APN")
+                calls = log.read_text().splitlines() if log.exists() else []
+                self.assertTrue(all("--wds-get-profile-list" in c for c in calls),
+                                "without an APN only the read-only profile query may reach the modem")
+                log.unlink(missing_ok=True)
             conf.write_text('RYU_APN="example.apn"\n')
             for extra, want in (({}, "example.apn"), ({"RYU_APN": "other"}, "other")):
                 log.unlink(missing_ok=True)
-                subprocess.run(["sh", str(tool), "call"], env={**env, **extra}, capture_output=True,
-                               text=True, timeout=30)
-                self.assertIn(want, log.read_text())
+                r = subprocess.run(["sh", str(tool), "call"], env={**env, **extra}, capture_output=True,
+                                   text=True, timeout=30)
+                self.assertIn(f"using APN: {want}\n", r.stdout)
+            conf.write_text("RYU_APN_FALLBACK=last.resort\n")
+            r = subprocess.run(["sh", str(tool), "call"], env=env, capture_output=True, text=True, timeout=30)
+            self.assertIn("using APN: last.resort\n", r.stdout)
+            (tmp / "qmicli").write_text("#!/bin/sh\necho \"  APN: 'sim.apn'\"\necho \"  APN type: 'default'\"\n")
+            r = subprocess.run(["sh", str(tool), "call"], env=env, capture_output=True, text=True, timeout=30)
+            self.assertIn("using APN: sim.apn\n", r.stdout)
 
     def test_mobile_data_sets_dns(self):
         tool = FB / "nethunter-ryu/hw/rootfs/usr/local/sbin/ryu-mobile-data"
@@ -193,9 +202,19 @@ class NetHunterTests(unittest.TestCase):
                     "etc/systemd/system/rmtfs.service.d/froggerpro.conf",
                     "etc/systemd/system/tqftpserv.service.d/froggerpro.conf",
                     "etc/systemd/system/hexagonrpcd.service.d/froggerpro.conf",
-                    "etc/udev/rules.d/59-froggerpro-ssc.rules", "etc/card-defs.xml", "etc/backend_conf.xml",
+                    "etc/udev/rules.d/59-froggerpro-ssc.rules", "etc/udev/rules.d/70-froggerpro-kgsl.rules",
+                    "etc/card-defs.xml", "etc/backend_conf.xml",
+                    "etc/dbus-1/system.d/90-ryu-modemmanager.conf",
+                    "etc/systemd/system/ryu-mobile-data-watch.service",
+                    "etc/systemd/system/phosh.service.d/zz-turnip-gpu.conf",
+                    "etc/environment.d/95-froggerpro-gpu.conf",
+                    "usr/local/share/vulkan/icd.d/freedreno_icd.aarch64.json",
                     "usr/libexec/ryu-bt-attach", "usr/local/sbin/ryu-mobile-data",
-                    "usr/local/libexec/ryu-call-audio"):
+                    "usr/local/libexec/ryu-mobile-data-watch",
+                    "usr/local/libexec/ryu-call-audio",
+                    "usr/local/sbin/ryu-slotctl",
+                    "usr/libexec/froggerpro-switch-android",
+                    "usr/bin/qbootctl"):
             self.assertTrue((rootfs / rel).exists(), rel)
         # Tracked overlay: config and scripts only. Bring-up sudo, Wi-Fi/APN profiles and
         # binaries or Qualcomm data stay out of git (stage-slotb-hw.sh handles those).
@@ -206,6 +225,13 @@ class NetHunterTests(unittest.TestCase):
             if path.is_file() and not path.is_symlink():
                 self.assertNotEqual(path.read_bytes()[:4], b"\x7fELF", rel)
         self.assertIn("<name>PCM106</name>", (rootfs / "etc/card-defs.xml").read_text())
+        # Keep Phoc on synchronous pixman scanout (gles2+zink leaks unlocked apps on lockscreen).
+        self.assertIn("Environment=WLR_RENDERER=pixman",
+                      (rootfs / "etc/systemd/system/phosh.service.d/zz-turnip-gpu.conf").read_text())
+        self.assertIn("Environment=GSK_RENDERER=cairo",
+                      (rootfs / "etc/systemd/system/phosh.service.d/zz-turnip-gpu.conf").read_text())
+        self.assertIn("WLR_RENDERER=pixman",
+                      (rootfs / "etc/environment.d/95-froggerpro-gpu.conf").read_text())
         inputs = (cfg / "inputs.sh").read_text()
         self.assertIn("logind-session.conf mobile hw", inputs)
         self.assertIn("stage-slotb-hw.sh\" --check", inputs)
@@ -337,6 +363,66 @@ class NetHunterTests(unittest.TestCase):
         self.assertIn("BOOTSTRAP_TMP=${RYU_BOOTSTRAP_TMP:-/var/tmp}", text)
         self.assertIn('export TMPDIR="$BOOTSTRAP_TMP"', text)
         self.assertIn("Need 16 GiB free in $BOOTSTRAP_TMP", text)
+
+    def test_slotctl_sm7750_gpt_roundtrip(self):
+        import importlib.machinery
+        import importlib.util
+        import struct
+
+        tool = FB / "nethunter-ryu/hw/rootfs/usr/local/sbin/ryu-slotctl"
+        bak_dir = FB / "dualboot-45g/backup-gpt-slotb-20261217"
+        if not (bak_dir / "sde_gpt_primary.bin").exists():
+            self.skipTest("GPT backup fixture not present")
+        loader = importlib.machinery.SourceFileLoader("ryu_slotctl", str(tool))
+        spec = importlib.util.spec_from_loader("ryu_slotctl", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as td:
+            imgs = []
+            for lun in ("sda", "sde"):
+                pri = (bak_dir / f"{lun}_gpt_primary.bin").read_bytes()
+                bak = (bak_dir / f"{lun}_gpt_backup_last5.bin").read_bytes()
+                bak_lba = struct.unpack_from("<Q", pri, 4096 + 32)[0]
+                img = Path(td) / f"{lun}.img"
+                with open(img, "wb") as f:
+                    f.write(pri)
+                    f.seek((bak_lba - 4) * 4096)
+                    f.write(bak)
+                imgs.append(str(img))
+
+            before_sde = mod.GptDisk(imgs[1], readonly=True)
+            orig_guids = {
+                base: (bytes(before_sde.get_entry(f"{base}_a")[:16]),
+                       bytes(before_sde.get_entry(f"{base}_b")[:16]))
+                for base in ("uefi", "shrm", "aop_config", "cpucp", "cpucp_dtb",
+                             "uefisecapp", "vendor_boot", "imagefv", "boot", "abl")
+            }
+
+            # Switch A -> B: all 33 pairs (31 sde + 2 sda) must swap TypeGUIDs cleanly
+            res_b = mod.set_active_slot(imgs, 1, dry_run=False, skip_ufs=True)
+            self.assertEqual(res_b["total_pairs"], 33)
+            after_b = mod.GptDisk(imgs[1], readonly=True)
+            for base, (ga, gb) in orig_guids.items():
+                self.assertEqual(bytes(after_b.get_entry(f"{base}_a")[:16]), gb, base)
+                self.assertEqual(bytes(after_b.get_entry(f"{base}_b")[:16]), ga, base)
+                self.assertEqual(bytes(after_b.get_entry(f"{base}_b", backup=True)[:16]), ga, base)
+            # Preserve byte 55 (0x10) on uefi and bit 0 (0x01) on imagefv
+            self.assertEqual(after_b.get_entry("uefi_b")[55], 0x10)
+            self.assertEqual(after_b.get_entry("imagefv_b")[48] & 1, 1)
+
+            # Mark slot B successful without needing /proc/cmdline slot_suffix
+            self.assertEqual(mod.main(["--skip-ufs", "--disk", imgs[0], "--disk", imgs[1], "-m"]), 0)
+            after_m = mod.GptDisk(imgs[1], readonly=True)
+            self.assertTrue(after_m.get_ab_flags("uefi_b") & mod.AB_PARTITION_ATTR_BOOT_SUCCESSFUL)
+
+            # Switch B -> A: every TypeGUID must round-trip identically
+            res_a = mod.set_active_slot(imgs, 0, dry_run=False, skip_ufs=True)
+            self.assertEqual(res_a["total_pairs"], 33)
+            after_a = mod.GptDisk(imgs[1], readonly=True)
+            for base, (ga, gb) in orig_guids.items():
+                self.assertEqual(bytes(after_a.get_entry(f"{base}_a")[:16]), ga, base)
+                self.assertEqual(bytes(after_a.get_entry(f"{base}_b")[:16]), gb, base)
 
 
 if __name__ == "__main__":
