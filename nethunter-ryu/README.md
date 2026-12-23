@@ -99,6 +99,9 @@ Brought up live on slot b on 2026-12-17 (`dualboot-45g/slotb-bringup-plan.md`) a
   `/etc/default/ryu-mobile-data` first, there is no default), AudioReach configs (`card-defs.xml`,
   `backend_conf.xml`, ALSA/PipeWire/WirePlumber/D-Bus),
   `ryu-agm`/`ryu-audiopd`/`ryu-call-audio` units, `ryu-mark-boot-successful`.
+* `ryu-ims-data` (installed, **disabled**, experimental): the modem runs the calling software itself but asks the
+  OS for the carrier's `ims` data connection (QMI service 770). This service answers and opens it on its own channel
+  (`rmnet_data1`) through `RYU_LINK=ims ryu-mobile-data`. No call has been made with it yet.
 * `local-builds/slotb-hw/` (private, never in git): the AudioReach build from
   `dualboot-45g/slotb-audio/build-slotb-audio.sh`, kera_qrd ACDB, WCN6750 BT patch/NVM and the SSC sensor data
   including **this phone's persist calibration**. Stage it before a build:

@@ -1,0 +1,14 @@
+[Unit]
+Description=Data connection for calls over LTE (IMS)
+After=ryu-modem.service ModemManager.service
+Wants=ryu-modem.service
+ConditionPathExists=/usr/local/sbin/ryu-mobile-data
+
+[Service]
+ExecStart=/usr/local/libexec/ryu-ims-data
+ExecStopPost=-/usr/bin/env RYU_LINK=ims /usr/local/sbin/ryu-mobile-data down
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
