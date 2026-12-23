@@ -1,4 +1,7 @@
 """Offline unit tests for the RyuKaeru NetHunter Pro build configuration."""
+import types
+import runpy
+import ctypes
 import os
 from pathlib import Path
 import shutil
@@ -77,6 +80,29 @@ class NetHunterTests(unittest.TestCase):
             for name in ("ryu-control", "kaeru-osint", "ryu-pair"):
                 self.assertIn("RyuKaeru", (root / "usr/bin" / name).read_text())
 
+    def test_plain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for folder in ("etc", "usr/lib", "usr/share/glib-2.0/schemas"):
+                (root / folder).mkdir(parents=True)
+            (root / "usr/lib/os-release").write_text('PRETTY_NAME="Kali GNU/Linux Rolling"\nID=kali\n')
+            (root / "etc/os-release").symlink_to("../usr/lib/os-release")
+            with patch.dict(os.environ, MMDEBSTRAP_HOOK="customize"):
+                brand.install_plain(root)
+            self.assertEqual((root / "etc/hostname").read_text(), "kali\n")
+            self.assertTrue((root / "etc/os-release").is_symlink())
+            for path in root.rglob("*"):
+                if path.is_file():
+                    self.assertNotRegex(path.read_text().lower(), r"kaeru|ryu", str(path))
+            schema = (root / "usr/share/glib-2.0/schemas/99_froggerpro.gschema.override").read_text()
+            for need in ("idle-delay=0", "power-button-action='nothing'", "power-static=['']"):
+                self.assertIn(need, schema)
+        script = FB / "combined-build-only.sh"
+        plan = subprocess.run(["bash", script, "--nethunter", "--plain"], text=True, capture_output=True)
+        self.assertIn("plain Kali NetHunter Pro (user kali", plan.stdout)
+        bad = subprocess.run(["bash", script, "--debian", "--plain"], text=True, capture_output=True)
+        self.assertNotEqual(bad.returncode, 0)
+
     def test_phosh_session(self):
         cfg = FB / "nethunter-ryu"
         dropin = (cfg / "logind-session.conf").read_text()
@@ -86,14 +112,17 @@ class NetHunterTests(unittest.TestCase):
         hook = (cfg / "customize.sh").read_text()
         self.assertLess(hook.index('$WORK/logind-session.conf'),
                         hook.index('rm -rf -- "$r/tmp/ryukaeru-input"'))
-        self.assertIn('var/lib/systemd/linger/ryu', hook)
+        self.assertIn('var/lib/systemd/linger/$LINUX_USER', hook)
         self.assertIn('disable lightdm.service', hook)
 
     def test_slotb_live_fixes(self):
         hook = (FB / "nethunter-ryu/customize.sh").read_text()
         self.assertIn("mask lightdm.service plymouth-start.service plymouth-quit.service", hook)
         self.assertIn("SystemMaxUse=512M", hook)
-        self.assertIn("pstore.conf.d/70-ryukaeru.conf", hook)
+        # The clock starts weeks behind, so an age limit deletes the log of the start itself.
+        self.assertNotIn("MaxRetentionSec=", hook)
+        self.assertIn('touch "$r/usr/lib/clock-epoch"', hook)
+        self.assertIn("pstore.conf.d/70-$TAG.conf", hook)
         self.assertIn('ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, 1"', hook)
         self.assertIn('pidns = "host"', hook)
         self.assertIn('mount_program = "/usr/bin/fuse-overlayfs"', hook)
@@ -109,6 +138,31 @@ class NetHunterTests(unittest.TestCase):
         self.assertIn("DisableSandboxFilesystem", box)
         self.assertNotIn("DisableSandbox\n", box)
         self.assertIn("VALIDSIG $ALARM_KEY", box)
+
+    def test_mobile_data_needs_an_apn(self):
+        tool = FB / "nethunter-ryu/hw/rootfs/usr/local/sbin/ryu-mobile-data"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            conf, log = tmp / "conf", tmp / "log"
+            for name in ("ip", "qmicli", "python3", "sleep"):
+                (tmp / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\n')
+                (tmp / name).chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "RYU_STATE": str(tmp / "state"),
+                   "RYU_CONF": str(conf)}
+            env.pop("RYU_APN", None)
+            for text in (None, "", "RYU_APN=\n", "RYU_APN=a b,c\n"):
+                if text is not None:
+                    conf.write_text(text)
+                r = subprocess.run(["sh", str(tool), "up"], env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 1, text)
+                self.assertIn("Set your carrier's APN first", r.stderr)
+                self.assertFalse(log.exists(), "nothing may touch the modem without an APN")
+            conf.write_text('RYU_APN="example.apn"\n')
+            for extra, want in (({}, "example.apn"), ({"RYU_APN": "other"}, "other")):
+                log.unlink(missing_ok=True)
+                subprocess.run(["sh", str(tool), "call"], env={**env, **extra}, capture_output=True,
+                               text=True, timeout=30)
+                self.assertIn(want, log.read_text())
 
     def test_mobile_data_sets_dns(self):
         tool = FB / "nethunter-ryu/hw/rootfs/usr/local/sbin/ryu-mobile-data"
@@ -164,11 +218,55 @@ class NetHunterTests(unittest.TestCase):
         self.assertNotIn("enable ryu-mobile-data", hook)
         # A posture chosen in RyuHeart (ryu-mode set) must come back after a reboot.
         self.assertIn("ryu-posture.service", hook.split("systemctl --root=\"$r\" enable phosh.service", 1)[1].split("\n# ", 1)[0])
-        self.assertIn("plugdev,audio ryu", hook)
+        self.assertIn('plugdev,audio "$LINUX_USER"', hook)
         packages = (cfg / "packages").read_text().split()
         for name in ("rmtfs", "tqftpserv", "modemmanager", "hexagonrpcd", "libssc2", "iio-sensor-proxy",
                      "libtinyalsa2", "android-libcutils", "python3-dbus", "wireplumber"):
             self.assertIn(name, packages)
+
+    def test_haptics(self):
+        """feedbackd needs a force-feedback device; the RT6010 driver has none."""
+        cfg = Path(__file__).parent
+        path = cfg / "hw/rootfs/usr/libexec/ryu-haptics"
+        self.assertTrue(path.stat().st_mode & 0o111)
+        haptics = types.SimpleNamespace(**runpy.run_path(str(path)))
+        rule = (cfg / "hw/rootfs/etc/udev/rules.d/72-ryu-haptics.rules").read_text()
+        self.assertIn(f'ATTRS{{name}}=="{haptics.NAME.decode()}"', rule)
+        self.assertIn('ENV{FEEDBACKD_TYPE}="vibra"', rule)
+        self.assertIn("ryu-haptics.service", (cfg / "customize.sh").read_text())
+        # Sizes from linux/uinput.h on 64-bit; a wrong one makes every upload fail.
+        self.assertEqual((ctypes.sizeof(haptics.Effect), ctypes.sizeof(haptics.Upload), ctypes.sizeof(haptics.Erase)),
+                         (48, 104, 12))
+
+        effect = haptics.Effect(type=haptics.FF_RUMBLE)
+        effect.u[0] = 0x8000
+        self.assertAlmostEqual(effect.strength(), 0.5, places=3)
+        effect = haptics.Effect(type=haptics.FF_PERIODIC)
+        effect.u[0] = 0x4000 << 32
+        self.assertAlmostEqual(effect.strength(), 0.5, places=3)
+
+        now, sent = [0.0], []
+        motor = types.SimpleNamespace(frequency=170.0, play=lambda b: sent.append(len(b)), stop=lambda: sent.append("stop"))
+        player = haptics.Player(motor, clock=lambda: now[0])
+        self.assertIsNone(player.tick())
+        player.start(500, 1.0)
+        while (wait := player.tick()) is not None:
+            now[0] += wait
+        self.assertEqual(sent, [1020, 1020, 960, "stop"])
+        self.assertAlmostEqual(now[0], 0.5)
+        sent.clear()
+        player.start(0, 1.0)  # "forever" is capped
+        while (wait := player.tick()) is not None:
+            now[0] += wait
+        self.assertEqual(sum(sent[:-1]), haptics.MAX_MS * haptics.RATE // 1000)
+        sent.clear()
+        player.start(1000, 1.0)
+        player.tick()
+        player.stop()
+        self.assertEqual(sent, [1020, "stop"])
+        self.assertIsNone(player.tick())
+        samples = [b - 256 if b > 127 else b for b in haptics.tone(1020, 170.0, 0.5)]
+        self.assertTrue(62 <= max(samples) <= 64)
 
     def test_stage_check_refuses_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -196,13 +294,32 @@ class NetHunterTests(unittest.TestCase):
             self.assertIn(required, pkgs)
         self.assertNotIn("debian-archive-keyring", pkgs)
 
-    def test_full_kali_toolset(self):
-        pkgs = (Path(__file__).with_name("packages")).read_text().split()
-        for meta in ("kali-linux-everything", "kali-linux-nethunter"):
-            self.assertIn(meta, pkgs)
+    def test_slim_image_with_full_toolset_on_phone(self):
+        cfg = Path(__file__).parent
+        shipped = (cfg / "packages").read_text().split()
+        later = (cfg / "tools/packages").read_text().split()
+        self.assertEqual(later, ["kali-linux-nethunter", "kali-linux-everything"])
+        for meta in later:
+            self.assertNotIn(meta, shipped)
+        script = cfg / "tools/kali-full-tools"
+        subprocess.run(["bash", "-n", script], check=True)
+        hook = (cfg / "customize.sh").read_text()
+        for name in (p.name for p in (cfg / "tools").iterdir()):
+            self.assertIn(f"$WORK/tools/{name}\"", hook)
+        self.assertIn("ryu-adsp.service kali-full-tools.service", hook)
+        self.assertIn("share/kali-full-tools/server-units", hook)
+        self.assertIn("mobile hw tools", (cfg / "inputs.sh").read_text())
+        unit = (cfg / "tools/kali-full-tools.service").read_text()
+        self.assertFalse(list((cfg / "tools").glob("*welcome*")))
+        app = (BASE / "apps/ryu-control.py").read_text()
+        self.assertIn('["kali-full-tools", action]', app)
+        self.assertIn('"Install everything"', app)
+        # Never installs until the owner said yes, and never delays the phone's start.
+        self.assertIn("ConditionPathExists=/var/lib/kali-full-tools/requested", unit)
+        self.assertIn("Type=exec", unit)
 
     def test_full_kali_servers_stay_off(self):
-        # kali-linux-everything installs these; nothing may listen until the owner starts it.
+        # Kali installs these; nothing may listen until the owner starts it.
         text = Path(__file__).with_name("customize.sh").read_text()
         block = text.split("SERVER_UNITS=(", 1)[1].split(")", 1)[0].split()
         for unit in ("ssh.service", "ssh.socket", "apache2.service", "nginx.service", "smbd.service",
@@ -215,11 +332,11 @@ class NetHunterTests(unittest.TestCase):
         self.assertNotIn("systemctl --root=\"$r\" disable ssh.service", text)
 
     def test_bootstrap_scratch_on_disk(self):
-        # A full Kali root (~32 GiB plus the .deb cache) does not fit in a tmpfs /tmp.
+        # The root plus the .deb cache may not fit in a tmpfs /tmp.
         text = (FB / "combined-build-only.sh").read_text()
         self.assertIn("BOOTSTRAP_TMP=${RYU_BOOTSTRAP_TMP:-/var/tmp}", text)
         self.assertIn('export TMPDIR="$BOOTSTRAP_TMP"', text)
-        self.assertIn("Need 64 GiB free in $BOOTSTRAP_TMP", text)
+        self.assertIn("Need 16 GiB free in $BOOTSTRAP_TMP", text)
 
 
 if __name__ == "__main__":

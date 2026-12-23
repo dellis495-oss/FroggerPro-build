@@ -1,0 +1,23 @@
+[Unit]
+Description=Install the full Kali toolset
+ConditionPathExists=/var/lib/kali-full-tools/requested
+After=NetworkManager.service
+StartLimitIntervalSec=2h
+StartLimitBurst=6
+
+[Service]
+# Not oneshot: a long install must not hold up the start of the phone.
+Type=exec
+ExecStartPre=-/usr/bin/nm-online -q -t 300
+ExecStart=/usr/bin/kali-full-tools run
+Restart=on-failure
+RestartSec=2min
+TimeoutStartSec=6min
+ExecStopPost=-/usr/bin/rm -f /run/kali-full-tools.active
+# Do not hold up a shutdown; the next run repairs a half-configured package.
+TimeoutStopSec=45s
+Nice=5
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

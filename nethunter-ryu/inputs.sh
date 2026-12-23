@@ -7,7 +7,7 @@ FOSSFROG_SHA=cb1ca15d92444fbcaa609a5d989b211b46ff21bb49f84f64a3abb86378180bfc
 # Private hardware inputs (AudioReach build, Qualcomm audio/BT/sensor data): never in git.
 SLOTB_HW=${SLOTB_HW:-$(dirname "$CFG_DIR")/local-builds/slotb-hw}
 files=(
-    -C "$CFG_DIR" brand.py customize.sh fossfrog.gpg logind-session.conf mobile hw
+    -C "$CFG_DIR" brand.py customize.sh fossfrog.gpg logind-session.conf mobile hw tools public
     -C "$(dirname "$SLOTB_HW")" "$(basename "$SLOTB_HW")"
     -C "$DEBIAN_CFG" ryukaeru-tools.py
     -C "$KALI_NH_PRO" overlays/skel/.local/share/squeekboard/keyboards/terminal/us.yaml
@@ -23,8 +23,22 @@ files=(
     usr/share/froggerpro/display-panels/nothing,froggerpro.json
     usr/libexec/froggerpro-display-setup etc/systemd/system/froggerpro-display-setup.service
 )
+# A public image carries neither this phone's factory calibration nor proprietary vendor files.
+# ryu-first-start and ryu-vendor-files read both from the phone the image is installed on.
+skip=()
+if [[ ${RYU_PUBLIC:-0} != 0 ]]; then
+    sensors=slotb-hw/var/lib/droid-juicer/sensors
+    skip=(--exclude=$sensors/mnt --exclude=$sensors/vendor --exclude=slotb-hw/etc/acdbdata
+        --exclude=slotb-hw/usr/lib/firmware --exclude=slotb-hw/SHA256SUMS)
+    for i in "${!files[@]}"; do
+        [[ ${files[i]} != usr/lib/firmware ]] || unset "files[i]"
+    done
+    # Open files only: the wireless rules database and the Wi-Fi driver's settings.
+    files+=(-C "$HW" usr/lib/firmware/regulatory.db{,.p7s} usr/lib/firmware/wlan)
+fi
 case ${2:-} in
     --check)
+        files=("${files[@]}")
         for ((i=0; i<${#files[@]}; ++i)); do
             if [[ ${files[i]} == -C ]]; then
                 cd "${files[++i]}"
@@ -38,7 +52,7 @@ case ${2:-} in
         SLOTB_HW=$SLOTB_HW "$CFG_DIR/stage-slotb-hw.sh" --check >/dev/null
         printf '%s  %s\n' "$FOSSFROG_SHA" "$CFG_DIR/fossfrog.gpg" | sha256sum -c --quiet
         umask 077
-        tar --create --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \
+        tar --create --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" "${skip[@]}" \
             "${files[@]}" -C "$WORK" credential ;;
     *) exit 2 ;;
 esac

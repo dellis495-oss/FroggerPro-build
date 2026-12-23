@@ -8,19 +8,58 @@ import sys
 
 GROUPS = {
     "Kaeru": "org.froggerpro.ryukaeru.tools org.froggerpro.ryucontrol org.froggerpro.kaeruosint org.froggerpro.bootandroid",
-    "Daily": "org.gnome.Calls sm.puri.Chatty firefox-esr org.gnome.TextEditor mate-calc org.gnome.Contacts org.gnome.Calendar org.gnome.Calculator",
-    "Files": "org.gnome.Nautilus atril engrampa thunar thunar-bulk-rename thunar-settings org.gtkhash.gtkhash org.gnome.Evince org.gnome.FileRoller",
+    "Daily": "org.gnome.Calls sm.puri.Chatty firefox-esr org.gnome.TextEditor mate-calc org.gnome.Contacts org.gnome.Calendar org.gnome.Calculator org.gnome.clocks",
+    "Files": "org.gnome.Nautilus atril engrampa thunar thunar-bulk-rename thunar-settings org.gtkhash.gtkhash org.gnome.Evince org.gnome.Papers org.gnome.FileRoller",
     "Media": "org.xfce.Parole org.xfce.ristretto xfce4-screenshooter org.pulseaudio.pavucontrol org.gnome.Loupe org.gnome.Snapshot",
-    "Settings": "mobi.phosh.MobileSettings org.gnome.Settings nm-connection-editor onboard onboard-settings qt5ct qt6ct kali-tweaks",
-    "System": "org.gnome.Software synaptic xfce4-taskmanager xfce4-appfinder kali-cryptsetup xgps xgpsspeed",
-    "Development": "org.gnome.Console qterminal qterminal-drop root-terminal org.xfce.mousepad kali-gdb",
-    "Network": "networkscanner org.wireshark.Wireshark kali-tcpdump kali-scapy kali-netcat kali-socat kali-nmap kali-masscan kali-p0f kali-ptunnel kali-macchanger",
-    "Wireless": "hijacker kali-aircrack-ng kali-bully kali-kismet kali-mdk3 kali-pixiewps kali-reaver kali-wash kali-wifite",
-    "Web": "kali-beef-xss-start kali-beef-xss-stop kali-ffuf kali-mitmproxy kali-sqlmap kali-sslsplit kali-recon-ng kali-maltego-installer",
-    "Reference": "kali-bugs kali-docs kali-forums kali-tools kali-www offsec-training vulnhub exploit-database kali-searchsploit",
-    "Kali": "nethunter kali-nethunter kali-armitage kali-metasploit-framework kali-msf-nasm_shell kali-msfpc kali-msfvenom kali-nishang kali-dbd kali-exe2hex",
-    "Security": "ettercap-text-only kali-arpspoof kali-bettercap kali-dsniff kali-hydra kali-john kali-responder",
+    "Settings": "mobi.phosh.MobileSettings org.gnome.Settings nm-connection-editor onboard onboard-settings qt5ct qt6ct",
+    "System": "org.gnome.Software synaptic xfce4-taskmanager xfce4-appfinder xgps xgpsspeed",
+    "Development": "org.gnome.Console qterminal qterminal-drop root-terminal org.xfce.mousepad",
+    "Network": "networkscanner org.wireshark.Wireshark",
+    "Wireless": "hijacker kali-mdk3",
+    "Web": "kali-sqlmap kali-commix kali-jsql",
+    "Recon": "",
+    "Passwords": "",
+    "Exploits": "",
+    "Windows": "kali-responder",
+    "Sniffing": "ettercap ettercap-text-only kali-bettercap kali-mitmproxy kali-sslsplit",
+    "Tunnels": "",
+    "Forensics": "",
+    "Reversing": "",
+    "Voice": "",
+    "Radio": "",
+    "Defense": "",
+    "Servers": "",
+    "Reports": "",
+    "Reference": "",
+    "Kali": "nethunter kali-tweaks",
 }
+# Kali's own menu sections (kali-menu "Categories"), each shown in one folder. Without this
+# nearly all of the full toolset's ~560 launchers end up in a single Kali folder.
+KALI = {
+    "Recon": "reconnaissance network-information network-information-dns identity-information host-information "
+             "network-service-discovery remote-system-discovery system-network-configuration-discovery "
+             "vulnerability-scanning snmp smtp ssl-tls discovery account-discovery process-discovery "
+             "network-share-discovery network-security-appliances cisco-tools",
+    "Web": "web-scanning web-vulnerability-scanning",
+    "Wireless": "wifi wifi-credential-access bluetooth",
+    "Passwords": "brute-force password-cracking password-profiling-wordlists hash-identification keylogger "
+                 "unsecured-credentials credential-access",
+    "Exploits": "initial-access execution persistence privilege-escalation defense-evasion impact databases",
+    "Windows": "active-directory pass-the-hash kerberoasting os-credential-dumping lateral-movement",
+    "Sniffing": "network-sniffing collection",
+    "Tunnels": "command-and-control protocol-tunneling application-layer-protocol "
+               "non-application-layer-protocol exfiltration",
+    "Forensics": "forensics digital-forensics forensic-carving-tools forensic-imaging-tools pdf-forensics-tools "
+                 "sleuth-kit-suite",
+    "Reversing": "resource-development",
+    "Voice": "voip voip-credential-access",
+    "Radio": "radio-frequency nfc",
+    "Defense": "identify protect detect respond recover",
+    "Servers": "system-services services-and-other-tools laboratories",
+    "Reports": "reporting-tools",
+    "Reference": "kali-offsec-links",
+}
+SECTIONS = {"kali-" + section: group for group, names in KALI.items() for section in names.split()}
 CATEGORIES = (("AudioVideo", "Media"), ("Graphics", "Media"), ("Settings", "Settings"),
               ("FileManager", "Files"), ("Development", "Development"),
               ("Education", "Reference"), ("Office", "Daily"), ("Network", "Network"),
@@ -33,8 +72,12 @@ def classify(app, categories):
         return INDEX[app]
     if app.startswith("org.froggerpro."):
         return "Kaeru"
-    if app.startswith("kali-impacket-"):
-        return "Security"
+    # Service launchers stay together: stopping one is as important as starting it.
+    if app.startswith("kali-") and app.removesuffix(".desktop").endswith(("-start", "-stop")):
+        return "Servers"
+    for category in categories:
+        if category in SECTIONS:
+            return SECTIONS[category]
     if app.startswith("kali-"):
         return "Kali"
     return next((group for category, group in CATEGORIES if category in categories), "Other")

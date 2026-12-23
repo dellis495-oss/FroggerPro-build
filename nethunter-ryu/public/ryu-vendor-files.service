@@ -1,0 +1,15 @@
+[Unit]
+Description=Copy vendor files from this phone's own Android partitions
+DefaultDependencies=no
+ConditionPathExists=!/var/lib/ryu-vendor-files/done
+RequiresMountsFor=/var /usr
+After=systemd-remount-fs.service
+Before=systemd-udevd.service systemd-modules-load.service msm-firmware-loader.service ryu-sensor-calibration.service hexagonrpcd.service
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/libexec/ryu-vendor-files
+TimeoutStartSec=90
+
+[Install]
+WantedBy=sysinit.target

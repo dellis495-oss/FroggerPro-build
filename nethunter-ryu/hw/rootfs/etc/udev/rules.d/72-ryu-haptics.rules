@@ -1,0 +1,2 @@
+# feedbackd only takes a motor whose event device carries this tag; its own rules list other chips.
+SUBSYSTEM=="input", KERNEL=="event*", SUBSYSTEMS=="input", ATTRS{name}=="ryu-haptics", TAG+="uaccess", ENV{FEEDBACKD_TYPE}="vibra"

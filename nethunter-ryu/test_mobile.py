@@ -102,6 +102,24 @@ class MobileTests(unittest.TestCase):
         self.assertEqual(classify("new.desktop", ["AudioVideo"]), "Media")
         self.assertEqual(classify("unknown.desktop", []), "Other")
 
+    def test_kali_sections_split_into_folders(self):
+        """The full toolset's ~560 launchers used to land in one Kali folder."""
+        layout = runpy.run_path(str(MOBILE / "ryu-layout"))
+        classify = layout["classify"]
+        self.assertLessEqual(set(layout["KALI"]), set(layout["GROUPS"]))
+        sections = [name for names in layout["KALI"].values() for name in names.split()]
+        self.assertEqual(len(sections), len(set(sections)))
+        for app, categories, folder in (
+                ("kali-nmap", ["kali-network-information"], "Recon"),
+                ("kali-aircrack-ng", ["kali-wifi-credential-access"], "Wireless"),
+                ("kali-hashcat", ["kali-password-cracking"], "Passwords"),
+                ("dk.gqrx.gqrx", ["kali-radio-frequency"], "Radio"),
+                ("kali-dvwa-start", ["kali-laboratories"], "Servers"),
+                ("kali-dvwa-stop", ["kali-system-services"], "Servers"),
+                ("kali-www", ["kali-kali-offsec-links"], "Reference"),
+                ("kali-new", ["kali-not-known-yet"], "Kali")):
+            self.assertEqual(classify(app + ".desktop", categories), folder, app)
+
     def test_incremental_sort(self):
         class Settings(dict):
             def get_strv(self, key):
