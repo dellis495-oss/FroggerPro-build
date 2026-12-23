@@ -20,6 +20,7 @@ from gi.repository import Gio, GLib
 
 NM_BUS = "org.freedesktop.NetworkManager"
 NM_PATH = "/org/freedesktop/NetworkManager"
+NM_DEVICE = "org.freedesktop.NetworkManager.Device"
 NM_SETTINGS_PATH = "/org/freedesktop/NetworkManager/Settings"
 MM_BUS = "org.freedesktop.ModemManager1"
 MM_PATH = "/org/freedesktop/ModemManager1"
@@ -208,7 +209,41 @@ class MobileDataBridge:
     def _link_up(self) -> bool:
         return os.path.exists("/sys/class/net/rmnet_data0")
 
+    def _stop_nm_autoconnect(self) -> None:
+        """Keep NetworkManager from dialling the modem itself.
+
+        ModemManager cannot open data on rmnet_ipa0, so every attempt fails, and
+        NetworkManager starts a new burst every 5 minutes. This turns off autoconnect on the
+        device only. The profile's own autoconnect is the Mobile Data switch and stays as it is.
+        """
+        res = self.bus.call_sync(
+            NM_BUS, NM_PATH, NM_BUS, "GetDevices", None,
+            GLib.VariantType("(ao)"), Gio.DBusCallFlags.NONE, 3000, None,
+        )
+        for path in res.unpack()[0]:
+            try:
+                props = self.bus.call_sync(
+                    NM_BUS, path, "org.freedesktop.DBus.Properties", "GetAll",
+                    GLib.Variant("(s)", (NM_DEVICE,)),
+                    GLib.VariantType("(a{sv})"), Gio.DBusCallFlags.NONE, 3000, None,
+                ).unpack()[0]
+                # NM_DEVICE_TYPE_MODEM = 8
+                if props.get("DeviceType") != 8 or not props.get("Autoconnect"):
+                    continue
+                self.bus.call_sync(
+                    NM_BUS, path, "org.freedesktop.DBus.Properties", "Set",
+                    GLib.Variant("(ssv)", (NM_DEVICE, "Autoconnect", GLib.Variant("b", False))),
+                    None, Gio.DBusCallFlags.NONE, 3000, None,
+                )
+                log(f"NetworkManager autoconnect off for {props.get('Interface')}")
+            except Exception as exc:
+                log(f"could not turn off NetworkManager autoconnect: {exc}")
+
     def reconcile(self) -> None:
+        try:
+            self._stop_nm_autoconnect()
+        except Exception as exc:
+            log(f"could not list NetworkManager devices: {exc}")
         want, apn = self._desired_gsm_apn()
         registered, modem_path = self._modem_registered()
 

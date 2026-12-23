@@ -2,6 +2,7 @@
 import types
 import runpy
 import ctypes
+import sys
 import os
 from pathlib import Path
 import shutil
@@ -544,6 +545,45 @@ class NetHunterTests(unittest.TestCase):
             for base, (ga, gb) in orig_guids.items():
                 self.assertEqual(bytes(after_a.get_entry(f"{base}_a")[:16]), ga, base)
                 self.assertEqual(bytes(after_a.get_entry(f"{base}_b")[:16]), gb, base)
+
+    def test_mobile_data_watch_stops_networkmanager_dialling(self):
+        import importlib.util
+        from importlib.machinery import SourceFileLoader
+        import types
+        gi, repo = types.ModuleType("gi"), types.ModuleType("gi.repository")
+
+        class Variant:
+            def __init__(self, _sig, value): self.value = value
+            def unpack(self): return self.value
+
+        repo.GLib = types.SimpleNamespace(Variant=Variant, VariantType=lambda sig: sig)
+        repo.Gio = types.SimpleNamespace(DBusCallFlags=types.SimpleNamespace(NONE=0))
+        devices = {"/wifi": {"DeviceType": 2, "Autoconnect": True, "Interface": "wlan0"},
+                   "/modem": {"DeviceType": 8, "Autoconnect": True, "Interface": "qrtr0"}}
+        writes = []
+
+        class Bus:
+            def call_sync(self, _bus, path, _iface, method, args, *_rest):
+                if method == "GetDevices":
+                    return Variant("", (list(devices),))
+                if method == "GetAll":
+                    return Variant("", (devices[path],))
+                _iface, key, value = args.unpack()
+                writes.append((path, key, value.unpack()))
+                devices[path][key] = value.unpack()
+
+        source = Path(__file__).parent / "hw/rootfs/usr/local/libexec/ryu-mobile-data-watch"
+        with patch.dict(sys.modules, {"gi": gi, "gi.repository": repo}), \
+                patch.object(sys, "dont_write_bytecode", True):
+            loader = SourceFileLoader("ryu_mobile_data_watch", str(source))
+            module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+            loader.exec_module(module)
+            bridge = module.MobileDataBridge.__new__(module.MobileDataBridge)
+            bridge.bus = Bus()
+            bridge._stop_nm_autoconnect()
+            bridge._stop_nm_autoconnect()
+        # Only the modem, only the device flag, and only once.
+        self.assertEqual(writes, [("/modem", "Autoconnect", False)])
 
 
 if __name__ == "__main__":
