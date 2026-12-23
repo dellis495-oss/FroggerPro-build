@@ -52,7 +52,7 @@ case ${2:-} in
         SLOTB_HW=$SLOTB_HW "$CFG_DIR/stage-slotb-hw.sh" --check >/dev/null
         printf '%s  %s\n' "$FOSSFROG_SHA" "$CFG_DIR/fossfrog.gpg" | sha256sum -c --quiet
         umask 077
-        tar --create --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" "${skip[@]}" \
+        tar --create --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" --exclude=__pycache__ "${skip[@]}" \
             "${files[@]}" -C "$WORK" credential ;;
     *) exit 2 ;;
 esac

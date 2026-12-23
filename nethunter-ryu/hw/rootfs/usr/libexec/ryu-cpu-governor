@@ -1,0 +1,40 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: ReapinOnline <reaper@reapingonline.org>
+# The kernel command line starts every CPU with the performance governor
+# (cpufreq.default_governor=performance), which holds them at top speed. Android's init switches
+# to walt once it has booted; Linux has to do the same.
+# Another choice: echo GOVERNOR=performance | sudo tee /etc/default/ryu-cpu-governor
+# then: sudo systemctl restart ryu-cpu-governor
+#   ryu-cpu-governor         show the current setting (default, changes nothing)
+#   ryu-cpu-governor apply   set it
+set -eu
+SYS=${RYU_CPUFREQ:-/sys/devices/system/cpu/cpufreq}
+PROC=${RYU_PROC_SYS:-/proc/sys}
+CONF=${RYU_CONF:-/etc/default/ryu-cpu-governor}
+
+show() { for p in "$SYS"/policy*; do echo "${p##*/}: $(cat "$p/scaling_governor")"; done; }
+
+case "${1:-show}" in
+show) show; exit 0 ;;
+apply) ;;
+*) echo "usage: $0 [show|apply]" >&2; exit 2 ;;
+esac
+[ -e "$SYS/policy0" ] || { echo "ryu-cpu-governor: no cpufreq policies" >&2; exit 1; }
+want=$(sed -n 's/^GOVERNOR=//p' "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'")
+if [ -z "$want" ]; then
+    # walt needs the scheduler module that also creates /proc/sys/walt.
+    want=schedutil
+    [ ! -d "$PROC/walt" ] || ! grep -qw walt "$SYS/policy0/scaling_available_governors" || want=walt
+fi
+rc=0
+for p in "$SYS"/policy*; do
+    if grep -qw -- "$want" "$p/scaling_available_governors"; then
+        echo "$want" > "$p/scaling_governor" || rc=1
+    else
+        echo "ryu-cpu-governor: ${p##*/} has no '$want' governor" >&2
+        rc=1
+    fi
+done
+show
+exit "$rc"

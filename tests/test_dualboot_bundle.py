@@ -137,6 +137,7 @@ class Dualboot(unittest.TestCase):
                                'dtbo init_boot pvmfw vendor_boot; do echo "Partition Name: $i"; done',
             tools / "fastboot": 'if [ "$1" = devices ]; then echo "TEST fastboot"; exit; fi\n'
                                 'shift 2\ncase "$*" in\n"getvar unlocked") echo "unlocked: yes" >&2 ;;\n'
+                                '"getvar product") echo "product: FroggerPro" >&2 ;;\n'
                                 f'"getvar partition-size:ryu_linux") echo "{size}" >&2 ;;\n'
                                 '*) echo "$*" >> "$LOG" ;;\nesac',
         }

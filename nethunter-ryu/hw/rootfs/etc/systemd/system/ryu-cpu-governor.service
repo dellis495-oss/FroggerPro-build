@@ -1,0 +1,12 @@
+[Unit]
+Description=Let the CPUs slow down when idle
+# Keep top speed until the desktop is starting.
+After=phosh.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/ryu-cpu-governor apply
+
+[Install]
+WantedBy=multi-user.target ryu-charger.target
