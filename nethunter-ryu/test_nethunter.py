@@ -791,5 +791,122 @@ class NetHunterTests(unittest.TestCase):
             self.assertNotIn("KaeruKeyboard", plain.stderr)
 
 
+    def test_call_audio_and_voice_fixes(self):
+        """ryu-call-audio disconnects/restores PCM100+PCM101; ryu-voice.c configures VCPM+MFC."""
+        import importlib.util
+        from importlib.machinery import SourceFileLoader
+
+        nh_call = FB / "nethunter-ryu/hw/rootfs/usr/local/libexec/ryu-call-audio"
+        sb_call = FB / "dualboot-45g/slotb-audio/usr/local/libexec/ryu-call-audio"
+        self.assertEqual(nh_call.read_text(), sb_call.read_text())
+
+        voice_c = (FB / "dualboot-45g/slotb-audio/ryu-voice.c").read_text()
+        for token in (
+            "VCPM_PID_CAL_KEYS   0x0800116B",
+            "VCPM_CKV_VOLUME     0x08001166",
+            "VCPM_CKV_BWE        0x08001167",
+            "VCPM_CKV_VOL_BOOST  0x080011B6",
+            "VCPM_PID_TX_CH_INFO 0x08001310",
+            "TAG_DEV_PP_MFC      0xC0000011",
+            "TAG_PSPD_MFC        0xC0000019",
+            'env_u32("RYU_VSID", VOICEMMODE1)',
+            'env_u32("RYU_TX_CH", 2)',
+            'env_u32("RYU_VOICE_VOL", 0)',
+            'set_agm_stream_metadata_type(mixer, dev, "ZERO", STREAM_PCM)',
+            "set_vsid(mixer, PCM_RX, vsid)",
+            "set_vsid(mixer, PCM_TX, vsid)",
+            "set_tx_channel_info(mixer, vsid, tx_ch)",
+            "set_voice_cal_keys(mixer, vsid, vol_idx)",
+            "agm_mixer_get_miid(mixer, PCM_RX, (char *)INTF_RX, STREAM_PCM,",
+            "configure_mfc(mixer, PCM_RX, STREAM_PCM,",
+            "/usr/local/bin/ryu-audio-output speaker",
+            "-D 100 -C -d 101 -i CODEC_DMA-LPAIF_RXTX-TX-3",
+        ):
+            self.assertIn(token, voice_c)
+        # RX MFC must run after Steps A-C (set_voice_cal_keys) and before pcm_start.
+        self.assertLess(voice_c.index("set_voice_cal_keys(mixer, vsid, vol_idx)"),
+                        voice_c.index("agm_mixer_get_miid(mixer, PCM_RX"))
+        self.assertLess(voice_c.index("configure_mfc(mixer, PCM_RX"),
+                        voice_c.index("pcm_start(c->rx)"))
+        bsa = (FB / "dualboot-45g/slotb-audio/build-slotb-audio.sh").read_text()
+        self.assertIn("$SCRIPT_DIR/ryu-voice.c", bsa)
+
+        # Exercise ryu-call-audio _start_voice / _stop_voice (normal and abnormal exit).
+        dbus_mod = types.ModuleType("dbus")
+        dbus_svc = types.ModuleType("dbus.service")
+        dbus_svc.Object = type("Object", (), {"__init__": lambda self, *_a, **_kw: None})
+        dbus_svc.method = lambda *_a, **_kw: (lambda fn: fn)
+        dbus_svc.signal = lambda *_a, **_kw: (lambda fn: fn)
+        dbus_mod.service = dbus_svc
+        dbus_mod.PROPERTIES_IFACE = "org.freedesktop.DBus.Properties"
+        dbus_mod.UInt32 = int
+        dbus_ml = types.ModuleType("dbus.mainloop")
+        dbus_ml_glib = types.ModuleType("dbus.mainloop.glib")
+        dbus_ml_glib.DBusGMainLoop = lambda **_kw: None
+        gi_mod, repo_mod = types.ModuleType("gi"), types.ModuleType("gi.repository")
+        repo_mod.GLib = types.SimpleNamespace(timeout_add_seconds=lambda *_a: 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / "log"
+            for name, body in (
+                ("fake-route", f'#!/bin/sh\necho "route $*" >> "{log}"\n'),
+                ("fake-out", f'#!/bin/sh\necho "out $*" >> "{log}"\n'),
+                ("fake-voice", f'#!/bin/sh\necho "voice $*" >> "{log}"\n: > "{tmp}/ready"\ntrap "exit 0" TERM\nsleep 30\n'),
+                ("crash-voice", f'#!/bin/sh\necho "crash $*" >> "{log}"\nexit 1\n'),
+            ):
+                script = tmp / name
+                script.write_text(body)
+                script.chmod(0o755)
+            fake_mods = {
+                "dbus": dbus_mod,
+                "dbus.service": dbus_svc,
+                "dbus.mainloop": dbus_ml,
+                "dbus.mainloop.glib": dbus_ml_glib,
+                "gi": gi_mod,
+                "gi.repository": repo_mod,
+            }
+            env = {
+                "RYU_VOICE_BIN": str(tmp / "fake-voice"),
+                "RYU_AGM_ROUTE_BIN": str(tmp / "fake-route"),
+                "RYU_AUDIO_OUTPUT_BIN": str(tmp / "fake-out"),
+            }
+            with patch.dict(sys.modules, fake_mods), patch.dict(os.environ, env),                     patch.object(sys, "dont_write_bytecode", True):
+                loader = SourceFileLoader("ryu_call_audio_test", str(nh_call))
+                mod = importlib.util.module_from_spec(
+                    importlib.util.spec_from_loader(loader.name, loader))
+                loader.exec_module(mod)
+                self.assertEqual(mod.VOICE, str(tmp / "fake-voice"))
+                sleeps = []
+                svc = mod.CallAudio(None, None)
+                with patch.object(mod.time, "sleep", side_effect=sleeps.append):
+                    svc._start_voice()
+                self.assertEqual(sleeps, [0.15])
+                for _ in range(200):
+                    if (tmp / "ready").exists():
+                        break
+                    mod.time.sleep(0.01)
+                svc._stop_voice()
+                lines = log.read_text().splitlines()
+                self.assertEqual(lines[0], "route -D 100 -d 100 -i MI2S-LPAIF-RX-PRIMARY -x")
+                self.assertEqual(lines[1], "route -D 100 -C -d 101 -i CODEC_DMA-LPAIF_RXTX-TX-3 -x")
+                self.assertTrue(any(l.startswith("voice") for l in lines))
+                self.assertEqual(lines[-2], "out speaker")
+                self.assertEqual(
+                    lines[-1],
+                    "route -D 100 -C -d 101 -i CODEC_DMA-LPAIF_RXTX-TX-3 -dkv 0xA3000004 -skv 0xB1000001 -c 2 -r 48000 -b 16",
+                )
+                # Abnormal exit must still restore PCM100 + PCM101 when _stop_voice runs.
+                log.write_text("")
+                mod.VOICE = str(tmp / "crash-voice")
+                with patch.object(mod.time, "sleep"):
+                    svc._start_voice()
+                svc.proc.wait(timeout=5)
+                svc._stop_voice()
+                lines = log.read_text().splitlines()
+                self.assertEqual(lines[-2], "out speaker")
+                self.assertIn("-d 101 -i CODEC_DMA-LPAIF_RXTX-TX-3 -dkv 0xA3000004", lines[-1])
+
+
 if __name__ == "__main__":
     unittest.main()

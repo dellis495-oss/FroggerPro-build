@@ -10,6 +10,7 @@
 #        $SRC/hexagonrpc.tgz, $SRC/ryu-agm-route.c, $SRC/ryu-voice.c,
 #        $SRC/hexagonrpcd-audiopd-patch.py
 set -euo pipefail
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 SRC=${SRC:-$HOME/ar/sys-in}
 W=${W:-$HOME/ar/sys}
 STAGE=${STAGE:-$HOME/ar/stage}
@@ -71,7 +72,9 @@ a = t.index("    // Ensure the filename is within /data directory")
 b = t.index("    file = fopen(filename")
 open(p, "w").write(t[:a] + t[b:])
 PY
-cp "$SRC/ryu-agm-route.c" "$SRC/ryu-voice.c" plugins/tinyalsa/test/
+VOICE_SRC=$SRC/ryu-voice.c
+[[ ! -r $SCRIPT_DIR/ryu-voice.c ]] || VOICE_SRC=$SCRIPT_DIR/ryu-voice.c
+cp "$SRC/ryu-agm-route.c" "$VOICE_SRC" plugins/tinyalsa/test/
 python3 - <<'PY2'
 # Keep back-end connections across session close: PipeWire opens and closes the
 # PCM repeatedly, while the route is set once by ryu-agm-route.
