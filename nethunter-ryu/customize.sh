@@ -153,6 +153,9 @@ Storage=persistent
 SystemMaxUse=512M
 SystemMaxFileSize=64M
 SystemKeepFree=2G
+# No age limit: the clock starts weeks behind on the first boot after an install, and
+# everything logged before it is set would look too old. SystemMaxUse still caps the size.
+MaxRetentionSec=0
 SyncIntervalSec=30s
 JOURNAL
 install -Dm644 /dev/stdin "$r/etc/systemd/pstore.conf.d/70-$TAG.conf" <<'PSTORE'
@@ -208,7 +211,8 @@ for exe in /sbin/init /usr/bin/phoc /usr/bin/phosh-session /usr/bin/gnome-sessio
            /lib/ld-musl-aarch64.so.1 \
            /usr/lib/in.fossfrog.nethunter/nhlauncher /usr/bin/hijacker \
            /usr/local/bin/agm_server /usr/local/bin/hexagonrpcd /usr/local/bin/ryu-voice \
-           /usr/libexec/ryu-bt-attach /usr/libexec/ryu-modem /usr/local/sbin/ryu-mobile-data \
+           /usr/libexec/ryu-bt-attach /usr/libexec/ryu-modem /usr/libexec/ryu-charger \
+           /usr/lib/systemd/system-generators/ryu-charger-generator /usr/local/sbin/ryu-mobile-data \
            /usr/local/libexec/ryu-mobile-data-watch /usr/bin/podman \
            /usr/bin/kali-full-tools /usr/bin/kgx /usr/bin/nm-online /usr/bin/kalitorify /usr/bin/networkscanner /usr/bin/nmap /usr/bin/aircrack-ng; do
     test -x "$exe" || { echo "Missing $exe" >&2; exit 1; }
@@ -383,6 +387,8 @@ systemctl --root="$r" enable phosh.service seatd.service NetworkManager.service 
 systemctl --root="$r" enable rmtfs.service tqftpserv.service ModemManager.service ryu-modem.service \
     ryu-bt.service ryu-audiopd.service ryu-agm.service ryu-haptics.service ryu-mark-boot-successful.service \
     ryu-mobile-data-watch.service
+# USB power on a phone that is off boots to a charging screen (ryu-charger-generator).
+systemctl --root="$r" enable ryu-reboot-marker.service
 systemctl --root="$r" add-wants sysinit.target hexagonrpcd.service
 systemctl --root="$r" --global enable ryu-call-audio.service
 systemctl --root="$r" set-default graphical.target

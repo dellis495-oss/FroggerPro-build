@@ -1,0 +1,23 @@
+[Unit]
+Description=FroggerPro charging screen
+Requires=seatd.service
+Wants=froggerpro-display-setup.service
+After=seatd.service froggerpro-display-setup.service
+# Release the display before Phosh takes it.
+Conflicts=phosh.service
+Before=phosh.service
+# Never leave the owner on a dead screen: any failure boots the desktop.
+OnFailure=graphical.target
+
+[Service]
+ExecStart=/usr/libexec/ryu-charger
+RuntimeDirectory=ryu-charger
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/ryu-charger GSETTINGS_BACKEND=memory GTK_A11Y=none
+# Same display setup as phosh.service.d/froggerpro.conf.
+Environment=XDG_SESSION_TYPE=wayland XDG_SEAT=seat0 LIBSEAT_BACKEND=seatd WLR_DRM_DEVICES=/dev/dri/card0
+Environment=WLR_BACKENDS=drm,libinput WLR_RENDERER=pixman PHOC_DEBUG=disable-animations,force-shell-reveal
+Environment=WLR_NO_HARDWARE_CURSORS=1 WLR_DRM_NO_MODIFIERS=1 LIBGL_ALWAYS_SOFTWARE=1
+Environment=MESA_LOADER_DRIVER_OVERRIDE=kms_swrast GALLIUM_DRIVER=softpipe GSK_RENDERER=cairo
+# phoc ignores SIGTERM.
+TimeoutStopSec=3

@@ -1,0 +1,36 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: ReapinOnline <reaper@reapingonline.org>
+# Let the kernel restart the ADSP (audio, sensors, battery) after it crashes.
+# The Qualcomm driver boots with recovery disabled, and then a DSP crash panics
+# the whole phone. Android turns recovery on; plain Linux has to do it itself.
+# ADSP only: the modem's restart path (IPA) has rebooted the phone before.
+#   ryu-adsp-recovery         show the current setting (default, changes nothing)
+#   ryu-adsp-recovery on|off  change it until the next boot
+set -eu
+SYS=${RYU_RPROC_SYSFS:-/sys/class/remoteproc}
+WAIT=${RYU_RPROC_WAIT:-60}
+
+find_adsp() {
+    for r in "$SYS"/remoteproc*; do
+        [ -r "$r/name" ] || continue
+        case "$(cat "$r/name")" in *remoteproc-adsp|adsp) echo "$r"; return 0 ;; esac
+    done
+    return 1
+}
+show() { echo "$(cat "$1/name"): state=$(cat "$1/state") recovery=$(cat "$1/recovery")"; }
+
+case "${1:-check}" in
+check) r=$(find_adsp) || { echo "ryu-adsp-recovery: no ADSP remoteproc" >&2; exit 1; }; show "$r"; exit 0 ;;
+on) want=enabled ;;
+off) want=disabled ;;
+*) echo "usage: $0 [check|on|off]" >&2; exit 2 ;;
+esac
+i=0
+until r=$(find_adsp); do    # the driver can still be loading at boot
+    [ "$i" -lt "$WAIT" ] || { echo "ryu-adsp-recovery: no ADSP remoteproc" >&2; exit 1; }
+    i=$((i + 1)); sleep 1
+done
+echo "$want" > "$r/recovery"
+[ "$(cat "$r/recovery")" = "$want" ] || { echo "ryu-adsp-recovery: kernel kept $(cat "$r/recovery")" >&2; exit 1; }
+show "$r"
