@@ -13,13 +13,14 @@ KALI_NH_PRO=${KALI_NH_PRO:-$(dirname "$(dirname "$TOP")")/kali-nethunter-pro}
 # Display/seatd overlay from the bring-up. The external drive it came from is retired; archive/ holds the copy.
 NH=${NETHUNTER_ROOT:-$FB/archive}
 OVERLAY=$NH/nethunter-pro-bringup/kali-rootfs/device-overlay
-KVER=6.6.143-4k-ryu-gccb19b2cecea-dirty
-HW=$LINUX/pmb-work/chroot_rootfs_nothing-froggerpro
+# Kernel, initramfs, drivers, vendor_boot and dtbo from one clean build (ryu-kernel-root.py).
+KVER=6.6.143-4k-ryu-g929b04f70335
+HW=$LINUX/kernels/$KVER/hw
 DEVICE=$LINUX/pmaports/device/downstream/device-nothing-froggerpro
 DONOR=$LINUX/images/ryu-linux-20261216-174430
 ROM_OUT=$TOP/out/target/product/FroggerPro
-VENDOR_BOOT=$LINUX/images/vendor_boot-$KVER.img
-DTBO=$LINUX/images/dtbo-$KVER.img
+VENDOR_BOOT=$LINUX/kernels/$KVER/vendor_boot.img
+DTBO=$LINUX/kernels/$KVER/dtbo.img
 AVB_KEY=${AVB_KEY:-$TOP/vendor/lineage-priv/keys/avb_rsa4096.pem}
 # Slot b DTB with the WCN6750 Bluetooth serdev node (the vendor_boot_b live since 2026-12-17).
 BT_DTB=${BT_DTB:-$FB/dualboot-45g/bt-dtb/dtb.slow}
@@ -33,6 +34,8 @@ clean=0
 distro=debian
 distro_set=0
 layout=""
+plain=0
+public=0
 for arg in "$@"; do
     case "$arg" in
         --build|--check|--plan)
@@ -43,16 +46,25 @@ for arg in "$@"; do
             distro=${arg#--}; distro_set=1 ;;
         --reuse-android) reuse=1 ;;
         --clean) clean=1 ;;
+        --plain) plain=1 ;;
+        --public) public=1 ;;
         --layout=super|--layout=ryu_linux)
             [[ -z $layout ]] || fail "Choose one --layout"
             layout=${arg#--layout=} ;;
-        --help|-h) echo "Usage: $0 [--plan | --check | --build] [--debian | --nethunter] [--reuse-android] [--clean] [--layout=ryu_linux|super]"
+        --help|-h) echo "Usage: $0 [--plan | --check | --build] [--debian | --nethunter [--plain] [--public]] [--reuse-android] [--clean] [--layout=ryu_linux|super]"
+            echo "  --plain   stock NetHunter Pro: Kali name, look and user (kali), no RyuKaeru apps or Android switch"
+            echo "  --public  safe to share: no login (the installer asks for one), device keys, phone calibration or vendor firmware"
             echo "  --clean   full m clean (deletes out/) before the Android build, after every preflight passes"
             echo "  --layout  ryu_linux: 55 GiB sda14 partition (NetHunter default); super: ryu_rootfs in super (Debian default)"
             exit 0 ;;
         *) fail "Unknown option: $arg" ;;
     esac
 done
+(( ! plain )) || [[ $distro == nethunter ]] || fail "--plain needs --nethunter"
+(( ! public )) || [[ $distro == nethunter ]] || fail "--public needs --nethunter"
+LINUX_USER=ryu
+(( ! plain )) || LINUX_USER=kali
+export LINUX_USER RYU_PLAIN=$plain RYU_PUBLIC=$public
 if [[ $distro == nethunter ]]; then
     CFG=$FB/nethunter-ryu
     KALI_KEYRING=$KALI_NH_PRO/kali-archive-keyring.gpg
@@ -63,12 +75,14 @@ if (( reuse )); then echo "RyuKaeru Android: use existing product images, skip R
 elif (( clean )); then echo "RyuKaeru Android: FULL CLEAN (m clean deletes out/), then user OTA and standalone apps"
 else echo "RyuKaeru Android: user OTA and standalone apps at current source versions"; fi
 if [[ $distro == nethunter ]]; then
-    echo "RyuKaeru Linux: NetHunter Pro (Kali Rolling arm64 + Phosh), $KVER, signed boot chain"
+    if (( plain )); then echo "Linux: plain Kali NetHunter Pro (user kali, no RyuKaeru branding or apps), $KVER, signed boot chain"
+    else echo "RyuKaeru Linux: NetHunter Pro (Kali Rolling arm64 + Phosh), $KVER, signed boot chain"; fi
     echo "Read-only donors: $DONOR, $OVERLAY and $KALI_NH_PRO"
 else
     echo "RyuKaeru Linux: Debian 13 arm64 + Phosh, $KVER, signed boot chain"
     echo "Read-only donors: $DONOR and $OVERLAY"
 fi
+(( ! public )) || echo "Public image: no login, device keys, sensor calibration or vendor firmware inside"
 if [[ $layout == ryu_linux ]]; then
     echo "Slot b root: 55 GiB ryu_linux partition (sda14), nested GPT, Bluetooth DTB in vendor_boot"
 else
@@ -115,15 +129,19 @@ for file in "${req_files[@]}"; do
 done
 (cd "$LINUX" && sha256sum -c --quiet "$DEBIAN_CFG/boot.sha256")
 grep -qx CONFIG_DEVTMPFS=y "$HW/boot/config-nothing-froggerpro" || fail "Kernel needs devtmpfs"
+# customize.sh works around missing container namespaces only while the kernel lacks them.
+KERNEL_NS=0
+! grep -qx CONFIG_USER_NS=y "$HW/boot/config-nothing-froggerpro" || KERNEL_NS=1
+export KERNEL_NS
 python3 "$CFG/brand.py" --check
 bash "$CFG/inputs.sh" "$CFG" --check
 [[ -w /tmp && -x /tmp ]] || fail "Need a traversable, writable /tmp"
 [[ $(df -PB1 /tmp | awk 'NR==2 {print $4}') -ge 4294967296 ]] || fail "Need 4 GiB free in /tmp"
-# mmdebstrap builds the root here. A full Kali root and its .deb cache outgrow a tmpfs /tmp.
+# mmdebstrap builds the root here. The root and its .deb cache can outgrow a tmpfs /tmp.
 # Disk-backed, world-writable (the namespace's sub-UID must write it), cleaned by mmdebstrap.
 BOOTSTRAP_TMP=${RYU_BOOTSTRAP_TMP:-/var/tmp}
-[[ $(df -PB1 "$BOOTSTRAP_TMP" | awk 'NR==2 {print $4}') -ge 68719476736 ]] ||
-    fail "Need 64 GiB free in $BOOTSTRAP_TMP (set RYU_BOOTSTRAP_TMP)"
+[[ $(df -PB1 "$BOOTSTRAP_TMP" | awk 'NR==2 {print $4}') -ge 17179869184 ]] ||
+    fail "Need 16 GiB free in $BOOTSTRAP_TMP (set RYU_BOOTSTRAP_TMP)"
 geometry=$(python3 "$DEBIAN_CFG/layout.py" "$DONOR" --verify)
 read -r BOOT_ID ROOT_ID blocks <<< "$geometry"
 export BOOT_ID ROOT_ID
@@ -159,13 +177,15 @@ export WORK
 trap 'rm -rf -- "$WORK" ${KEYDIR:+"$KEYDIR"}' EXIT
 echo "Run directory: $RUN"
 # No preset login or source-controlled password. Keep prompts outside build logs.
-if [[ -n ${RYU_PASSWORD_HASH_FILE:-} ]]; then
+if (( public )); then
+    python3 "$FB/solo/login_slot.py" --empty > "$WORK/credential"
+elif [[ -n ${RYU_PASSWORD_HASH_FILE:-} ]]; then
     install -m600 "$RYU_PASSWORD_HASH_FILE" "$WORK/credential"
 else
-    echo "Set the local ryu account password (use a strong numeric PIN for the touch keyboard)"
+    echo "Set the local $LINUX_USER account password (use a strong numeric PIN for the touch keyboard)"
     openssl passwd -6 > "$WORK/credential"
 fi
-[[ $(wc -l < "$WORK/credential") == 1 ]] && grep -Eq '^\$6\$[./a-zA-Z0-9]{1,16}\$[./a-zA-Z0-9]{86}$' "$WORK/credential" || fail "Expected one SHA-512 crypt hash"
+(( public )) || { [[ $(wc -l < "$WORK/credential") == 1 ]] && grep -Eq '^\$6\$[./a-zA-Z0-9]{1,16}\$[./a-zA-Z0-9]{86}$' "$WORK/credential"; } || fail "Expected one SHA-512 crypt hash"
 exec > >(tee "$RUN/build.log") 2>&1
 if (( ! reuse )); then
     export BUILD_NUMBER="kaeru.$(date -u +%Y%m%d%H%M%S)" RELEASE_TYPE=RELEASE KAERU_RELEASE_HARDEN=true
@@ -230,6 +250,17 @@ else
         'deb https://deb.debian.org/debian-security trixie-security main'
 fi
 ) > "$WORK/root.tar"
+if (( public )); then
+    # Extra private words (one per line) come from the ignored host file, never from git.
+    words=()
+    [[ ! -r $FB/private-words.local ]] || mapfile -t words < "$FB/private-words.local"
+    python3 "$CFG/public/check-public.py" "$WORK/root.tar" \
+        --proprietary "$TOP/vendor/nothing/FroggerPro/proprietary" --proprietary "$HW/usr/lib/firmware" \
+        --proprietary "${SLOTB_HW:-$FB/local-builds/slotb-hw}/etc/acdbdata" \
+        --proprietary "${SLOTB_HW:-$FB/local-builds/slotb-hw}/usr/lib/firmware" \
+        --proprietary "${SLOTB_HW:-$FB/local-builds/slotb-hw}/var/lib/droid-juicer/sensors" \
+        "$(id -un)@" "/home/$(id -un)/" "$(uname -n)" "${words[@]}"
+fi
 pkg_tsv="./usr/share/ryu-debian-packages.tsv"
 [[ $distro == nethunter ]] && pkg_tsv="./usr/share/ryu-nethunter-packages.tsv"
 tar -xOf "$WORK/root.tar" "$pkg_tsv" > "$RUN/packages.tsv"
@@ -270,10 +301,13 @@ done
 (cd "$candidate" && "$avb" verify_image --image vbmeta.img --follow_chain_partitions &&
     sha256sum *.img $( [[ $layout == ryu_linux ]] && echo ryu_linux.simg ) > SHA256SUMS && sha256sum -c SHA256SUMS)
 if [[ $distro == nethunter ]]; then
-    printf 'RyuKaeru NetHunter Pro · FroggerPro\nKali Rolling ARM64 · Phosh\nKernel %s\n' "$KVER" > "$candidate/PRODUCT.txt"
+    product='RyuKaeru NetHunter Pro'
+    (( ! plain )) || product='Kali NetHunter Pro'
+    printf '%s · FroggerPro\nKali Rolling ARM64 · Phosh\nKernel %s\n' "$product" "$KVER" > "$candidate/PRODUCT.txt"
 else
     printf 'RyuKaeru Linux 13 · FroggerPro\nDebian ARM64 · Phosh\nKernel %s\n' "$KVER" > "$candidate/PRODUCT.txt"
 fi
+(( ! public )) || echo "public" > "$candidate/PUBLIC.txt"
 mv "$candidate" "$RUN/$distro"
 (cd "$RUN" && find . -type f ! -path './.work-*/*' ! -name build.log ! -name SHA256SUMS -print0 |
     sort -z | xargs -0 sha256sum > SHA256SUMS)

@@ -11,7 +11,15 @@ export TOP="$WORK" LINUX="$WORK" DEVICE="$WORK" OVERLAY="$WORK" HW="$WORK"
 [[ -s $WORK/credential ]]
 # Avoid inheriting the private build directory's restrictive umask in the guest.
 umask 022
-DESTDIR="$r" sh "$LINUX/ryu-linux-base/install.sh"
+# RYU_PLAIN=1: stock NetHunter Pro plus the hardware support this phone needs, nothing else.
+PLAIN=${RYU_PLAIN:-0}
+PUBLIC=${RYU_PUBLIC:-0}
+export LINUX_USER=${LINUX_USER:-ryu} PLAIN
+[[ $PLAIN == [01] && $PUBLIC == [01] && $LINUX_USER =~ ^[a-z][a-z0-9-]*$ ]] || exit 1
+TAG=ryukaeru
+(( ! PLAIN )) || TAG=froggerpro
+export TAG
+(( PLAIN )) || DESTDIR="$r" sh "$LINUX/ryu-linux-base/install.sh"
 # Use Kali/Debian polkit authentication and packaged Tor unit.
 rm -f -- "$r/etc/polkit-1/rules.d/50-ryu-control.rules"
 copy() { install -D -m "${3:-644}" "$1" "$r/$2"; }
@@ -27,9 +35,13 @@ for item in msm-firmware-loader msm-firmware-loader-unpack; do
     copy "$HW/usr/sbin/$item.sh" "usr/sbin/$item.sh" 755
     copy "$HW/usr/lib/systemd/system/$item.service" "usr/lib/systemd/system/$item.service"
 done
-for name in froggerpro-wifi-init ryu-adsp froggerpro-switch-android; do
+for name in froggerpro-wifi-init ryu-adsp; do
     copy "$DEVICE/$name" "usr/libexec/$name" 755
 done
+if (( ! PLAIN )); then
+    copy "$DEVICE/froggerpro-switch-android" usr/libexec/froggerpro-switch-android 755
+    copy "$DEVICE/org.froggerpro.bootandroid.desktop" usr/share/applications/org.froggerpro.bootandroid.desktop
+fi
 for unit in froggerpro-wifi ryu-adsp; do
     copy "$DEVICE/$unit.service" "usr/lib/systemd/system/$unit.service"
 done
@@ -44,7 +56,6 @@ GALLIUM_DRIVER=softpipe
 XDG_CURRENT_DESKTOP=Phosh:GNOME
 XDG_SESSION_DESKTOP=phosh
 ENV
-copy "$DEVICE/org.froggerpro.bootandroid.desktop" usr/share/applications/org.froggerpro.bootandroid.desktop
 copy "$DEVICE/phoc.ini" etc/phosh/phoc.ini
 
 # Register the seatd Phosh session on the foreground VT for logind.
@@ -74,6 +85,8 @@ copy_tree() {
 }
 copy_tree "$WORK/hw/rootfs" "$r"
 copy_tree "$WORK/slotb-hw" "$r"
+sed -i "s/<policy user=\"ryu\">/<policy user=\"$LINUX_USER\">/;s/ryu by name too/$LINUX_USER by name too/" \
+    "$r/etc/dbus-1/system.d/org.Qti.AgmService.conf"
 # MCFG for the modem (tqftpserv) and the ADSP dynamic modules (audio PD) come from the
 # slot b firmware partitions that msm-firmware-loader mounts at boot.
 ln -sfn /run/msm-firmware-loader/mnt/modem_b/image/modem_pr "$r/usr/lib/firmware/modem_pr"
@@ -86,6 +99,14 @@ copy "$WORK/overlays/skel/.local/share/squeekboard/keyboards/terminal/us.yaml" \
     etc/skel/.local/share/squeekboard/keyboards/terminal/us.yaml
 copy "$WORK/overlays/kali-motd/disable-minimal-warning" \
     etc/kali-motd/disable-minimal-warning
+
+# The image has basic NetHunter. RyuHeart > Packages > Everything adds the full toolset on
+# the phone. The plain image has no RyuHeart, so it gets a launcher instead.
+copy "$WORK/tools/kali-full-tools" usr/bin/kali-full-tools 755
+copy "$WORK/tools/policy-rc.d" usr/share/kali-full-tools/policy-rc.d 755
+copy "$WORK/tools/packages" usr/share/kali-full-tools/packages
+copy "$WORK/tools/kali-full-tools.service" usr/lib/systemd/system/kali-full-tools.service
+(( ! PLAIN )) || copy "$WORK/tools/kali-full-tools.desktop" usr/share/applications/kali-full-tools.desktop
 
 # Replace bootstrap trusted.gpg.d keys with scoped per-repository DEB822 sources.
 copy "$WORK/fossfrog.gpg" etc/apt/keyrings/fossfrog.gpg
@@ -113,11 +134,18 @@ Pin: release o=fossfrog
 Pin-Priority: 100
 PIN
 
-python3 "$(dirname "$0")/brand.py" "$r"
-sh "$WORK/mobile/install.sh" "$r"
-RYU_STAGE="$r" python3 "$WORK/ryukaeru-tools.py" --stage
+if (( PLAIN )); then
+    python3 "$(dirname "$0")/brand.py" --plain "$r"
+else
+    python3 "$(dirname "$0")/brand.py" "$r"
+    sh "$WORK/mobile/install.sh" "$r"
+    RYU_STAGE="$r" python3 "$WORK/ryukaeru-tools.py" --stage
+fi
+# The phone has no usable clock at power-on. systemd never starts earlier than this file's date;
+# without it the clock began at systemd's own release date and jumped weeks once the network was up.
+touch "$r/usr/lib/clock-epoch"
 install -d "$r/etc/systemd/journald.conf.d"
-cat > "$r/etc/systemd/journald.conf.d/70-ryukaeru.conf" <<'JOURNAL'
+cat > "$r/etc/systemd/journald.conf.d/70-$TAG.conf" <<'JOURNAL'
 [Journal]
 Storage=persistent
 # 55 GiB root: keep enough history that Wi-Fi driver noise
@@ -125,10 +153,9 @@ Storage=persistent
 SystemMaxUse=512M
 SystemMaxFileSize=64M
 SystemKeepFree=2G
-MaxRetentionSec=1month
 SyncIntervalSec=30s
 JOURNAL
-install -Dm644 /dev/stdin "$r/etc/systemd/pstore.conf.d/70-ryukaeru.conf" <<'PSTORE'
+install -Dm644 /dev/stdin "$r/etc/systemd/pstore.conf.d/70-$TAG.conf" <<'PSTORE'
 [PStore]
 Storage=external
 Unlink=yes
@@ -140,7 +167,7 @@ ACCEL
 # Containers for RyuHeart (ryu-box). The pinned kernel has no PID or user namespaces
 # and no pids cgroup; its overlayfs needs CAP_SYS_ADMIN for nested copy-up inside a
 # container, so podman uses fuse-overlayfs. Re-evaluate when replacing the kernel.
-if [[ $KVER == 6.6.143-4k-ryu-gccb19b2cecea-dirty ]]; then
+if [[ ${KERNEL_NS:?} == 0 ]]; then
     install -Dm644 /dev/stdin "$r/etc/containers/containers.conf.d/50-froggerpro.conf" <<'CTR'
 [containers]
 pidns = "host"
@@ -157,24 +184,44 @@ mount_program = "/usr/bin/fuse-overlayfs"
 mountopt = "nodev"
 STORAGE
 fi
+# Flatpak needs PID and user namespaces, and Kali publishes no app catalogue, so without them
+# GNOME Software is an empty window. Hide it; the App store button installs Kali packages.
+# A launcher in /usr/local wins over the packaged one and survives package updates.
+if (( ! KERNEL_NS )); then
+    install -Dm644 /dev/stdin "$r/usr/local/share/applications/org.gnome.Software.desktop" <<'HIDE'
+[Desktop Entry]
+Type=Application
+Name=Software
+Exec=gnome-software
+NoDisplay=true
+HIDE
+fi
+install -d "$r/usr/local/share/applications"
+sed 's/^Name=hijacker$/Name=Hijacker/' "$r/usr/share/applications/hijacker.desktop" \
+    > "$r/usr/local/share/applications/hijacker.desktop"
 printf 'UUID=%s / ext4 defaults 0 1\nUUID=%s /boot ext2 ro,nodev,nosuid,noexec 0 2\n' \
     "$ROOT_ID" "$BOOT_ID" > "$r/etc/fstab"
 
 chroot "$r" /bin/sh -eu <<'GUEST'
 test "$(dpkg --print-architecture)" = arm64
 for exe in /sbin/init /usr/bin/phoc /usr/bin/phosh-session /usr/bin/gnome-session \
-           /usr/bin/ryu-control /usr/bin/ryukaeru-tools /lib/ld-musl-aarch64.so.1 \
+           /lib/ld-musl-aarch64.so.1 \
            /usr/lib/in.fossfrog.nethunter/nhlauncher /usr/bin/hijacker \
            /usr/local/bin/agm_server /usr/local/bin/hexagonrpcd /usr/local/bin/ryu-voice \
            /usr/libexec/ryu-bt-attach /usr/libexec/ryu-modem /usr/local/sbin/ryu-mobile-data /usr/bin/podman \
-           /usr/bin/kalitorify /usr/bin/networkscanner /usr/bin/nmap /usr/bin/aircrack-ng; do
+           /usr/bin/kali-full-tools /usr/bin/kgx /usr/bin/nm-online /usr/bin/kalitorify /usr/bin/networkscanner /usr/bin/nmap /usr/bin/aircrack-ng; do
     test -x "$exe" || { echo "Missing $exe" >&2; exit 1; }
 done
+if [ "$PLAIN" = 0 ]; then
+    for exe in /usr/bin/ryu-control /usr/bin/ryukaeru-tools; do
+        test -x "$exe" || { echo "Missing $exe" >&2; exit 1; }
+    done
+fi
 test -f /usr/lib/systemd/user/gnome-session@.target || { echo "Missing gnome-session@.target" >&2; exit 1; }
 for group in input render video dialout netdev bluetooth plugdev audio; do
     getent group "$group" >/dev/null || groupadd --system "$group"
 done
-useradd -m -u 1000 -s /bin/bash -G sudo,video,input,render,dialout,netdev,bluetooth,plugdev,audio ryu
+useradd -m -u 1000 -s /bin/bash -G sudo,video,input,render,dialout,netdev,bluetooth,plugdev,audio "$LINUX_USER"
 ldconfig
 # hexagonrpcd (sensors PD) reads the SSC registry as user fastrpc.
 if getent passwd fastrpc >/dev/null; then chown -R fastrpc:fastrpc /var/lib/droid-juicer/sensors; fi
@@ -188,11 +235,15 @@ passwd -l root
 # Strictly validate our own overrides, then compile vendor defaults as GLib does.
 schemas=/usr/share/glib-2.0/schemas
 check=$(mktemp -d)
-ln -s "$schemas"/*.xml "$schemas/99_ryukaeru.gschema.override" "$check/"
+ln -s "$schemas"/*.xml "$schemas/99_$TAG.gschema.override" "$check/"
 glib-compile-schemas --strict --dry-run "$check"
-rm -f "$check"/*.xml "$check/99_ryukaeru.gschema.override"
+rm -f "$check"/*.xml "$check/99_$TAG.gschema.override"
 rmdir "$check"
 glib-compile-schemas "$schemas"
+# kali-defaults names a "local" dconf database but nothing creates it: every app warned.
+install -d /etc/dconf/db/local.d
+dconf update
+test -s /etc/dconf/db/local
 export GSETTINGS_BACKEND=memory XDG_CURRENT_DESKTOP=Phosh:GNOME
 test "$(gsettings get org.gnome.desktop.session idle-delay)" = "uint32 0"
 for source in battery ac; do
@@ -202,7 +253,22 @@ python3 -c 'import gi; gi.require_version("Adw","1"); from gi.repository import 
 python3 -c 'import gi; gi.require_version("Gtk","3.0"); gi.require_version("Notify","0.7"); from gi.repository import Gtk, Notify'
 dpkg-query -W > /usr/share/ryu-nethunter-packages.tsv
 GUEST
-{ printf 'ryu:'; cat "$WORK/credential"; } | chroot "$r" chpasswd -e
+if (( PUBLIC )); then
+    # Safe to share: the login stays locked until the installer fills the slot, and everything
+    # that must be unique to one phone is made or read on that phone (ryu-first-start).
+    install -m 600 "$WORK/credential" "$r/etc/ryu-login-slot"
+    copy "$WORK/public/ryu-first-start" usr/libexec/ryu-first-start 755
+    copy "$WORK/public/ryu-vendor-files" usr/libexec/ryu-vendor-files 755
+    copy "$WORK/public/vendor-files" usr/share/ryu-vendor-files/list
+    [[ -x $r/usr/sbin/dmsetup ]] || { echo "Missing dmsetup" >&2; exit 1; }
+    for unit in ryu-first-start ryu-vendor-files ryu-sensor-calibration; do
+        copy "$WORK/public/$unit.service" "usr/lib/systemd/system/$unit.service"
+        systemctl --root="$r" enable "$unit.service"
+    done
+    rm -f -- "$r"/etc/ssh/ssh_host_* "$r"/etc/ssl/private/* "$r/var/lib/dbus/machine-id" "$r/var/lib/systemd/random-seed"
+else
+    { printf '%s:' "$LINUX_USER"; cat "$WORK/credential"; } | chroot "$r" chpasswd -e
+fi
 # Remove the staging copy (including the login hash) before serialization.
 rm -rf -- "$r/tmp/ryukaeru-input"
 
@@ -214,7 +280,7 @@ rm -f -- "$r/usr/lib/systemd/system/wpa_supplicant@.service" \
 systemctl --root="$r" mask systemd-repart.service systemd-firstboot.service
 # This kernel lacks user namespaces (UPower exits 217/USER) and SUNRPC.
 # Re-evaluate both exceptions when replacing the pinned kernel.
-if [[ $KVER == 6.6.143-4k-ryu-gccb19b2cecea-dirty ]]; then
+if [[ ${KERNEL_NS:?} == 0 ]]; then
     install -d "$r/etc/systemd/system/upower.service.d" "$r/etc/systemd/system-generators"
     printf '[Service]\nPrivateUsers=no\n' > "$r/etc/systemd/system/upower.service.d/90-froggerpro.conf"
     ln -s /dev/null "$r/etc/systemd/system-generators/rpc-pipefs-generator"
@@ -238,19 +304,19 @@ cat > "$r/etc/systemd/logind.conf.d/90-froggerpro-power.conf" <<'LOGIN'
 [Login]
 HandlePowerKey=ignore
 LOGIN
-cat > "$r/etc/polkit-1/rules.d/49-ryu-power.rules" <<'POLICY'
+cat > "$r/etc/polkit-1/rules.d/49-ryu-power.rules" <<POLICY
 polkit.addRule(function(action, subject) {
     // Phosh runs under the user manager without a logind seat.
     if (action.id === "org.freedesktop.login1.inhibit-handle-power-key" &&
-        subject.user === "ryu" && (!subject.session || subject.local))
+        subject.user === "$LINUX_USER" && (!subject.session || subject.local))
         return polkit.Result.YES;
 });
 POLICY
 chmod 644 "$r/etc/systemd/logind.conf.d/90-froggerpro-power.conf" "$r/etc/polkit-1/rules.d/49-ryu-power.rules"
 # Phosh Settings launches under the user manager without a logind seat.
-cat > "$r/etc/polkit-1/rules.d/49-ryu-network.rules" <<'POLICY'
+cat > "$r/etc/polkit-1/rules.d/49-ryu-network.rules" <<POLICY
 polkit.addRule(function(action, subject) {
-    if (subject.user !== "ryu" || (subject.session && !subject.local))
+    if (subject.user !== "$LINUX_USER" || (subject.session && !subject.local))
         return;
     var allowed = ["network-control", "wifi.scan", "enable-disable-wifi",
                    "settings.modify.own", "settings.modify.system"];
@@ -260,7 +326,7 @@ polkit.addRule(function(action, subject) {
 });
 POLICY
 # Keep the user manager alive across SSH logouts.
-install -Dm644 /dev/null "$r/var/lib/systemd/linger/ryu"
+install -Dm644 /dev/null "$r/var/lib/systemd/linger/$LINUX_USER"
 if [[ -f $r/usr/lib/systemd/system/lightdm.service ]]; then
     systemctl --root="$r" disable lightdm.service
 fi
@@ -269,8 +335,8 @@ fi
 systemctl --root="$r" mask lightdm.service plymouth-start.service plymouth-quit.service \
     plymouth-read-write.service plymouth-reboot.service plymouth-poweroff.service \
     plymouth-halt.service plymouth-kexec.service plymouth-switch-root.service
-# kali-linux-everything installs servers. Keep them all off (sshd included) so nothing
-# listens until the owner starts it: sudo systemctl start <unit>.
+# Keep servers off (sshd included) so nothing listens until the owner starts it:
+# sudo systemctl start <unit>. kali-full-tools applies the same list to what it installs.
 SERVER_UNITS=(
     ssh.service ssh.socket apache2.service nginx.service lighttpd.service
     smbd.service nmbd.service samba-ad-dc.service winbind.service
@@ -287,6 +353,7 @@ SERVER_UNITS=(
     arpwatch.service tinyproxy.service privoxy.service squid.service rsync.service
     nginx-debug.service haproxy.service dovecot.service ntpsec.service
 )
+printf '%s\n' "${SERVER_UNITS[@]}" > "$r/usr/share/kali-full-tools/server-units"
 for unit in "${SERVER_UNITS[@]}"; do
     if [[ -e $r/usr/lib/systemd/system/$unit || -e $r/lib/systemd/system/$unit || -e $r/etc/init.d/${unit%.*} ]]; then
         systemctl --root="$r" disable "$unit" 2>/dev/null || true
@@ -294,10 +361,11 @@ for unit in "${SERVER_UNITS[@]}"; do
 done
 systemctl --root="$r" enable phosh.service seatd.service NetworkManager.service systemd-resolved.service \
     bluetooth.service msm-firmware-loader.service msm-firmware-loader-unpack.service \
-    froggerpro-wifi.service ryu-adsp.service ryu-ids.timer ryu-posture.service
+    froggerpro-wifi.service ryu-adsp.service kali-full-tools.service
+(( PLAIN )) || systemctl --root="$r" enable ryu-ids.timer ryu-posture.service
 # Hardware kits. ryu-mobile-data stays off: start it by hand (or enable it) once the APN fits.
 systemctl --root="$r" enable rmtfs.service tqftpserv.service ModemManager.service ryu-modem.service \
-    ryu-bt.service ryu-audiopd.service ryu-agm.service ryu-mark-boot-successful.service
+    ryu-bt.service ryu-audiopd.service ryu-agm.service ryu-haptics.service ryu-mark-boot-successful.service
 systemctl --root="$r" add-wants sysinit.target hexagonrpcd.service
 systemctl --root="$r" --global enable ryu-call-audio.service
 systemctl --root="$r" set-default graphical.target

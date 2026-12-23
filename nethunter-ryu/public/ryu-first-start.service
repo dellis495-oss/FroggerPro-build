@@ -1,0 +1,12 @@
+[Unit]
+Description=Set up the login and device keys on the first start
+ConditionPathExists=/etc/ryu-login-slot
+After=local-fs.target
+Before=phosh.service ssh.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/ryu-first-start login
+
+[Install]
+WantedBy=multi-user.target

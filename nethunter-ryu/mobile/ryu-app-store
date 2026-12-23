@@ -1,5 +1,18 @@
 #!/bin/sh
 set -eu
+# Flatpak apps cannot start on a kernel without user namespaces, so offer Kali packages.
+if [ ! -e /proc/self/ns/user ]; then
+    exec kgx -- bash -c '
+echo "Install an app from Kali. This kernel cannot run Flathub apps yet."
+sudo apt-get update || { read -r -p "Update failed. Press Enter to close"; exit 1; }
+while read -r -p "Search for (Enter to close): " words && [ -n "$words" ]; do
+    apt-cache search --names-only -- "$words" | head -40
+    read -r -p "Package to install (Enter to search again): " name
+    [[ $name =~ ^[a-z0-9][a-z0-9+.-]+$ ]] || continue
+    sudo apt-get --no-remove install "$name" || echo "Not installed. Review the messages above."
+done
+'
+fi
 if command -v gnome-software >/dev/null && command -v flatpak >/dev/null && flatpak remotes --columns=name | grep -qx flathub; then
     exec gnome-software
 fi

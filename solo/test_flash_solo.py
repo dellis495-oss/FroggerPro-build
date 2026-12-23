@@ -5,6 +5,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -110,6 +111,39 @@ class FlashSolo(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.go("--verify").returncode, 0)
         self.assertEqual(self.disk.read_bytes()[-4:], b"tail")
+
+    def make_public(self):
+        """A published bundle: no raw image, an empty login slot, and its own copy of the tools."""
+        sys.path[:0] = [str(SCRIPT.parent), str(SCRIPT.parent.parent)]
+        import login_slot
+        import ryu_linux_layout
+        shutil.copy(SCRIPT.with_name("login_slot.py"), self.t / "fb/solo")
+        raw = self.b / "userdata.img"
+        with raw.open("r+b") as f:
+            f.write(login_slot.empty_slot().ljust(4096, b"\0"))
+        data = raw.read_bytes()
+        ryu_linux_layout.write_simg(raw, self.b / "userdata.simg")
+        raw.unlink()
+        (self.b / "userdata.img.chunks").write_text("".join(
+            f"{i} {hashlib.sha256(data[i * CHUNK:(i + 1) * CHUNK]).hexdigest()}\n" for i in range(3)))
+        (self.b / "PUBLIC.txt").write_text("public\n")
+        (self.b / "SHA256SUMS").write_text("".join(
+            f"{hashlib.sha256((self.b / f).read_bytes()).hexdigest()}  {f}\n" for f in
+            [f"{n}.img" for n in NAMES] + ["userdata.simg", "userdata.img.chunks"]))
+
+    def test_public_image_never_flashes_without_a_login(self):
+        self.make_public()
+        for answers in ("", "123\n123\n", "123456\n654321\n"):
+            with self.subTest(answers=answers):
+                self.assertNotEqual(self.go("--flash", stdin=CONFIRM + answers).returncode, 0)
+                self.assertEqual(self.log.read_text(), "")
+        r = self.go("--flash", stdin=CONFIRM + "123456\n123456\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("set_active b", self.log.read_text())
+        image = (self.b / "userdata.simg").read_bytes()
+        self.assertNotIn(b"123456", image)
+        self.assertIn(b"$6$", image)
+        self.assertEqual(self.go().returncode, 0)      # checksums follow the new login
 
     def test_mounted_userdata(self):
         self.disk.write_bytes(bytes(3 * CHUNK))
