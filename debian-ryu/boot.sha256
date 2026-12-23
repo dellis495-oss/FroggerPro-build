@@ -1,5 +1,5 @@
-02e7e8d1907c1f61b64cf01c0f7e611ee07107bc7ac355aa0b25cc3f5527fb1f  kernels/6.6.143-4k-ryu-g929b04f70335/hw/boot/boot.img
-88adc5284127a7e939e8c98694f27d5ad80a5b73cea37888dd71f02165fdf3f9  kernels/6.6.143-4k-ryu-g929b04f70335/hw/boot/initramfs-extra
-2bb5f0ff3ac96feaaaf5fca56bc2ca911ead0adb631f52ad184e954f109a7e32  kernels/6.6.143-4k-ryu-g929b04f70335/vendor_boot.img
-ceab566d765bf408f3e290895acbf882028cac3c94fcc7ff32f8762ca06b309c  kernels/6.6.143-4k-ryu-g929b04f70335/dtbo.img
-c59622f41c92b9d4dfcf752335541ecbc085c142bb03933f514dc05ad9f83ea7  kernels/6.6.143-4k-ryu-g929b04f70335/hw/usr/lib/modules/6.6.143-4k-ryu-g929b04f70335/modules.dep
+1a571ac13917b8f1f82bea1cd6f784da798be6e0f24114e835dcedea18035a86  kernels/6.6.143-4k-ns-ryu-gc622dad65d15/hw/boot/boot.img
+88adc5284127a7e939e8c98694f27d5ad80a5b73cea37888dd71f02165fdf3f9  kernels/6.6.143-4k-ns-ryu-gc622dad65d15/hw/boot/initramfs-extra
+9672941b9782b82f5f0d1663e3fbe11bad07ee025b07de34d2a45078c3ec59ad  kernels/6.6.143-4k-ns-ryu-gc622dad65d15/vendor_boot.img
+08acd9cf88125ce6eca3b53962d28cedfb6e85be82d57a3e285ff9014418eb1e  kernels/6.6.143-4k-ns-ryu-gc622dad65d15/dtbo.img
+c59622f41c92b9d4dfcf752335541ecbc085c142bb03933f514dc05ad9f83ea7  kernels/6.6.143-4k-ns-ryu-gc622dad65d15/hw/usr/lib/modules/6.6.143-4k-ns-ryu-gc622dad65d15/modules.dep

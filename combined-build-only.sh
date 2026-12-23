@@ -14,7 +14,7 @@ KALI_NH_PRO=${KALI_NH_PRO:-$(dirname "$(dirname "$TOP")")/kali-nethunter-pro}
 NH=${NETHUNTER_ROOT:-$FB/archive}
 OVERLAY=$NH/nethunter-pro-bringup/kali-rootfs/device-overlay
 # Kernel, initramfs, drivers, vendor_boot and dtbo from one clean build (ryu-kernel-root.py).
-KVER=6.6.143-4k-ryu-g929b04f70335
+KVER=6.6.143-4k-ns-ryu-gc622dad65d15
 HW=$LINUX/kernels/$KVER/hw
 DEVICE=$LINUX/pmaports/device/downstream/device-nothing-froggerpro
 DONOR=$LINUX/images/ryu-linux-20261216-174430
