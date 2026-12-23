@@ -98,6 +98,7 @@ idle-delay=0
 [org.gnome.settings-daemon.plugins.power:Phosh]
 power-button-action='nothing'
 idle-dim=false
+ambient-enabled=false
 sleep-inactive-ac-type='nothing'
 sleep-inactive-battery-type='nothing'
 """
@@ -171,6 +172,7 @@ idle-delay=0
 [org.gnome.settings-daemon.plugins.power:Phosh]
 power-button-action='nothing'
 idle-dim=false
+ambient-enabled=false
 sleep-inactive-ac-type='nothing'
 sleep-inactive-battery-type='nothing'
 [mobi.phosh.shell]

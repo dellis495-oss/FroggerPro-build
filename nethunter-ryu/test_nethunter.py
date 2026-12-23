@@ -55,6 +55,7 @@ class NetHunterTests(unittest.TestCase):
             self.assertIn("org.gnome.Nautilus.desktop", schema)
             self.assertIn("[mobi.phosh.shell]", schema)
             self.assertIn("[org.gnome.desktop.session:Phosh]\nidle-delay=0", schema)
+            self.assertIn("\nambient-enabled=false\n", schema)  # the light sensor reads 0 lux
             for source in ("ac", "battery"):
                 self.assertIn(f"sleep-inactive-{source}-type='nothing'", schema)
             self.assertNotIn("lock-enabled=false", schema)
@@ -95,7 +96,7 @@ class NetHunterTests(unittest.TestCase):
                 if path.is_file():
                     self.assertNotRegex(path.read_text().lower(), r"kaeru|ryu", str(path))
             schema = (root / "usr/share/glib-2.0/schemas/99_froggerpro.gschema.override").read_text()
-            for need in ("idle-delay=0", "power-button-action='nothing'", "power-static=['']"):
+            for need in ("idle-delay=0", "ambient-enabled=false", "power-button-action='nothing'", "power-static=['']"):
                 self.assertIn(need, schema)
         script = FB / "combined-build-only.sh"
         plan = subprocess.run(["bash", script, "--nethunter", "--plain"], text=True, capture_output=True)

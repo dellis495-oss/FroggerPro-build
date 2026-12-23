@@ -44,6 +44,7 @@ disconnects. LightDM should remain disabled while phosh.service owns the display
 The phone defaults to no idle dimming, blanking or automatic suspend on AC or
 battery. Lock manually before leaving the phone unattended. These defaults
 increase battery use with the display on. Per-user settings override image defaults.
+Automatic brightness is off because the light sensor reads 0 lux, which held the screen near 12%.
 
 To distinguish a reboot from a shell restart, compare the boot ID in
 `/proc/sys/kernel/random/boot_id` and `systemctl show phosh -p NRestarts`.
