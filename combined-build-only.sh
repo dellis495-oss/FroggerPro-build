@@ -182,7 +182,12 @@ check_android() {
     [[ $layout == ryu_linux ]] || python3 "$DEBIAN_CFG/layout.py" "$DONOR" --android "$ROM_OUT"
 }
 if [[ $mode == check ]]; then
-    check_android
+    if (( reuse )); then
+        check_android
+    else
+        python3 "$TOP/device/nothing/FroggerPro/tools/check-kaeru-packaging.py"
+        echo "Android outputs: will be built by combined-build.sh before Slot B packing."
+    fi
     echo "Read-only preflight passed. No builds or device operations."
     exit 0
 fi
