@@ -120,6 +120,31 @@ class Ryukaeru(unittest.TestCase):
             (folder / "SHA256SUMS").write_text(sums)
         self.state(**{"rom.json": feed(live_version, live_sha), "apps.json": suite.replace("1.0.9", "1.0.8")})
 
+    def test_release_uses_checkout_versions_without_stamping(self):
+        # Run the actual release driver only against an isolated source fixture.
+        # The first child is a sentinel, so no real build tool can run.
+        script = self.fb / "build-and-publish.sh"
+        shutil.copy2(FB / script.name, script)
+        device = self.root / "device/nothing/FroggerPro"
+        bp = device / "apps/KaeruCommon/Android.bp"
+        bp.parent.mkdir(parents=True)
+        mk = device / "ryukaeruos_FroggerPro.mk"
+        mk.write_text("KAERU_VERSION := 1.0.7\n")
+        bp.write_text('"--version-code", "46", "--version-name", "1.0.10"\n')
+        before = (mk.read_bytes(), bp.read_bytes())
+        (device / "tools").mkdir()
+        (device / "tools/check-kaeru-packaging.py").write_text("pass\n")
+        (self.fb / "releases/standalone-1.0.2").mkdir(parents=True)
+        self.script(self.fb / "release.sh", "#!/bin/sh\nexit 73\n")
+        for publish in ("1", "0"):
+            result = subprocess.run(["bash", script, "--build", "--source-versions", "--no-dualboot"],
+                                    env={"PATH": "/usr/bin:/bin", "PUBLISH": publish},
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=5)
+            self.assertEqual(result.returncode, 2 if publish == "1" else 73, result.stdout)
+            self.assertEqual((mk.read_bytes(), bp.read_bytes()), before)
+            if publish == "0":
+                self.assertIn("Apps version 1.0.10, versionCode 46", result.stdout)
+
     def test_dry_runs_change_nothing(self):
         self.bundle("A")
         self.release("1.0.6", "new", "1.0.5", "old")

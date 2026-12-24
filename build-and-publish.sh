@@ -31,6 +31,7 @@ FB="$ROOT/frogger-build"
 RYU_ROOT="${RYU_ROOT:-/run/media/reaper/FroggerPro/ryu-linux}"
 JOBS=12
 APP_VER=""
+SOURCE_VERSIONS=0
 APPS_ONLY=0
 DUALBOOT_ONLY=0
 WITH_DUALBOOT=1
@@ -54,6 +55,7 @@ EXPECTED_STANDALONE_APPS=(
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --build)          SKIP_BUILD=0 ;;
+    --source-versions) SOURCE_VERSIONS=1 ;;
     --apps-only)      APPS_ONLY=1; WITH_DUALBOOT=0 ;;
     --dualboot-only)  DUALBOOT_ONLY=1; WITH_DUALBOOT=1 ;;
     --no-dualboot)    WITH_DUALBOOT=0 ;;
@@ -72,7 +74,7 @@ bump() { awk -F. -v OFS=. '{ $NF = $NF + 1; print }' <<< "$1"; }
 valid() { [[ "$1" =~ ^[0-9]+(\.[0-9]+)+$ ]]; }
 
 LAST_APP=$(find "$FB/releases" -maxdepth 1 -type d -name 'standalone-*' -printf '%f\n' |
-           sed 's/^standalone-//' | grep -E '^[0-9]+(\.[0-9]+)+$' | sort -V | tail -1)
+           sed 's/^standalone-//' | grep -E '^[0-9]+(\.[0-9]+)+$' | sort -V | tail -1 || true)
 if [[ -z "$APP_VER" ]]; then
   if [[ "${SKIP_BUILD:-0}" == 1 || "$DUALBOOT_ONLY" == 1 ]]; then
     APP_VER="${LAST_APP:-1.0.0}"
@@ -102,6 +104,14 @@ else
   APP_CODE=$((OLD_APP_CODE + 1))
 fi
 
+if (( SOURCE_VERSIONS )); then
+  [[ ${PUBLISH:-1} == 0 && $WITH_DUALBOOT == 0 && ${SKIP_BUILD:-0} == 0 ]] ||
+    { echo "--source-versions requires build-only with PUBLISH=0 and --no-dualboot" >&2; exit 2; }
+  ROM_VER=$OLD_ROM_VER
+  APP_VER=$OLD_APP_NAME
+  APP_CODE=$OLD_APP_CODE
+  valid "$APP_VER" || exit 2
+fi
 APP_DIR="$FB/releases/standalone-$APP_VER"
 LOG_DIR="$FB/logs/build-and-publish"
 mkdir -p "$LOG_DIR"
@@ -138,23 +148,25 @@ if [[ "${SKIP_BUILD:-0}" != 1 && "$DUALBOOT_ONLY" != 1 ]]; then
   export BUILD_NUMBER="kaeru.$(date -u +%Y%m%d%H%M%S)"
   [[ -e "$APP_DIR/latest.json" ]] && die "apps $APP_VER already built in $APP_DIR; pass --apps <newer>"
 
-  VER_BAK="$(mktemp -d)"
-  cp -p "$ROM_MK" "$VER_BAK/rom.mk"; cp -p "$APP_BP" "$VER_BAK/app.bp"
-  trap 'rc=$?; if [[ $rc -ne 0 && -d "$VER_BAK" ]]; then cp -p "$VER_BAK/rom.mk" "$ROM_MK";
-        cp -p "$VER_BAK/app.bp" "$APP_BP"; echo "Build failed: restored ROM $OLD_ROM_VER / apps code $OLD_APP_CODE" >&2; fi' EXIT
+  if (( ! SOURCE_VERSIONS )); then
+    VER_BAK="$(mktemp -d)"
+    cp -p "$ROM_MK" "$VER_BAK/rom.mk"; cp -p "$APP_BP" "$VER_BAK/app.bp"
+    trap 'rc=$?; if [[ $rc -ne 0 && -d "$VER_BAK" ]]; then cp -p "$VER_BAK/rom.mk" "$ROM_MK";
+          cp -p "$VER_BAK/app.bp" "$APP_BP"; echo "Build failed: restored ROM $OLD_ROM_VER / apps code $OLD_APP_CODE" >&2; fi' EXIT
 
-  if [[ "$APPS_ONLY" != 1 && "$ROM_VER" != "$OLD_ROM_VER" ]]; then
-    say "ROM version $OLD_ROM_VER -> $ROM_VER"
-    sed -i "s/^KAERU_VERSION := $OLD_ROM_VER\$/KAERU_VERSION := $ROM_VER/" "$ROM_MK"
-    grep -qx "KAERU_VERSION := $ROM_VER" "$ROM_MK" || die "failed to set KAERU_VERSION"
+    if [[ "$APPS_ONLY" != 1 && "$ROM_VER" != "$OLD_ROM_VER" ]]; then
+      say "ROM version $OLD_ROM_VER -> $ROM_VER"
+      sed -i "s/^KAERU_VERSION := $OLD_ROM_VER\$/KAERU_VERSION := $ROM_VER/" "$ROM_MK"
+      grep -qx "KAERU_VERSION := $ROM_VER" "$ROM_MK" || die "failed to set KAERU_VERSION"
+    fi
+
+    say "Apps version $OLD_APP_NAME ($OLD_APP_CODE) -> $APP_VER ($APP_CODE)"
+    sed -i -E "s/(\"--version-code\", \")$OLD_APP_CODE(\", \"--version-name\", \")[^\"]+\"/\1$APP_CODE\2$APP_VER\"/" "$APP_BP"
+    grep -qF "\"--version-code\", \"$APP_CODE\", \"--version-name\", \"$APP_VER\"" "$APP_BP" ||
+      die "failed to stamp app version in $APP_BP"
+
   fi
-
-  say "Apps version $OLD_APP_NAME ($OLD_APP_CODE) -> $APP_VER ($APP_CODE)"
-  sed -i -E "s/(\"--version-code\", \")$OLD_APP_CODE(\", \"--version-name\", \")[^\"]+\"/\1$APP_CODE\2$APP_VER\"/" "$APP_BP"
-  grep -qF "\"--version-code\", \"$APP_CODE\", \"--version-name\", \"$APP_VER\"" "$APP_BP" ||
-    die "failed to stamp app version in $APP_BP"
-
-  say "Apps version $APP_VER, build number $BUILD_NUMBER (apps-only=$APPS_ONLY, dualboot=$WITH_DUALBOOT)"
+  say "Apps version $APP_VER, versionCode $APP_CODE, build number $BUILD_NUMBER (apps-only=$APPS_ONLY, dualboot=$WITH_DUALBOOT)"
   export RELEASE_TYPE=RELEASE KAERU_RELEASE_HARDEN=true
   export FROGGER_RECOVERY=aera FROGGER_GAPPS=sandboxed
   export USE_CCACHE=1

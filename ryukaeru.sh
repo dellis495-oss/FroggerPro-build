@@ -79,7 +79,7 @@ while (( $# )); do
     shift
 done
 CMD=${words[0]:-} WHAT=${words[1]:-}
-[[ -n $CMD ]] || { usage; exit 2; }
+[[ -n $CMD ]] || { usage; exit 0; }
 (( ${#words[@]} <= 2 )) || fail "Unexpected argument: ${words[2]}"
 (( ! (CHECK && GO) )) || fail "Choose either --check or --go"
 case "$CMD $WHAT" in
@@ -128,14 +128,29 @@ MIN_MEMORY_GIB=40 MIN_DISK_GIB=200   # an Android build froze a PC that had less
 HOME=$(getent passwd "$OWNER" | cut -d: -f6)   # also when root started this
 HOST_FILE=${RYUKAERU_HOST:-$HOME/.config/ryukaeru/host.sh}
 [[ ! -f $HOST_FILE ]] || source "$HOST_FILE"
+# A sibling device checkout takes precedence over the older tree on the drive.
+SLOT_A_SOURCE=${SLOT_A_SOURCE:-}
+if [[ -n $ROM_WORK && -z $SLOT_A_SOURCE && -d ${ROM_WORK%/*}/slot-a-FroggerPro ]]; then
+    SLOT_A_SOURCE=${ROM_WORK%/*}/slot-a-FroggerPro
+fi
+
+# Local staging folders live outside the private Android mount.
+if [[ -n $ROM_WORK && -n $ROM_LOWER ]]; then
+    project=$(dirname "$ROM_WORK")
+    export KAERU_KEYBOARD=${KAERU_KEYBOARD:-$project/kaeru-keyboard/stage-arm64}
+    export RYU_GESTURES=${RYU_GESTURES:-$project/ryu-gestures/stage-arm64}
+    export RYU_VOICE_STAGE=${RYU_VOICE_STAGE:-$project/ryu-voice-arm64}
+    export SLOTB_CRYPT_APKS=${SLOTB_CRYPT_APKS:-$project/slotb-crypt-apks}
+    export KALI_NH_PRO=${KALI_NH_PRO:-$project/kali-nethunter-pro}
+fi
 
 # Which files the job works on:
 #   layer  the writable layer over the project drive, with the scripts it has always used
 #   both   the same layer, but with this checkout's frogger-build in place of the drive's
 #   here   this checkout only
 case "$JOB" in
-    "build android"|"build release"|"clean staging"|"clean out"|publish*) AREA=layer ;;
-    image|"build all"|flash*) AREA=both ;;
+    "build release"|"clean staging"|"clean out"|publish*) AREA=layer ;;
+    image|"build android"|"build all"|flash*) AREA=both ;;
     *) AREA=here ;;
 esac
 [[ -n $ROM_LOWER ]] || AREA=here
@@ -163,6 +178,14 @@ if [[ $EUID == 0 ]]; then
     mount -t overlay overlay \
         -o "redirect_dir=on,lowerdir=$ROM_LOWER,upperdir=$ROM_WORK/upper,workdir=$ROM_WORK/work" "$ROM_MOUNT"
     [[ $AREA != both ]] || mount --bind "$TOOLS" "$ROM_MOUNT/$ROM_TREE/frogger-build"
+    if [[ -n $SLOT_A_SOURCE && ( $CMD == build || $CMD == publish ) ]]; then
+        [[ -f $SLOT_A_SOURCE/ryukaeruos_FroggerPro.mk ]] || fail "Invalid Android checkout: $SLOT_A_SOURCE"
+        mount -o bind,ro "$SLOT_A_SOURCE" "$ROM_MOUNT/$ROM_TREE/device/nothing/FroggerPro"
+        if [[ $AREA == layer ]]; then
+            # Keep releases and site files in the persistent layer.
+            mount -o bind,ro "$TOOLS/build-and-publish.sh" "$ROM_MOUNT/$ROM_TREE/frogger-build/build-and-publish.sh"
+        fi
+    fi
     keep_env+=("RYUKAERU_TREE=$ROM_MOUNT/$ROM_TREE")
     as_owner bash "$SELF" "${ARGS[@]}"
     exit
@@ -236,6 +259,13 @@ prop()          { sed -n "s/^$1=//p" "$OUT/system/build.prop" "$OUT/product/etc/
 android_line()  { echo "Android $(prop ro.kaeru.version), build $(prop ro.build.version.incremental), from $OUT"; }
 version_line() {
     local tree=$ROOT/device/nothing/FroggerPro
+    if [[ -n $SLOT_A_SOURCE && -n $ROM_LOWER ]]; then
+        echo "Slot A source  $SLOT_A_SOURCE"
+        [[ $JOB != status ]] || tree=$SLOT_A_SOURCE
+    fi
+    if [[ -r $tree/apps/KaeruCommon/Android.bp ]]; then
+        echo "App version    $(sed -nE 's/.*"--version-name", "([^"]+)".*/\1/p' "$tree/apps/KaeruCommon/Android.bp")"
+    fi
     echo "ROM version    $(awk '$1 == "KAERU_VERSION" {print $3}' "$tree/ryukaeruos_FroggerPro.mk" 2>/dev/null)"
     git -C "$tree" log -1 --format='device tree    %h %s (%cs)' 2>/dev/null || true
 }
@@ -318,7 +348,14 @@ do_status() {
 }
 
 do_build() {
-    local clean_args=()
+    local clean_args=() release_args=()
+    if [[ -n $SLOT_A_SOURCE && -n $ROM_LOWER ]]; then
+        [[ $(git -C "$SLOT_A_SOURCE" rev-parse HEAD) == "$(git -C "$ROOT/device/nothing/FroggerPro" rev-parse HEAD)" ]] ||
+            fail "Mounted Android tree does not match $SLOT_A_SOURCE"
+        changes=$(git -C "$SLOT_A_SOURCE" status --porcelain)
+        [[ -z $changes ]] || fail "Android checkout has uncommitted changes"
+        release_args=(--source-versions)
+    fi
     (( ! CLEAN )) || clean_args=(--clean)
     case "$WHAT" in
         android)
@@ -327,12 +364,17 @@ do_build() {
             echo "Then: $OUT" ;;
         all)
             say "Plan: build the Android OTA, the standalone apps and the 55 GiB slot B image"
+            echo "Bundle: $BUILDS/RyuKaeru-FroggerPro-<run>/nethunter/"
             echo "Runs: combined-build-only.sh --nethunter --build ${clean_args[*]}"
             "$FB/combined-build-only.sh" --nethunter --check "${clean_args[@]}" ;;
         release)
             say "Plan: build a public release (ROM and apps) without uploading it"
-            echo "Raises the ROM and app version numbers; they are restored if the build fails."
-            echo "Runs: PUBLISH=0 build-and-publish.sh --build --no-dualboot -j ${JOBS:-$HALF}"
+            if (( ${#release_args[@]} )); then
+                echo "Uses the Android checkout's ROM and app versions without editing it."
+            else
+                echo "Increments the ROM and app versions for this release."
+            fi
+            echo "Runs: PUBLISH=0 build-and-publish.sh --build --no-dualboot ${release_args[*]} -j ${JOBS:-$HALF}"
             echo "Then: $RELEASES"
             "$FB/release.sh" --check-only ;;
     esac
@@ -346,7 +388,7 @@ do_build() {
     case "$WHAT" in
         android) FULL_CLEAN=$CLEAN gently bash "$FB/combined-build.sh" ;;
         all)     gently "$FB/combined-build-only.sh" --nethunter --build "${clean_args[@]}" ;;
-        release) env -u SKIP_BUILD PUBLISH=0 nice -n 19 taskset -c "0-$((HALF - 1))" bash "$FB/build-and-publish.sh" --build --no-dualboot -j "${JOBS:-$HALF}" ;;
+        release) env -u SKIP_BUILD PUBLISH=0 nice -n 19 taskset -c "0-$((HALF - 1))" bash "$FB/build-and-publish.sh" --build --no-dualboot "${release_args[@]}" -j "${JOBS:-$HALF}" ;;
     esac
     say "Build finished. Nothing was flashed or published."
 }
@@ -581,6 +623,13 @@ do_publish() {
         sed 's/^standalone-//' | grep -E '^[0-9]+(\.[0-9]+)+$' | sort -V | tail -n1 || true)
     [[ -n $version ]] || fail "No staged apps. Build them: $0 build release --go"
     apps=$RELEASES/standalone-$version
+    if [[ -n $SLOT_A_SOURCE && -n $ROM_LOWER ]]; then
+        local device=$ROOT/device/nothing/FroggerPro rom_version app_version
+        rom_version=$(awk '$1=="KAERU_VERSION" {print $3}' "$device/ryukaeruos_FroggerPro.mk")
+        app_version=$(sed -nE 's/.*"--version-name", "([^"]+)".*/\1/p' "$device/apps/KaeruCommon/Android.bp")
+        [[ $version == "$app_version" && ${rel##*/} == RyuKaeruOS-"$rom_version"-* ]] ||
+            fail "Staged files do not match ROM $rom_version and apps $app_version. Check build release first."
+    fi
     say "Plan: publish $WHAT to real users"
     if [[ $WHAT == rom ]]; then
         echo "ROM:  $rel"
