@@ -28,6 +28,7 @@
 #   --repair          verify: rewrite only the chunks that differ.
 #   --keep N          clean images: how many finished images to keep (default 2, minimum 1).
 #   --verify          image: do not build; check the GPT, filesystems and checksums of an image.
+#   BUILD_NUMBER=...  optional env override for Android builds (default: kaeru.<UTC timestamp>).
 #
 # Clean
 #   staging   m installclean: drop staged files, keep compiled objects
@@ -103,15 +104,23 @@ menu_pick() {
 }
 
 menu_bundle() {
-    local path
+    local entry path run label stamp size
     local -a paths=() names=()
-    for path in "$BUILDS"/RyuKaeru-FroggerPro-*/nethunter; do
-        [[ -f $path/SHA256SUMS && -f $path/LAYOUT.txt && ! -L $path ]] || continue
-        [[ $(<"$path/LAYOUT.txt") == ryu_linux ]] || continue
-        [[ $path != *$'\n'* && $path != *$'\e'* ]] || continue
-        paths=("$path" "${paths[@]}")
-        names=("${path%/nethunter}" "${names[@]}")
-    done
+    if [[ -d $BUILDS && ! -L $BUILDS ]]; then
+        while IFS= read -r -d '' entry; do
+            path=${entry#* }
+            [[ -f $path/SHA256SUMS && -f $path/LAYOUT.txt && ! -L $path ]] || continue
+            [[ $(<"$path/LAYOUT.txt") == ryu_linux ]] || continue
+            [[ $path != *$'\n'* && $path != *$'\e'* ]] || continue
+            run=$(basename "${path%/nethunter}")
+            stamp=$(date -r "$path/SHA256SUMS" '+%F %H:%M' 2>/dev/null || echo "unknown")
+            size=$(du -sh "$path" 2>/dev/null | cut -f1 || echo "?")
+            label="$run  ($stamp, $size)"
+            (( ${#paths[@]} != 0 )) || label="$label  [newest]"
+            paths+=("$path")
+            names+=("$label")
+        done < <(find "$BUILDS" -mindepth 2 -maxdepth 2 -type d -name nethunter -printf '%T@ %p\0' 2>/dev/null | sort -zrn)
+    fi
     if (( ! ${#paths[@]} )); then
         echo "No completed 55 GiB NetHunter bundles. Choose Build to create one."
         return 1
@@ -356,7 +365,7 @@ HALF=$(( ($(nproc) + 1) / 2 ))
 
 # ---------------------------------------------------------------- shared helpers
 busy_jobs() {
-    pgrep -af 'soong_ui --build-mode|mmdebstrap|fastboot .*flash |/(combined-build|combined-build-only|build-and-publish|build-standalone-apps|release|package-dualboot-release|flash-dualboot-clean|flash-lineage|sideload-ota|verify-ryu-linux|upload-r2-release|publish-fdroid-r2)\.sh' || true
+    pgrep -af 'soong_ui --build-mode|mmdebstrap|fastboot(\.exe)? .*flash |/(combined-build|combined-build-only|build-and-publish|build-standalone-apps|release|package-dualboot-release|flash-dualboot-clean|flash-lineage|sideload-ota|verify-ryu-linux|upload-r2-release|publish-fdroid-r2)\.sh' || true
 }
 require_idle() {
     local busy
@@ -472,15 +481,31 @@ select_slot_a() {   # this bootloader has refused a first set_active for no reas
 
 # ---------------------------------------------------------------- commands
 do_status() {
-    local dir image count=0
+    local dir image count=0 partials=0 memory disk log_file log_tail
     say "Running now"
     dir=$(busy_jobs)
     echo "${dir:-no build, flash or upload}"
+    say "Host and drive"
+    if [[ -n $ROM_LOWER ]]; then
+        if mountpoint -q "$ROM_LOWER" 2>/dev/null; then
+            echo "Project drive  $ROM_LOWER (mounted)"
+        else
+            echo "Project drive  $ROM_LOWER (NOT MOUNTED - unlock it before building or flashing)"
+        fi
+    fi
+    memory=$(awk '/^(MemTotal|SwapTotal)/ {s += $2} END {print int(s / 1048576)}' /proc/meminfo 2>/dev/null || echo "?")
+    disk=$(df -PB1G "$TOOLS" 2>/dev/null | awk 'NR == 2 {print $4}' || echo "?")
+    echo "Resources      $memory GiB memory+swap, $disk GiB free disk"
     say "Source"
     git -C "$TOOLS" log -1 --format='frogger-build  %h %s (%cs)' 2>/dev/null || echo "frogger-build: not a git checkout"
     version_line
     say "Android images ($OUT)"
     if [[ -s $OUT/vbmeta.img ]]; then android_line; else echo "not built"; fi
+    log_file=$(ls -t "$TOOLS"/logs/combined-build-*.log 2>/dev/null | head -n1 || true)
+    if [[ -n $log_file ]]; then
+        log_tail=$(grep -E 'build exit code' "$log_file" 2>/dev/null | tail -n1 || true)
+        echo "Latest log     $(basename "$log_file") ($(date -r "$log_file" '+%F %H:%M'))${log_tail:+ - $log_tail}"
+    fi
     say "Slot B images ($BUILDS), newest first"
     while IFS= read -r image; do
         BUNDLE=$(dirname "$image")
@@ -489,6 +514,8 @@ do_status() {
         count=$((count + 1))
     done < <(ls -t "$BUILDS"/RyuKaeru-FroggerPro-*/{nethunter,debian}/SHA256SUMS 2>/dev/null || true)
     (( count )) || echo "none"
+    while IFS= read -r -d '' _; do partials=$((partials + 1)); done < <(runs partial)
+    (( ! partials )) || echo "Incomplete     $partials partial run(s) (run 'clean partial' to reclaim space)"
     say "Staged releases ($RELEASES)"
     ls -1t "$RELEASES" 2>/dev/null | head -n 6 || echo "none"
 }
@@ -560,6 +587,7 @@ do_image() {
     "$FB/combined-build-only.sh" --nethunter --layout=ryu_linux --check --reuse-android
     dry_run_end
     confirm "BUILD IMAGE"
+    export RYUKAERU_MAIN="$SELF"
     gently "$FB/combined-build-only.sh" --nethunter --layout=ryu_linux --build --reuse-android
     say "Image finished. Nothing was flashed."
 }
@@ -712,10 +740,11 @@ do_clean() {
             confirm "CLEAN ${WHAT^^}"
             (
                 cd "$ROOT"
-                set +eu   # envsetup.sh and lunch do not support strict mode
+                ryukaeru_build_environment
+                set +euo pipefail   # envsetup.sh and lunch do not support strict mode
                 source build/envsetup.sh || exit 1
                 lunch ryukaeruos_FroggerPro-cp2a-user || exit 1
-                m "$goal"
+                gently m "$goal"
             ) || fail "m $goal failed" ;;
         partial|images)
             if (( GO )); then hold_lock; fi
