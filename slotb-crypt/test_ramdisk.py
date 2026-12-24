@@ -32,6 +32,12 @@ class Format(unittest.TestCase):
         with self.assertRaises(SystemExit):
             ramdisk.cpio({"lib": (stat.S_IFLNK | 0o777, "usr/lib"), "lib/x": (FILE, b"")})
 
+    def test_noncanonical_and_truncated_archives_are_refused(self):
+        archive = ramdisk.cpio({"one": (FILE, b"abc")})
+        for raw in (archive.replace(b"one\0", b"./x\0"), archive[:-1]):
+            with self.assertRaises(SystemExit):
+                ramdisk.read_cpio(raw)
+
     def test_merged_paths(self):
         for old, new in (("lib/a", "usr/lib/a"), ("./sbin/a", "usr/bin/a"), ("usr/sbin/a", "usr/bin/a"), ("usr/lib/a", "usr/lib/a")):
             self.assertEqual(ramdisk.merged(old), new)
@@ -56,6 +62,20 @@ class Packages(unittest.TestCase):
         for name in ramdisk.APPLETS + list(ramdisk.PROGRAMS):
             if name not in ("ash", "busybox", "dmsetup"):       # dmsetup is for the udev rules
                 self.assertRegex(text, rf"\b{re.escape(name)}\b", f"{name} is not used")
+
+
+@unittest.skipUnless(HW.is_dir(), "no kernel files here")
+class Modules(unittest.TestCase):
+    def test_real_module_dependencies_and_files(self):
+        modules, order = ramdisk.module_paths(HW)
+        self.assertGreater(len(order), 0)
+        self.assertEqual(len(order), len(set(Path(n).name for n in order)))
+        deps = dict(line.split(":", 1) for line in (modules / "modules.dep").read_text().splitlines())
+        seen = set()
+        for path in order:
+            self.assertGreater((modules / path).stat().st_size, 0)
+            self.assertTrue(set(deps[path].split()) <= seen, path)
+            seen.add(path)
 
 
 @unittest.skipUnless(APKS.is_dir() and HW.is_dir(), "no pinned packages or kernel files here")

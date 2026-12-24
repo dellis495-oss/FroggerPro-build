@@ -66,6 +66,11 @@ def verify_hashes(path):
     for name in sorted(wanted):
         image = path / name
         require(image.is_file() and not image.is_symlink() and image.stat().st_size, f"Missing or invalid {image}")
+        if name == "ryu_linux.simg":
+            packed, expanded = _layout.sparse_hashes(image)
+            require(packed == hashes[name], f"Checksum mismatch: {image}")
+            require(expanded == hashes["ryu_linux.img"], "sparse image differs from raw Linux root")
+            continue
         with image.open("rb") as stream:
             require(hashlib.file_digest(stream, "sha256").hexdigest() == hashes[name],
                     f"Checksum mismatch: {image}")
@@ -85,6 +90,9 @@ def identify(path):
         require(image.stat().st_size == RYU_LINUX_BYTES and
                 [(p["start"], p["size"]) for p in (boot, root)] == RYU_LINUX_PARTS,
                 f"ryu_linux image does not match the {RYU_LINUX_BYTES >> 30} GiB sda14 geometry")
+        # The boot scripts locate p2 by PARTUUID and need free space for LUKS2.
+        # A matching 55 GiB disk size alone also admits older, full-size ext4 roots.
+        list(_layout.repair_probes(image))
         require((path / "ryu_linux.img.chunks").is_file(), "Missing ryu_linux.img.chunks")
     with (path / "boot.img").open("rb") as f:
         header = f.read(1580)

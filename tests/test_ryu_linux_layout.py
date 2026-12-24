@@ -1,4 +1,5 @@
 """Offline tests for the 55 GiB ryu_linux slot b layout (no device, no donor image)."""
+import os
 import struct
 import subprocess
 import sys
@@ -52,6 +53,57 @@ class RyuLinuxLayout(unittest.TestCase):
                 with path.open("rb") as f:
                     self.assertEqual(layout.has_luks_header(f, 4096), want)
 
+    def test_repair_requires_a_known_plaintext_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "disk"
+            offset = layout.ROOT[0] * layout.BLOCK
+            with path.open("wb") as f:
+                f.write(layout.gpt_tables(layout.DISK_GUID)[0])
+                f.seek(offset + 1024)
+                sb = bytearray(256)
+                struct.pack_into("<I", sb, 4, layout.ROOT_FS_BLOCKS)
+                struct.pack_into("<I", sb, 24, 2)
+                sb[56:58] = b"\x53\xef"
+                sb[104:120] = uuid.UUID(layout.ROOT_ID).bytes
+                sb[120:129] = b"pmOS_root"
+                f.write(sb)
+                f.truncate(offset + 2**22 + layout.BLOCK)
+            probes = list(layout.repair_probes(path))
+            self.assertEqual([p[:2] for p in probes], [(0, 6), (layout.ROOT[0], 1025)])
+            with path.open("r+b") as f:
+                f.seek(offset + 2**22)
+                f.write(b"SKUL\xba\xbe")
+            with self.assertRaisesRegex(SystemExit, "encrypted bundle"):
+                list(layout.repair_probes(path))
+
+    def test_first_boot_rejects_invalid_ext4_geometry(self):
+        lib = FB / "slotb-crypt/lib.sh"
+        command = 'set -uo pipefail; . "$1"; blockdev() { echo "$capacity"; }; capacity=$3; has_room "$2"'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "metadata"
+            for blocks, log, high, length, ok in (
+                (1024, 2, 0, 1364, True), (1025, 2, 0, 1364, False),
+                (0, 2, 0, 1364, False), (1024, 1, 0, 1364, False),
+                (1024, 2, 1, 1364, False), (1024, 2, 0, 1363, False),
+            ):
+                data = bytearray(1364)
+                for at, value in ((1028, blocks), (1048, log), (1360, high)):
+                    struct.pack_into("<I", data, at, value)
+                path.write_bytes(data[:length])
+                result = subprocess.run(["bash", "-c", command, "test", lib, path, str(36 << 20)])
+                self.assertEqual(result.returncode == 0, ok, (blocks, log, high, length))
+
+    def test_header_read_errors_never_authorize_enrollment(self):
+        lib = FB / "slotb-crypt/lib.sh"
+        command = 'set -uo pipefail; . "$1"; cryptsetup() { return 1; }; root_state "$2"'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "truncated"
+            for size in (0, 5, 16389, (1 << 22) + 5):
+                with path.open("wb") as f:
+                    f.truncate(size)
+                state = subprocess.check_output(["bash", "-c", command, "test", lib, path], text=True)
+                self.assertEqual(state.strip(), "damaged")
+
     def test_gpt_tables_are_valid(self):
         start, end = layout.gpt_tables(uuid.uuid5(uuid.NAMESPACE_URL, "test"))
         self.assertEqual(len(start), 6 * layout.BLOCK)
@@ -93,7 +145,7 @@ class RyuLinuxLayout(unittest.TestCase):
         self.assertIn('if [[ $LAYOUT == super ]]; then\n    lp_args+=(', flash)
         verify = (FB / "verify-ryu-linux.sh").read_text()
         self.assertIn("Type REPAIR", verify)
-        pack = (FB.parents[2] / "ryu-linux/pack-boot-images.sh").read_text()
+        pack = (Path(os.environ.get("RYU_ROOT", FB.parents[2] / "ryu-linux")) / "pack-boot-images.sh").read_text()
         self.assertIn("PMOS_ROOT_UUID", pack)
         self.assertIn("VENDOR_DTB_SHA256", pack)
 
@@ -148,7 +200,7 @@ class RyuLinuxLayout(unittest.TestCase):
                 block += n
             self.assertEqual((at, block), (len(raw), 4096))
             self.assertEqual(bytes(out), img.read_bytes())
-            tool = FB.parent / "out/host/linux-x86/bin/simg2img"
+            tool = Path(os.environ.get("ANDROID_ROOT", FB.parent)) / "out/host/linux-x86/bin/simg2img"
             if tool.exists():
                 back = Path(tmp) / "back"
                 subprocess.run([tool, simg, back], check=True)

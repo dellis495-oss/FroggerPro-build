@@ -4,18 +4,21 @@
 # Slot b early boot (PID 1): start display and touch, unlock the root, start Linux.
 # Nothing here starts a shell, a login, USB networking or USB storage, and nothing is read
 # from the unsigned pmOS_boot partition.
+# PID 1 handles expected nonzero statuses (wrong passphrase, timeout, fsck).
+# Each critical step below must stop explicitly before handing over the root.
+set -euo pipefail
 PATH=/usr/bin
 export PATH
 . /ryu/lib.sh
 trap 'fail_screen "Linux could not start."' EXIT
 
-start_system
-load_modules /ryu/modules
-start_udev
-start_inputs
-wait_for_display
+start_system || fail_screen "Linux could not initialize its filesystems."
+load_modules /ryu/modules || fail_screen "Linux drivers could not be loaded."
+start_udev || fail_screen "Linux device discovery failed."
+start_inputs || fail_screen "Linux input could not start."
+wait_for_display || fail_screen "Linux display could not start."
 # Plugged in while off: stay dark until the owner touches the phone.
-! charger_mode || dark
+if charger_mode; then dark || fail_screen "Linux could not wake the display."; fi
 
 find_root || fail_screen "The Linux partition was not found."
 open_root "$P2" || fail_screen "Linux could not be unlocked."
@@ -24,5 +27,5 @@ P=
 check_root || fail_screen "The Linux files have errors that could not be repaired."
 mount_root || fail_screen "The Linux files could not be opened."
 map_android
-leave
+leave || fail_screen "Linux could not finish early boot."
 exec switch_root /sysroot /sbin/init
