@@ -59,7 +59,10 @@ SystemMaxUse=32M
 SystemKeepFree=128M
 SyncIntervalSec=30s
 JOURNAL
-printf 'UUID=%s / ext4 defaults 0 1\nUUID=%s /boot ext2 ro,nodev,nosuid,noexec 0 2\n' \
+# Debian normally uses the super layout, whose startup does not encrypt. But --debian with
+# --layout=ryu_linux is accepted and packs the encrypting startup (slotb-crypt), so the unsigned
+# pmOS_boot partition is left unmounted here as well. Nothing in Debian needs it.
+printf 'UUID=%s / ext4 defaults 0 1\nUUID=%s /boot ext2 ro,nodev,nosuid,noexec,noauto,nofail 0 0\n' \
     "$ROOT_ID" "$BOOT_ID" > "$r/etc/fstab"
 chroot "$r" /bin/sh -eu <<'GUEST'
 test "$(dpkg --print-architecture)" = arm64
