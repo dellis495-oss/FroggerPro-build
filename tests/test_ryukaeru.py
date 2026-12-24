@@ -240,6 +240,34 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn("Missing frogger-build helpers", bad.stderr)
 
+    def test_menu_bundle_orders_newest_first_with_label(self):
+        older = self.bundle("20261223T010000Z-AAAAAA", age=500)
+        newer = self.bundle("20261224T010000Z-BBBBBB", age=0)
+        result = self.run_it("menu", "--check", answer="2\n2\n1\n0")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("RyuKaeru-FroggerPro-20261224T010000Z-BBBBBB", result.stdout)
+        self.assertIn("[newest]", result.stdout)
+        self.assertEqual(self.calls(), [f"flash-dualboot-clean.sh --nethunter --ryu-dir {newer} --check"])
+        self.assertNotIn(str(older), self.calls()[0])
+
+    def test_status_reports_resources_partials_and_latest_log(self):
+        partial = self.fb / "local-builds/RyuKaeru-FroggerPro-20261224T030000Z-00000P/nethunter.partial"
+        partial.mkdir(parents=True)
+        logs = self.fb / "logs"
+        logs.mkdir()
+        (logs / "combined-build-20261224-0100-abc123.log").write_text("[ok] build exit code 0\n")
+        result = self.run_it("status")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("== Host and drive", result.stdout)
+        self.assertIn("Resources", result.stdout)
+        self.assertIn("1 partial run(s)", result.stdout)
+        self.assertIn("combined-build-20261224-0100-abc123.log", result.stdout)
+        self.assertIn("build exit code 0", result.stdout)
+
+    def test_busy_jobs_pattern_covers_wsl_fastboot_exe(self):
+        text = (FB / "ryukaeru.sh").read_text()
+        self.assertIn(r"fastboot(\.exe)? .*flash ", text)
+
     def test_dry_runs_change_nothing(self):
         self.bundle("A")
         self.release("1.0.6", "new", "1.0.5", "old")
