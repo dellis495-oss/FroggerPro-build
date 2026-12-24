@@ -217,6 +217,38 @@ if Path(__file__).with_name('reject').exists():
         ]
         self.assertEqual(steps, sorted(steps), log_w)
 
+    def test_release_refuses_an_unreadable_linux_root(self):
+        """An encrypted root is somebody's own disk, and identify() only accepts a plain ext4 one."""
+        fb = self.root / "frogger-build"
+        tools = self.root / "out/host/linux-x86/bin"
+        ryu = self.root / "ryu"
+        for folder in (fb, tools, ryu, self.root / "out/target/product/FroggerPro"):
+            folder.mkdir(parents=True)
+        script = fb / "package-dualboot-release.sh"
+        script.write_bytes((FB / script.name).read_bytes())
+        key = self.root / "key"
+        key.write_text("not a key")
+        for path, text in {
+            fb / "flash-lineage.sh": "exit 0",
+            tools / "lpmake": "exit 1",
+            tools / "avbtool": 'case $1 in extract_public_key) echo key > "$5"; sha1sum "$5" | cut -c1-40 > "$SUM" ;;\n'
+                               'info_image) echo "Rollback Index: 42"; echo "Flags: 0"; '
+                               'echo "Public key (sha1): $(cat "$SUM")" ;; esac',
+        }.items():
+            path.write_text("#!/bin/sh\n" + text + "\n")
+            path.chmod(0o755)
+        for name in bundle.IMAGES:
+            (ryu / f"{name}.img").write_bytes(bytes(32))
+        (fb / "dualboot_bundle.py").write_text(
+            "import sys\nassert sys.argv[-2] == '--directory' and sys.argv[1] == 'auto'\n"
+            "sys.exit('Slot B preflight failed: Invalid root filesystem')")
+        env = dict(os.environ, AVB_KEY=str(key), SUM=str(self.root / "sum"), TMPDIR=str(self.root))
+        result = subprocess.run(["bash", script, "--check", "--version", "1", "--ryu-dir", ryu], env=env,
+                                capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Invalid root filesystem", result.stderr)
+        self.assertIn("LOCK-GATE FAIL: ", result.stderr)
+
     def test_argument_guards(self):
         # No actual Android tree or device tools in this fixture.
         fb = self.root / "frogger-build"

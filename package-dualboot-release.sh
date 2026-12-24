@@ -98,6 +98,10 @@ if [ -f "$RYU_DIR/LAYOUT.txt" ] && [ "$(<"$RYU_DIR/LAYOUT.txt")" != super ]; the
     fail "$RYU_DIR uses the $(<"$RYU_DIR/LAYOUT.txt") layout; release bundles only support Linux inside super"
 fi
 
+# Checksums, GPT and a readable ext4 root: an encrypted root holds somebody's own files.
+python3 "$ROOT/frogger-build/dualboot_bundle.py" auto "$RYU_ROOT" "$ROOT/frogger-build/local-builds" \
+    --directory "$RYU_DIR" >/dev/null || fail "$RYU_DIR is not a complete, unencrypted Linux bundle"
+
 # Verify Slot B against the EXACT SAME pkmd.bin
 for p in boot init_boot vendor_boot dtbo pvmfw recovery vbmeta vbmeta_system vbmeta_vendor ryu-linux-rootfs; do
     [ -f "$RYU_DIR/$p.img" ] || fail "missing $RYU_DIR/$p.img"
