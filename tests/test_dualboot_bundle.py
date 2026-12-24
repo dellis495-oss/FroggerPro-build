@@ -63,6 +63,29 @@ class Dualboot(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Requested debian"):
                 bundle.main()
 
+    def mock_ramdisks(self, fb, tools):
+        unpack = tools / "unpack_bootimg"
+        unpack.write_text("""#!/bin/sh
+set -eu
+mkdir -p "$4"
+case "$2" in
+    */vendor_boot.img) echo vendor > "$4/vendor_ramdisk00" ;;
+    */init_boot.img) echo init > "$4/ramdisk" ;;
+    *) exit 1 ;;
+esac
+""")
+        unpack.chmod(0o755)
+        checker = fb / "slotb-crypt/ramdisk.py"
+        checker.parent.mkdir(exist_ok=True)
+        checker.write_text("""import sys
+from pathlib import Path
+assert sys.argv[1] == '--check'
+assert Path(sys.argv[2]).read_text().strip() == 'vendor'
+assert Path(sys.argv[3]).read_text().strip() == 'init'
+if Path(__file__).with_name('reject').exists():
+    sys.exit('legacy boot refused')
+""")
+
     def test_default_stops_before_devices(self):
         fb = self.root / "frogger-build"
         fb.mkdir()
@@ -86,6 +109,7 @@ class Dualboot(unittest.TestCase):
         stub(tools / "avbtool", 'echo "Rollback Index: 42"; for i in boot recovery vbmeta_system vbmeta_vendor dtbo init_boot pvmfw vendor_boot; do echo "Partition Name: $i"; done')
         for tool in ("adb", "fastboot", "lpmake"):
             stub(tools / tool, 'touch "$MARKER"; exit 1')
+        self.mock_ramdisks(fb, tools)
         marker = self.root / "device-operation"
         env = dict(os.environ, PATH=f"{tools}:/usr/bin:/bin", MARKER=str(marker))
         for distro in ("--debian", "--nethunter", "--alpine"):
@@ -111,6 +135,13 @@ class Dualboot(unittest.TestCase):
         self.assertIn("Active slot afterwards: b (Linux)", result.stdout)
         self.assertNotIn("ryu_rootfs", result.stdout)
 
+        (fb / "slotb-crypt/reject").touch()
+        refused = subprocess.run(["bash", script, "--nethunter", "--check"], env=env,
+                                 capture_output=True, text=True, timeout=4)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("legacy boot refused", refused.stderr)
+        self.assertFalse(marker.exists())
+
     def flash_with_partition(self, size, answer):
         """Run --flash against fake device tools; return (result, fastboot log)."""
         fb = self.root / "frogger-build"
@@ -127,6 +158,7 @@ class Dualboot(unittest.TestCase):
         (fb / "ryu_linux.simg").write_bytes(bytes(32))
         with (fb / "ryu_linux.img").open("wb") as image:
             image.truncate(55 * 2**30)
+        self.mock_ramdisks(fb, tools)
         log = self.root / "fastboot.log"
         log.write_text("")
         scripts = {

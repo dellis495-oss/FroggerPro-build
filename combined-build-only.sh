@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 # Local Android + standalone apps + Debian ARM64/Phosh. Never delegate to publishing or flashing.
 # Parse the entire job before any prompt. Edits during an interactive run must
 # never shift Bash's next read into the middle of another command.
@@ -87,6 +89,7 @@ else
 fi
 (( ! public )) || echo "Public image: no login, device keys, sensor calibration or vendor firmware inside"
 if [[ $layout == ryu_linux ]]; then
+    echo "Slot B uses LUKS2 enrollment on first boot. The bundle contains plaintext Linux data."
     echo "Slot b root: 55 GiB ryu_linux partition (sda14), nested GPT, Bluetooth DTB in vendor_boot"
 else
     echo "Slot b root: ryu_rootfs inside super (2,869 MiB)"
@@ -108,9 +111,23 @@ if [[ $(uname -m) != aarch64 ]]; then
     binfmt=/proc/sys/fs/binfmt_misc/qemu-aarch64
     grep -qx enabled "$binfmt" && grep -q '^flags: .*F' "$binfmt" || fail "Need enabled ARM64 binfmt with F flag"
 fi
+packer=$LINUX/pack-boot-images.sh
+if [[ $layout == ryu_linux ]]; then
+    packer=$FB/slotb-crypt/pack.sh
+    for tool in cmp readelf; do
+        command -v "$tool" >/dev/null || fail "Missing early boot tool: $tool"
+    done
+    bash -n "$packer"
+    for source in init early lib.sh unl0kr.conf modules.list ramdisk.py; do
+        [[ -s $FB/slotb-crypt/$source ]] || fail "Missing early boot file: $source"
+    done
+    export SLOTB_CRYPT_APKS=${SLOTB_CRYPT_APKS:-$(dirname "$LINUX")/slotb-crypt-apks}
+    (cd "$SLOTB_CRYPT_APKS" && sha256sum --quiet -c "$FB/slotb-crypt/packages.sha256") ||
+        fail "Missing or changed early boot packages in $SLOTB_CRYPT_APKS"
+fi
 req_files=(
     "$CFG"/{customize.sh,packages,brand.py,inputs.sh} "$DEBIAN_CFG"/{layout.py,boot.sha256,ryukaeru-tools.py}
-    "$LINUX/pack-boot-images.sh"
+    "$packer"
     "$LINUX/ryu-linux-base"/{install.sh,apps/ryu-control.py} "$AVB_KEY" "$DTBO" "$VENDOR_BOOT"
     "$HW"/{boot/boot.img,boot/initramfs-extra,usr/bin/qbootctl,lib/ld-musl-aarch64.so.1}
     "$HW/usr/lib/modules/$KVER/modules.dep" "$DEVICE"/{phoc.ini,ryu-adsp,froggerpro-wifi-init}
@@ -276,7 +293,11 @@ cp "$HW/boot/boot.img" "$WORK/export/boot.img"
 unset ROLLBACK_INDEX
 export PVMFW="$ROM_OUT/pvmfw.img"
 candidate=$RUN/$distro.partial
-bash "$LINUX/pack-boot-images.sh" "$WORK/export" "$candidate"
+if [[ $layout == ryu_linux ]]; then
+    bash "$packer" --build "$WORK/export" "$candidate"
+else
+    bash "$packer" "$WORK/export" "$candidate"
+fi
 if [[ $layout == ryu_linux ]]; then
     python3 "$FB/ryu_linux_layout.py" --assemble "$DONOR" "$WORK/root.ext4" "$candidate/ryu_linux.img"
     # Not img2simg: the bootloader writes its FILL chunks wrongly (ext4 bitmaps arrived as zeros).

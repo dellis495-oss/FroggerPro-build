@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import brand
 
-TOP = Path(__file__).resolve().parents[2]
+TOP = Path(os.environ.get("ANDROID_ROOT", Path(__file__).resolve().parents[2]))
 LINUX = Path(os.environ.get("RYU_ROOT", TOP.parents[1] / "ryu-linux"))
 BASE = LINUX / "ryu-linux-base"
 DEVICE = LINUX / "pmaports/device/downstream/device-nothing-froggerpro"

@@ -5,7 +5,8 @@
 set -euo pipefail
 
 test_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-controller="$test_dir/../../device/nothing/FroggerPro/security-modes/kaeru-mode.sh"
+controller="${MODES_DIR:-$test_dir/../../device/nothing/FroggerPro/security-modes}/kaeru-mode.sh"
+[[ -r $controller ]] || { echo "Missing $controller" >&2; exit 1; }
 source <(sed -n '/^guard_chain_active() {/,/^# Inbound unsolicited/{ /^# Inbound unsolicited/!p; }' "$controller")
 
 print_rules() {

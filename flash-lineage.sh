@@ -327,6 +327,9 @@ if "$ADB" get-state >/dev/null 2>&1; then
     [ -n "$adb_serial" ] && [ "$adb_serial" != unknown ] || fail "adb reported an unknown serial"
     [ -z "$SERIAL" ] || [ "$SERIAL" = "$adb_serial" ] || fail "adb device does not match ANDROID_SERIAL"
     SERIAL=$adb_serial
+    adb_product=$("$ADB" -s "$SERIAL" shell getprop ro.product.device | tr -d '\r') ||
+        fail "cannot identify Android device before reboot"
+    [[ ${adb_product,,} == froggerpro ]] || fail "connected phone is not FroggerPro"
     echo "  adb device found, rebooting to bootloader"
     "$ADB" -s "$SERIAL" reboot bootloader
 fi
@@ -344,10 +347,13 @@ for _ in $(seq 1 30); do
 done
 [ "${#candidates[@]}" -eq 1 ] || fail "no matching fastboot device found after waiting 60s"
 fb() { "$FB" -s "$SERIAL" "$@"; }
+PRODUCT=$(fb getvar product 2>&1 | tr -d '\r' | awk '/^product:/{print $2; exit}')
+[[ ${PRODUCT,,} == froggerpro ]] || fail "bootloader product mismatch"
 UNLOCKED=$(fb getvar unlocked 2>&1 | tr -d '\r' | awk '/unlocked:/{print $2; exit}')
 [ "$UNLOCKED" = yes ] || fail "bootloader is not unlocked (got '${UNLOCKED:-unknown}')"
 SLOT=$(fb getvar current-slot 2>&1 | tr -d '\r' | awk '/current-slot:/{print $2; exit}')
 [[ "$SLOT" = a || "$SLOT" = b ]] || fail "invalid current slot: '${SLOT:-unknown}'"
+[[ -z ${RYU_EXPECT_SLOT:-} || $SLOT == "$RYU_EXPECT_SLOT" ]] || fail "active slot changed before Android flash"
 echo "  device $SERIAL unlocked, current slot: $SLOT"
 
 if [ "$WIPE" -eq 0 ]; then
