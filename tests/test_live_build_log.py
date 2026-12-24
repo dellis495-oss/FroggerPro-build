@@ -20,6 +20,7 @@ class LiveLog(unittest.TestCase):
                 fb.mkdir()
                 script = fb / "combined-build.sh"
                 shutil.copy2(Path(__file__).resolve().parents[1] / script.name, script)
+                shutil.copy2(Path(__file__).resolve().parents[1] / "ryukaeru.sh", fb)
                 for name, body in (("git", "echo fixture"), ("ccache", "exit 0"), ("pgrep", "exit 1")):
                     tool = fb / name
                     tool.write_text("#!/bin/sh\n" + body + "\n")

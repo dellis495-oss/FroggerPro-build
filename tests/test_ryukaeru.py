@@ -194,6 +194,52 @@ class Ryukaeru(unittest.TestCase):
         self.assertEqual(self.calls(), [f"flash-dualboot-clean.sh --nethunter --ryu-dir {first} --check"] * 2)
         self.assertEqual(self.writes(), [])
 
+    def test_shared_android_environment(self):
+        script = """
+source "$1"
+ryukaeru_build_environment
+initial=$BUILD_NUMBER
+ryukaeru_build_environment
+[[ $initial == "$BUILD_NUMBER" ]] || exit 9
+bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_HARDEN $FROGGER_RECOVERY $FROGGER_GAPPS $BUILD_NUMBER"'
+"""
+        for supplied in ("", "kaeru.manual.123"):
+            result = subprocess.check_output(["bash", "-c", script, "test", self.fb / "ryukaeru.sh"],
+                                             env={"PATH": "/usr/bin:/bin", "BUILD_NUMBER": supplied}, text=True)
+            prefix = "1 /usr/bin/ccache RELEASE RELEASE true aera sandboxed "
+            self.assertTrue(result.startswith(prefix), result)
+            number = result[len(prefix):].strip()
+            if supplied:
+                self.assertEqual(number, supplied)
+            else:
+                self.assertRegex(number, r"^kaeru\.[0-9]{14}$")
+
+    def test_windows_bat_launcher(self):
+        raw = (FB / "ryukaeru.bat").read_bytes()
+        self.assertIn(b"\r\n", raw)
+        self.assertNotIn(b"\n", raw.replace(b"\r\n", b""))
+        text = raw.decode("ascii")
+        self.assertIn("SPDX-License-Identifier: GPL-3.0-only", text)
+        self.assertIn("^<reaper@reapingonline.org^>", text)
+        self.assertIn('"%SystemRoot%\\System32\\wsl.exe" -d kali-linux -u root -- /home/reaps/ryu/ryukaeru.sh %*', text)
+        self.assertIn("exit /b %errorlevel%", text)
+
+    def test_standalone_copy_delegates_or_fails_cleanly(self):
+        with tempfile.TemporaryDirectory() as td:
+            alone = Path(td) / "ryukaeru.sh"
+            shutil.copy2(FB / "ryukaeru.sh", alone)
+            alone.chmod(0o755)
+            target = Path(td) / "installed.sh"
+            self.script(target, '#!/bin/sh\necho "DELEGATED:$*"\n')
+            env = {"PATH": "/usr/bin:/bin", "RYUKAERU_INSTALLED": str(target)}
+            ok = subprocess.run(["bash", alone, "status", "--check"], env=env, capture_output=True, text=True, timeout=5)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertEqual(ok.stdout.strip(), "DELEGATED:status --check")
+            env["RYUKAERU_INSTALLED"] = str(Path(td) / "missing.sh")
+            bad = subprocess.run(["bash", alone, "status"], env=env, capture_output=True, text=True, timeout=5)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("Missing frogger-build helpers", bad.stderr)
+
     def test_dry_runs_change_nothing(self):
         self.bundle("A")
         self.release("1.0.6", "new", "1.0.5", "old")

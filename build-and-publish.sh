@@ -145,7 +145,8 @@ if [[ "${SKIP_BUILD:-0}" != 1 && "$DUALBOOT_ONLY" != 1 ]]; then
   say "Pre-flight packaging check (Blueprints, XMLs & dependencies)"
   python3 "$ROOT/device/nothing/FroggerPro/tools/check-kaeru-packaging.py"
 
-  export BUILD_NUMBER="kaeru.$(date -u +%Y%m%d%H%M%S)"
+  source "${RYUKAERU_MAIN:-$FB/ryukaeru.sh}"
+  ryukaeru_build_environment
   [[ -e "$APP_DIR/latest.json" ]] && die "apps $APP_VER already built in $APP_DIR; pass --apps <newer>"
 
   if (( ! SOURCE_VERSIONS )); then
@@ -167,11 +168,6 @@ if [[ "${SKIP_BUILD:-0}" != 1 && "$DUALBOOT_ONLY" != 1 ]]; then
 
   fi
   say "Apps version $APP_VER, versionCode $APP_CODE, build number $BUILD_NUMBER (apps-only=$APPS_ONLY, dualboot=$WITH_DUALBOOT)"
-  export RELEASE_TYPE=RELEASE KAERU_RELEASE_HARDEN=true
-  export FROGGER_RECOVERY=aera FROGGER_GAPPS=sandboxed
-  export USE_CCACHE=1
-  export CCACHE_EXEC=/usr/bin/ccache
-
   if [[ "$APPS_ONLY" != 1 ]]; then
     say "Building ROM ($BUILD_NUMBER, -j $JOBS)"
     bash "$FB/release.sh" --build -j "$JOBS"

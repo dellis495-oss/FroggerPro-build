@@ -5,7 +5,7 @@
 # One front door for building, imaging, flashing, cleaning and publishing RyuKaeruOS.
 # It calls the existing frogger-build scripts; their own preflights and prompts still apply.
 #
-#   ryukaeru.sh                             interactive menu (also: menu --check for previews only)
+#   ryukaeru.sh / ryukaeru.bat              interactive menu (also: menu --check for previews only)
 #   ryukaeru.sh status                      what is built, staged and running right now
 #   ryukaeru.sh build android|all|release   Android OTA | OTA + apps + 55 GiB image | versioned release
 #   ryukaeru.sh image                       55 GiB NetHunter Pro image for slot B, reusing built Android
@@ -44,10 +44,32 @@
 #
 # The whole file is parsed before it runs, so an edit cannot change a job that is under way.
 {
+# Android helpers source this entry point to reuse the same settings. Sourcing
+# must not start the menu, mount anything or change the caller's shell options.
+ryukaeru_build_environment() {
+    export USE_CCACHE=1 CCACHE_EXEC=/usr/bin/ccache
+    export RELEASE=RELEASE RELEASE_TYPE=RELEASE KAERU_RELEASE_HARDEN=true
+    export FROGGER_RECOVERY=aera FROGGER_GAPPS=sandboxed
+    if [[ -z ${BUILD_NUMBER:-} ]]; then
+        BUILD_NUMBER="kaeru.$(date -u +%Y%m%d%H%M%S)" || return 1
+    fi
+    export BUILD_NUMBER
+}
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
+
 set -euo pipefail
 
 SELF=$(readlink -f "${BASH_SOURCE[0]}")
 TOOLS=$(cd "$(dirname "$SELF")" && pwd)
+# A copy opened outside the source tree delegates to this PC's installed checkout.
+if [[ ! -f $TOOLS/combined-build-only.sh ]]; then
+    installed=${RYUKAERU_INSTALLED:-/home/reaps/ryu/ryukaeru.sh}
+    if [[ -x $installed && ! $SELF -ef $installed ]]; then
+        exec "$installed" "$@"
+    fi
+    echo "Missing frogger-build helpers. Run the installed RyuKaeru checkout." >&2
+    exit 1
+fi
 BUILDS=$TOOLS/local-builds
 OTA_URL=https://ota.reapingonline.org/ryukaeruos
 OWNER=$(stat -c %U "$SELF")
@@ -278,7 +300,7 @@ esac
 [[ -n $ROM_LOWER ]] || AREA=here
 
 keep_env=()
-for name in RYUKAERU_HOST ANDROID_SERIAL RYU_PASSWORD_HASH_FILE WSL_INTEROP WSL_DISTRO_NAME TERM; do
+for name in RYUKAERU_HOST BUILD_NUMBER ANDROID_SERIAL RYU_PASSWORD_HASH_FILE WSL_INTEROP WSL_DISTRO_NAME TERM; do
     [[ -z ${!name:-} ]] || keep_env+=("$name=${!name}")
 done
 as_owner() {
@@ -305,7 +327,9 @@ if [[ $EUID == 0 ]]; then
         mount -o bind,ro "$SLOT_A_SOURCE" "$ROM_MOUNT/$ROM_TREE/device/nothing/FroggerPro"
         if [[ $AREA == layer ]]; then
             # Keep releases and site files in the persistent layer.
-            mount -o bind,ro "$TOOLS/build-and-publish.sh" "$ROM_MOUNT/$ROM_TREE/frogger-build/build-and-publish.sh"
+            for helper in build-and-publish.sh release.sh; do
+                mount -o bind,ro "$TOOLS/$helper" "$ROM_MOUNT/$ROM_TREE/frogger-build/$helper"
+            done
         fi
     fi
     keep_env+=("RYUKAERU_TREE=$ROM_MOUNT/$ROM_TREE")
@@ -507,6 +531,9 @@ do_build() {
     dry_run_end
     require_idle
     confirm "BUILD ${WHAT^^}"
+    export RYUKAERU_MAIN="$SELF"
+    ryukaeru_build_environment
+    echo "Android build number: $BUILD_NUMBER"
     case "$WHAT" in
         android) FULL_CLEAN=$CLEAN gently bash "$FB/combined-build.sh" ;;
         all)     gently "$FB/combined-build-only.sh" --nethunter --build "${clean_args[@]}" ;;
