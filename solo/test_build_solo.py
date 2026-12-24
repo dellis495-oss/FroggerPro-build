@@ -29,6 +29,22 @@ class BuildSolo(unittest.TestCase):
             self.assertNotIn("not found", solo.run("debugfs", "-R", f"stat {keep}", img))
             solo.remove_android_switch(img)     # already gone: still fine
 
+    def test_encrypting_images_are_refused(self):
+        """Their startup only looks for a ryu_linux partition, which a solo phone does not have."""
+        with tempfile.TemporaryDirectory() as tmp:
+            img = Path(tmp) / "ryu_linux.img"
+            at = solo.L.ROOT[0] * solo.L.BLOCK
+            for blocks, refused in ((solo.L.ROOT_FS_BLOCKS, True), (solo.L.ROOT_BLOCKS, False)):
+                with img.open("wb") as f:
+                    f.truncate(at + 8192)
+                    f.seek(at + 1024 + 4)
+                    f.write(blocks.to_bytes(4, "little"))
+                if refused:
+                    with self.assertRaisesRegex((SystemExit, ValueError), "encrypt"):
+                        solo.refuse_encrypting(img)
+                else:
+                    solo.refuse_encrypting(img)
+
     def test_product_name(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "run" / "nethunter"
