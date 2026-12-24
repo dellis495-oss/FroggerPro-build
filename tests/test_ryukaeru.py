@@ -25,6 +25,7 @@ FASTBOOT = """#!/usr/bin/env bash
 shift 2
 echo "fastboot $*" >> "$FAKE/calls"
 case "$1 ${2:-}" in
+    "getvar product") echo "product: $(<"$FAKE/product")" >&2 ;;
     "getvar unlocked") echo "unlocked: yes" >&2 ;;
     "getvar current-slot") echo "current-slot: $(<"$FAKE/slot")" >&2 ;;
     "getvar partition-size:ryu_linux") echo "partition-size:ryu_linux: $(<"$FAKE/size")" >&2 ;;
@@ -64,7 +65,7 @@ class Ryukaeru(unittest.TestCase):
         (self.out / "vbmeta.img").write_text("7")
         (self.out / "system").mkdir()
         (self.out / "system/build.prop").write_text("ro.kaeru.version=1.0.6\n")
-        self.state(slot="a", size=hex(BYTES), **{"host.sh": "MIN_MEMORY_GIB=0 MIN_DISK_GIB=0\n"})
+        self.state(product="FroggerPro", slot="a", size=hex(BYTES), **{"host.sh": "MIN_MEMORY_GIB=0 MIN_DISK_GIB=0\n"})
 
     def script(self, path, text):
         path.write_text(text)
@@ -125,13 +126,35 @@ class Ryukaeru(unittest.TestCase):
         for args in (["status"], ["build", "android"], ["build", "all"], ["build", "release"], ["image"],
                      ["flash", "android"], ["flash", "linux"], ["flash", "both"], ["flash", "both", "--wipe"],
                      ["clean", "staging"], ["clean", "out"], ["clean", "partial"], ["clean", "images"],
-                     ["verify", "--repair"], ["publish", "rom"], ["publish", "apps"]):
+                     ["verify"], ["verify", "--repair"], ["publish", "rom"], ["publish", "apps"]):
             result = self.run_it(*args)
             self.assertEqual(result.returncode, 0, (args, result.stdout))
         self.assertEqual(self.writes(), [])
         allowed = {"--check", "--check-only", "--plan"}
         for call in self.calls():
             self.assertTrue(allowed & set(call.split()), call)
+
+    def test_explicit_check_and_slot_aliases(self):
+        self.bundle("A")
+        for side in ("A", "B", "both"):
+            result = self.run_it("flash", side, "--check")
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertTrue(self.calls()[-1].endswith("--check"))
+        self.assertNotEqual(self.run_it("flash", "B", "--check", "--go").returncode, 0)
+        self.assertEqual(self.writes(), [])
+
+    def test_clean_preview_creates_no_lock(self):
+        self.assertEqual(self.run_it("clean", "partial").returncode, 0)
+        self.assertFalse((self.fb / "local-builds").exists())
+
+    def test_refuse_wrong_or_missing_product(self):
+        self.bundle("A")
+        for product in ("unknown", "", "NotFroggerPro"):
+            self.state(product=product)
+            result = self.run_it("flash", "B", "--go", answer="FLASH LINUX")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Expected FroggerPro", result.stdout)
+        self.assertEqual(self.writes(), [])
 
     def test_go_needs_a_terminal_and_the_phrase(self):
         self.bundle("A")
@@ -206,7 +229,8 @@ class Ryukaeru(unittest.TestCase):
         path = self.bundle("A")
         result = self.run_it("flash", "both", "--wipe", "--go", answer="FLASH BOTH AND WIPE")
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(self.calls(), [f"flash-dualboot-clean.sh --nethunter --ryu-dir {path} --wipe --flash"])
+        base = f"flash-dualboot-clean.sh --nethunter --ryu-dir {path}"
+        self.assertEqual(self.calls(), [base + " --check", base + " --wipe --flash"])
 
     def test_busy_machine_stops_the_job(self):
         self.bundle("A")
@@ -215,15 +239,52 @@ class Ryukaeru(unittest.TestCase):
         self.assertIn("is running", result.stdout)
         self.assertEqual(self.calls(), [])
 
+    def test_legacy_layout_refused_for_both(self):
+        self.bundle("OLD", layout="super")
+        result = self.run_it("flash", "both", "--go", answer="FLASH BOTH")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("inside super", result.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_adb_wrong_device_never_reboots(self):
+        self.bundle("A")
+        self.script(self.fake / "bin/adb", """#!/bin/sh
+case "$*" in
+get-state) echo device ;;
+get-serialno) echo SER1 ;;
+"-s SER1 shell getprop ro.product.device") echo WrongPhone ;;
+*) echo "unexpected adb $*" >> "$FAKE/calls"; exit 1 ;;
+esac
+""")
+        result = self.run_it("flash", "B", "--go", answer="FLASH LINUX")
+        self.assertIn("Expected FroggerPro", result.stdout)
+        self.assertNotIn("unexpected adb", " ".join(self.calls()))
+
+    def test_public_placeholder_refused(self):
+        path = self.bundle("PUBLIC")
+        (path / "PUBLIC.txt").touch()
+        (self.fb / "solo").mkdir()
+        shutil.copy2(FB / "solo/login_slot.py", self.fb / "solo/login_slot.py")
+        marker = subprocess.check_output(["python3", self.fb / "solo/login_slot.py", "--empty"])
+        (path / "ryu_linux.simg").write_bytes(marker)
+        for side in ("B", "both"):
+            result = self.run_it("flash", side, "--go", answer="FLASH LINUX")
+            self.assertIn("needs login setup", result.stdout)
+            self.assertEqual(self.calls(), [])
+
     def test_clean_images_keeps_the_newest(self):
-        runs = [self.bundle(name, age=age).parent for name, age in (("C", 0), ("B", 100), ("A", 200))]
-        partial = self.fb / "local-builds/RyuKaeru-FroggerPro-P/nethunter.partial"
+        runs = [self.bundle("20261224T030000Z-00000" + name, age=age).parent for name, age in (("C", 0), ("B", 100), ("A", 200))]
+        partial = self.fb / "local-builds/RyuKaeru-FroggerPro-20261224T030000Z-00000P/nethunter.partial"
         partial.mkdir(parents=True)
+        decoy = partial.parent.parent / "RyuKaeru-FroggerPro-notes\nother"
+        decoy.mkdir()
+        self.assertNotEqual(self.run_it("clean", "images", "--keep", "18446744073709551616").returncode, 0)
         self.assertEqual(self.run_it("clean", "images", "--go", answer="DELETE 1").returncode, 0)
         self.assertEqual([r.exists() for r in runs], [True, True, False])
         self.assertTrue(partial.exists())
         self.assertEqual(self.run_it("clean", "partial", "--go", answer="DELETE 1").returncode, 0)
         self.assertFalse(partial.parent.exists())
+        self.assertTrue(decoy.exists())
         self.assertEqual([r.exists() for r in runs], [True, True, False])
 
     def test_publish_uploads_only_what_is_built(self):
