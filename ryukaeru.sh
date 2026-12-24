@@ -35,7 +35,7 @@
 # Clean
 #   staging   m installclean: drop staged files, keep compiled objects
 #   out       m clean: delete out/
-#   partial   delete slot B runs that never finished
+#   partial   delete slot B runs that never finished; keeps any with an OTA, apps or a root image
 #   images    delete finished slot B runs except the newest --keep N
 #   Nothing here touches releases/, R2, keys or the phone.
 #
@@ -105,12 +105,28 @@ menu_pick() {
     done
 }
 
+# The image used without --bundle. $1 is the frogger-build folder to load the picker from.
+newest_bundle() {
+    PYTHONDONTWRITEBYTECODE=1 python3 - "$1" "$BUILDS" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import dualboot_bundle
+try:
+    print(dualboot_bundle.select("nethunter", Path(sys.argv[1]), Path(sys.argv[2])))
+except (OSError, ValueError) as error:
+    sys.exit(str(error))
+PY
+}
+
 menu_bundle() {
-    local entry path run label stamp size
+    local entry path run label stamp size newest
     local -a paths=() names=()
     if [[ -d $BUILDS && ! -L $BUILDS ]]; then
+        newest=$(newest_bundle "$TOOLS" 2>/dev/null || true)
         while IFS= read -r -d '' entry; do
             path=${entry#* }
+            path=${path%/SHA256SUMS}
             [[ -f $path/SHA256SUMS && -f $path/LAYOUT.txt && ! -L $path ]] || continue
             [[ $(<"$path/LAYOUT.txt") == ryu_linux ]] || continue
             [[ $path != *$'\n'* && $path != *$'\e'* ]] || continue
@@ -118,10 +134,12 @@ menu_bundle() {
             stamp=$(date -r "$path/SHA256SUMS" '+%F %H:%M' 2>/dev/null || echo "unknown")
             size=$(du -sh "$path" 2>/dev/null | cut -f1 || echo "?")
             label="$run  ($stamp, $size)"
-            (( ${#paths[@]} != 0 )) || label="$label  [newest]"
+            [[ $path != "$newest" ]] || label="$label  [newest]"
             paths+=("$path")
             names+=("$label")
-        done < <(find "$BUILDS" -mindepth 2 -maxdepth 2 -type d -name nethunter -printf '%T@ %p\0' 2>/dev/null | sort -zrn)
+        # The order dualboot_bundle.select uses. A folder's own date changes when it is moved.
+        done < <(find "$BUILDS" -mindepth 3 -maxdepth 3 -type f -path '*/nethunter/SHA256SUMS' -printf '%T@ %p\0' 2>/dev/null |
+            LC_ALL=C sort -z -k1,1nr -k2r)
     fi
     if (( ! ${#paths[@]} )); then
         echo "No completed 55 GiB NetHunter bundles. Choose Build to create one."
@@ -417,17 +435,7 @@ confirm() {
     [[ $answer == "$1" ]] || fail "Not confirmed. Nothing was changed."
 }
 pick_bundle() {
-    [[ -n $BUNDLE ]] || BUNDLE=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$FB" "$ROOT" "$BUILDS" <<'PY'
-import sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-import dualboot_bundle
-try:
-    print(dualboot_bundle.select("nethunter", Path(sys.argv[2]), Path(sys.argv[3])))
-except (OSError, ValueError) as error:
-    sys.exit(str(error))
-PY
-    ) || fail "No finished NetHunter Pro image. Build one: $0 image --go"
+    [[ -n $BUNDLE ]] || BUNDLE=$(newest_bundle "$FB") || fail "No finished NetHunter Pro image. Build one: $0 image --go"
     BUNDLE=$(cd "$BUNDLE" 2>/dev/null && pwd -P) || fail "No such image directory: $BUNDLE"
     [[ $BUNDLE != *.partial ]] || fail "$BUNDLE never finished building"
 }
@@ -746,27 +754,43 @@ do_verify() {
     "$FB/verify-ryu-linux.sh" "$BUNDLE" --repair
 }
 
-# Slot B run directories, newest first: "finished" or "partial".
+# Why an unfinished run must stay, or nothing. Someone may have kept these on purpose.
+# A folder that cannot be read stays too.
+keep_reason() {
+    local found
+    found=$(find "$1" -mindepth 1 -maxdepth 2 \( -name '*.zip' -o -path "$1/apps" \) -print -quit) ||
+        { echo "cannot be read"; return; }
+    [[ -z $found ]] || { echo "holds an OTA or apps"; return; }
+    found=$(find "$1" -mindepth 1 -maxdepth 2 \( -name '*.corrupt-root' -o -name ryu-linux-rootfs.img \
+        -o -name ryu_linux.img -o -name ryu_linux.simg \) -print -quit) || { echo "cannot be read"; return; }
+    [[ -z $found ]] || echo "holds a root filesystem"
+}
+# Slot B run directories, newest first: "finished", "partial" or "kept" (unfinished, but see above).
+# The order comes from the build time in the name: moving or copying a run changes its date.
 runs() {
     local want=$1 dir state
     [[ -d $BUILDS && ! -L $BUILDS ]] || return 0
     while IFS= read -r -d '' dir; do
-        dir=${dir#* }
-        [[ ${dir##*/} =~ ^RyuKaeru-FroggerPro-[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9]{6}$ ]] || continue
+        [[ ${dir##*/} =~ ^RyuKaeru-FroggerPro-([0-9]{8})T([0-9]{2})([0-9]{2})([0-9]{2})Z-[A-Za-z0-9]{6}$ ]] || continue
+        date -u -d "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}:${BASH_REMATCH[3]}:${BASH_REMATCH[4]}" >/dev/null 2>&1 || continue
         [[ -d $dir && ! -L $dir ]] || continue
-        state=partial
-        [[ ! -s $dir/nethunter/SHA256SUMS && ! -s $dir/debian/SHA256SUMS ]] || state=finished
+        state=finished
+        if [[ ! -s $dir/nethunter/SHA256SUMS && ! -s $dir/debian/SHA256SUMS ]]; then
+            state=partial
+            [[ -z $(keep_reason "$dir") ]] || state=kept
+        fi
         [[ $state != "$want" ]] || printf '%s\0' "$dir"
-    done < <(find "$BUILDS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\0' | sort -zrn)
+    done < <(find "$BUILDS" -mindepth 1 -maxdepth 1 -type d -print0 | LC_ALL=C sort -zr)
 }
 do_clean() {
-    local targets=() goal dir
+    local targets=() kept=() goal dir
     case "$WHAT" in
         staging|out)
             goal=installclean
             [[ $WHAT == staging ]] || goal=clean
             say "Plan: m $goal in $ROOT"
-            [[ $WHAT == staging ]] || echo "DELETES $ROOT/out. The next Android build starts from nothing, and flashing needs these images."
+            [[ $WHAT == staging ]] || echo "DELETES $ROOT/out. The next Android build starts from nothing."
+            [[ $WHAT == staging ]] || echo "It also removes avbtool and lpmake, so every flash stops until Android is rebuilt."
             dry_run_end
             require_idle
             confirm "CLEAN ${WHAT^^}"
@@ -780,9 +804,15 @@ do_clean() {
             ) || fail "m $goal failed" ;;
         partial|images)
             if (( GO )); then hold_lock; hold_phone_lock; fi
-            if [[ $WHAT == partial ]]; then mapfile -d "" -t targets < <(runs partial)
+            if [[ $WHAT == partial ]]; then
+                mapfile -d "" -t targets < <(runs partial)
+                mapfile -d "" -t kept < <(runs kept)
             else mapfile -d "" -t targets < <(runs finished | tail -z -n +$(( ${KEEP:-2} + 1 ))); fi
             say "Plan: delete ${#targets[@]} slot B run(s) from $BUILDS"
+            if (( ${#kept[@]} )); then
+                echo "Kept: ${#kept[@]} unfinished run(s). Look inside before you delete one by hand."
+                for dir in "${kept[@]}"; do echo "$dir  kept: $(keep_reason "$dir")"; done
+            fi
             (( ${#targets[@]} )) || { echo "Nothing to delete."; return; }
             du -sh "${targets[@]}"
             dry_run_end
