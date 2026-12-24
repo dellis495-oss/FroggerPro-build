@@ -181,6 +181,7 @@ hdcp_qseecom_dlkm
 altmode-glink
 sync_fence
 msm_hw_fence
+hwmon
 qti_amoled_ecm
 qcom-rng
 msm_drm

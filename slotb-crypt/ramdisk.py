@@ -32,13 +32,13 @@ PROGRAMS = ("busybox", "cryptsetup", "dmsetup", "losetup", "e2fsck", "resize2fs"
             "udevadm", "make-dynpart-mappings", "unl0kr")
 UDEVD = "usr/lib/systemd/systemd-udevd"
 # The applets early and lib.sh use. No telnet, nc, getty, login or httpd.
-APPLETS = ("ash blockdev cat cp dd grep hexdump insmod kill killall killall5 mkdir mkfifo mount od poweroff reboot rm sed "
+APPLETS = ("ash blockdev cat cp dd grep head hexdump insmod kill killall killall5 mkdir mkfifo mount od poweroff reboot rm sed "
            "sleep sync tail timeout tr").split()
 DATA = ("usr/lib/udev/rules.d/10-dm.rules", "usr/lib/udev/rules.d/13-dm-disk.rules", "usr/lib/udev/rules.d/95-dm-notify.rules",
         "usr/lib/udev/rules.d/50-udev-default.rules", "usr/lib/udev/rules.d/60-evdev.rules",
         "usr/lib/udev/rules.d/60-input-id.rules", "usr/lib/udev/rules.d/80-libinput-device-groups.rules",
         "usr/lib/udev/rules.d/90-libinput-fuzz-override.rules", "usr/lib/udev/libinput-*",
-        "usr/share/libinput/10-generic-*.quirks", "usr/share/X11/xkb/rules/evdev", "usr/share/X11/xkb/keycodes/*",
+        "usr/share/unl0kr/unl0kr.conf", "usr/share/libinput/10-generic-*.quirks", "usr/share/X11/xkb/rules/evdev", "usr/share/X11/xkb/keycodes/*",
         "usr/share/X11/xkb/types/*", "usr/share/X11/xkb/compat/*",
         *(f"usr/share/X11/xkb/symbols/{n}" for n in ("us", "pc", "inet", "srvr_ctrl", "keypad", "altwin", "level3", "latin")))
 LINKS = {"bin": "usr/bin", "sbin": "usr/bin", "lib": "usr/lib", "usr/sbin": "bin"}
