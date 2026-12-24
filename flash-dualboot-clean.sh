@@ -343,7 +343,7 @@ sleep 3
 wait_fastboot
 
 echo "== [4/5] Wiping and flashing super (Android Slot A$([[ $LAYOUT == super ]] && echo ' + ryu_rootfs'))"
-fb erase super
+fb erase super || echo "  note: bootloader declined erase super; overwriting via flash super"
 fb flash super "$SUPER"
 
 if [[ $LAYOUT == ryu_linux ]]; then
