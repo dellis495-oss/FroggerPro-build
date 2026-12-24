@@ -108,8 +108,30 @@ backlight() {
         [ ! -w "$BL_POWER" ] || echo 4 > "$BL_POWER" || :
     else
         [ ! -w "$BL_POWER" ] || echo 0 > "$BL_POWER" || :
-        [ ! -w "$BACKLIGHT" ] || echo "$1" > "$BACKLIGHT" || :
+        if [ -w "$BACKLIGHT" ]; then
+            [ "$1" -gt 1 ] && echo "$(($1 - 1))" > "$BACKLIGHT" || :
+            echo "$1" > "$BACKLIGHT" || :
+        fi
     fi
+}
+
+# After dsi_panel_disable resets the RM69260 OLED IC, brightness writes made while the panel
+# is still off are dropped by sde_backlight. Re-apply brightness once DRM enables DSI-1.
+backlight_kick() {
+    (
+        n=0
+        while [ $n -lt 40 ]; do
+            for e in "$DRM_CLASS"/card*-DSI-*/enabled; do
+                [ -r "$e" ] && [ "$(cat "$e" 2>/dev/null)" = enabled ] && break 2
+            done
+            n=$((n + 1))
+            sleep 0.1
+        done
+        sleep 0.2
+        backlight "$BRIGHTNESS"
+        sleep 0.5
+        backlight "$BRIGHTNESS"
+    ) > /dev/null 2>&1 < /dev/null &
 }
 
 power_off() { log "power off"; sync; while :; do poweroff -f || :; sleep 60; done; }
@@ -147,6 +169,7 @@ ui_stop() {
 ui_show() {
     ui_stop
     backlight $BRIGHTNESS
+    backlight_kick
     $UI -m "$1" > /dev/null 2>&1 < /dev/null &
     UI_PID=$!
 }
@@ -181,6 +204,7 @@ ask() {
         ) > /dev/null 2>&1 &
         watcher=$!
         backlight $BRIGHTNESS
+        backlight_kick
         result=0
         P=$($UI -n -m "$1" 2>$RUN/ui.err < /dev/null) || result=$?
         { kill $watcher; wait $watcher; } 2>/dev/null || :
@@ -200,6 +224,7 @@ fail_screen() {
     P=
     ui_stop
     backlight $BRIGHTNESS
+    backlight_kick
     result=0
     timeout 300 $UI -m "$1 Type any letter and confirm to restart, or tap the power symbol to turn the phone off." > /dev/null 2>$RUN/ui.err < /dev/null || result=$?
     [ "$result" != 0 ] || restart
