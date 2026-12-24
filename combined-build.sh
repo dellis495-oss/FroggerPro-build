@@ -37,9 +37,8 @@ if [ -d "$DEV/branding/setupwizard-credits/res" ]; then
 fi
 
 cd "$TREE" || exit 5
-export USE_CCACHE=1 CCACHE_EXEC=/usr/bin/ccache RELEASE=RELEASE FROGGER_RECOVERY=aera FROGGER_GAPPS=sandboxed
-export RELEASE_TYPE=RELEASE KAERU_RELEASE_HARDEN=true
-export BUILD_NUMBER="${BUILD_NUMBER:-kaeru.$(date -u +%Y%m%d%H%M%S)}"
+source "${RYUKAERU_MAIN:-$TREE/frogger-build/ryukaeru.sh}"
+ryukaeru_build_environment
 ccache -M 50G >/dev/null || die "ccache setup failed"
 LOG=$(mktemp "$TREE/frogger-build/logs/combined-build-$(date +%Y%m%d-%H%M)-XXXXXX.log") || die "cannot open the build log"
 display=$LOG

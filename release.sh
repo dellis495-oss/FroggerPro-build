@@ -95,9 +95,8 @@ if [ "$DO_BUILD" -eq 1 ]; then
     fi
     (
         cd "$ROOT"
-        export RELEASE_TYPE=RELEASE
-        export KAERU_RELEASE_HARDEN=true
-        export BUILD_NUMBER="${BUILD_NUMBER:-kaeru.$(date -u +%Y%m%d%H%M)}"
+        source "${RYUKAERU_MAIN:-$ROOT/frogger-build/ryukaeru.sh}"
+        ryukaeru_build_environment
         set +u
         # shellcheck disable=SC1091
         source build/envsetup.sh

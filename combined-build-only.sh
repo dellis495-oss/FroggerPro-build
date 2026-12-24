@@ -208,8 +208,8 @@ fi
 (( public )) || { [[ $(wc -l < "$WORK/credential") == 1 ]] && grep -Eq '^\$6\$[./a-zA-Z0-9]{1,16}\$[./a-zA-Z0-9]{86}$' "$WORK/credential"; } || fail "Expected one SHA-512 crypt hash"
 exec > >(tee "$RUN/build.log") 2>&1
 if (( ! reuse )); then
-    export BUILD_NUMBER="kaeru.$(date -u +%Y%m%d%H%M%S)" RELEASE_TYPE=RELEASE KAERU_RELEASE_HARDEN=true
-    export FROGGER_RECOVERY=aera FROGGER_GAPPS=sandboxed
+    source "${RYUKAERU_MAIN:-$FB/ryukaeru.sh}"
+    ryukaeru_build_environment
     python3 "$TOP/device/nothing/FroggerPro/tools/check-kaeru-packaging.py"
     FULL_CLEAN=$clean SKIP_INSTALLCLEAN=1 bash "$FB/combined-build.sh" || fail "Android build failed"
     ota=$(bash "$FB/select-built-ota.sh" "$ROM_OUT")
