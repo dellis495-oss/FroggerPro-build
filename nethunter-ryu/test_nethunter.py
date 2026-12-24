@@ -812,6 +812,7 @@ class NetHunterTests(unittest.TestCase):
             'env_u32("RYU_VSID", VOICEMMODE1)',
             'env_u32("RYU_TX_CH", 2)',
             'env_u32("RYU_VOICE_VOL", 0)',
+            'speaker ? env_u32("RYU_SPEAKER_DKV", HANDSET) : HANDSET',
             'set_agm_stream_metadata_type(mixer, dev, "ZERO", STREAM_PCM)',
             "set_vsid(mixer, PCM_RX, vsid)",
             "set_vsid(mixer, PCM_TX, vsid)",
@@ -821,6 +822,12 @@ class NetHunterTests(unittest.TestCase):
             "configure_mfc(mixer, PCM_RX, STREAM_PCM,",
             "/usr/local/bin/ryu-audio-output speaker",
             "-D 100 -C -d 101 -i CODEC_DMA-LPAIF_RXTX-TX-3",
+            "while (!want_quit && want_mode >= 0)",
+            "mixer_close(mixer);",
+            "usleep(200000);",
+            "mixer = mixer_open(CARD);",
+            "for (int attempt = 0; attempt < 3 && !want_quit; attempt++)",
+            "if (mixer) {",
         ):
             self.assertIn(token, voice_c)
         # RX MFC must run after Steps A-C (set_voice_cal_keys) and before pcm_start.
@@ -906,6 +913,7 @@ class NetHunterTests(unittest.TestCase):
                 lines = log.read_text().splitlines()
                 self.assertEqual(lines[-2], "out speaker")
                 self.assertIn("-d 101 -i CODEC_DMA-LPAIF_RXTX-TX-3 -dkv 0xA3000004", lines[-1])
+
 
 
 if __name__ == "__main__":
