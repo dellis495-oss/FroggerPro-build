@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import brand
 
-TOP = Path(__file__).resolve().parents[2]
+TOP = Path(os.environ.get("ANDROID_ROOT", Path(__file__).resolve().parents[2]))
 FB = Path(__file__).resolve().parents[1]
 LINUX = Path(os.environ.get("RYU_ROOT", TOP.parents[1] / "ryu-linux"))
 BASE = LINUX / "ryu-linux-base"
@@ -487,7 +487,7 @@ class NetHunterTests(unittest.TestCase):
         import struct
 
         tool = FB / "nethunter-ryu/hw/rootfs/usr/local/sbin/ryu-slotctl"
-        bak_dir = FB / "dualboot-45g/backup-gpt-slotb-20261217"
+        bak_dir = Path(os.environ.get("RYU_GPT_FIXTURE", FB / "dualboot-45g/backup-gpt-slotb-20261217"))
         if not (bak_dir / "sde_gpt_primary.bin").exists():
             self.skipTest("GPT backup fixture not present")
         loader = importlib.machinery.SourceFileLoader("ryu_slotctl", str(tool))

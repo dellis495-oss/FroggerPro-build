@@ -80,6 +80,21 @@ RYU_LINUX_BYTES=$(python3 "$(dirname "${BASH_SOURCE[0]}")/ryu_linux_layout.py" -
 RYU_LINUX_GIB=$((RYU_LINUX_BYTES >> 30))
 ok "$LINUX_NAME: image checksums, GPT and boot/root UUIDs verified (layout $LAYOUT)"
 echo "  Slot B bundle: $RYU_DIR"
+if [[ $LAYOUT == ryu_linux ]]; then
+    # Geometry alone cannot prove that first boot will enroll LUKS.
+    (
+        scratch=$(mktemp -d)
+        trap 'rm -rf -- "$scratch"' EXIT
+        unpack=$ROOT/out/host/linux-x86/bin/unpack_bootimg
+        "$unpack" --boot_img "$RYU_DIR/vendor_boot.img" --out "$scratch/vendor" >/dev/null
+        "$unpack" --boot_img "$RYU_DIR/init_boot.img" --out "$scratch/init" >/dev/null
+        shopt -s nullglob
+        fragments=("$scratch/vendor"/vendor_ramdisk[0-9]*)
+        (( ${#fragments[@]} == 1 )) || fail "Expected one slot B vendor ramdisk"
+        python3 "$(dirname "${BASH_SOURCE[0]}")/slotb-crypt/ramdisk.py" --check \
+            "${fragments[0]}" "$scratch/init/ramdisk"
+    )
+fi
 # A public image has no password until solo/set-login.sh writes one into the owner's copy.
 needs_password() { [[ -f $1/PUBLIC.txt ]] && LC_ALL=C grep -aqm1 'RYU-LOGIN-SLOT-' "$1/ryu_linux.simg"; }
 if needs_password "$RYU_DIR"; then
@@ -193,9 +208,9 @@ if "$ADB" get-state >/dev/null 2>&1; then
     [ -n "$adb_serial" ] && [ "$adb_serial" != unknown ] || fail "adb returned unknown serial"
     [ -z "$SERIAL" ] || [ "$SERIAL" = "$adb_serial" ] || fail "adb device does not match ANDROID_SERIAL"
     SERIAL="$adb_serial"
-    # Sideload mode has no shell, so its model is unknown here; the bootloader check below decides.
-    adb_info="$("$ADB" devices -l | awk -v s="$SERIAL" '$1 == s')"
-    [[ $adb_info != *product:* || ${adb_info,,} == *froggerpro* ]] || fail "connected phone is not FroggerPro: $adb_info"
+    adb_product=$("$ADB" -s "$SERIAL" shell getprop ro.product.device | tr -d '\r') ||
+        fail "cannot identify Android device before reboot"
+    [[ ${adb_product,,} == froggerpro ]] || fail "connected phone is not FroggerPro"
     echo "  adb device $SERIAL found, rebooting to bootloader..."
     "$ADB" -s "$SERIAL" reboot bootloader
 fi
@@ -213,14 +228,14 @@ done
 fb() { "$FB" -s "$SERIAL" "$@"; }
 
 PRODUCT="$(fb getvar product 2>&1 | tr -d '\r' | awk '/product:/{print $2; exit}')"
-[[ ${PRODUCT,,} == *froggerpro* ]] || fail "bootloader reports product '${PRODUCT:-none}', not FroggerPro"
+[[ ${PRODUCT,,} == froggerpro ]] || fail "bootloader reports product '${PRODUCT:-none}', not FroggerPro"
 UNLOCKED="$(fb getvar unlocked 2>&1 | tr -d '\r' | awk '/unlocked:/{print $2; exit}')"
 [ "$UNLOCKED" = yes ] || fail "bootloader is not unlocked (got '${UNLOCKED:-unknown}')"
 TARGET_ACTIVE=a
 [ "$BOOT_LINUX" -eq 1 ] && TARGET_ACTIVE=b
 if [[ $LAYOUT == ryu_linux ]]; then
     part_size="$(fb getvar partition-size:ryu_linux 2>&1 | tr -d '\r' | awk '/partition-size:ryu_linux:/{print $2; exit}')"
-    [[ -n $part_size && $((part_size)) -eq $RYU_LINUX_BYTES ]] \
+    [[ $part_size =~ ^(0[xX][a-fA-F0-9]{1,16}|[1-9][0-9]{0,17})$ && $((part_size)) -eq $RYU_LINUX_BYTES ]] \
         || fail "phone has no $RYU_LINUX_GIB GiB ryu_linux partition (got '${part_size:-none}'); repartition first (dualboot-45g/grow-55g/README.md)"
 fi
 
