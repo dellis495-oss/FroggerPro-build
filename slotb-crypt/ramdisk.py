@@ -288,7 +288,7 @@ def check(vendor, init):
         require(name not in names, f"vendor_boot contains {name}")
     listed = tree["ryu/modules"][1].decode().split()
     require({n for n in names if n.endswith(".ko")} == {Path(n).name for n in listed}, "module list and files differ")
-    for name in ("msm_drm.ko", "focaltech_fts.ko", "spi-msm-geni.ko", "qti-fixed-regulator.ko", "ufs_qcom.ko"):
+    for name in ("msm_drm.ko", "qcom-amoled-regulator.ko", "focaltech_fts.ko", "spi-msm-geni.ko", "qti-fixed-regulator.ko", "ufs_qcom.ko"):
         require(name.replace("_", "-") in {n.replace("_", "-") for n in names}, f"vendor_boot has no {name}")
     print(f"Early boot OK: {len(tree)} files, {len(listed)} modules, no telnet, no login, no second stage")
 

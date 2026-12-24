@@ -150,6 +150,7 @@ qcom-vadc-common
 qcom-spmi-adc5-gen3
 # Display and touch for the passphrase screen, in the order the running phone loaded them (2026-12-23).
 qti-fixed-regulator
+qcom-amoled-regulator
 spi-msm-geni
 touchpanel_event_notify
 gh_mem_notifier
@@ -163,6 +164,8 @@ qcom_va_minidump
 qcom_q6v5_pas
 qts
 ipclite
+smp2p
+qsee_ipc_irq_bridge
 qseecom_proxy
 msm-mmrm
 nt_display_notifier
@@ -172,9 +175,12 @@ smcinvoke_dlkm
 smmu_proxy_dlkm
 hapticdrv
 bootinfo
+drm_dp_aux_bus
 drm_display_helper
 hdcp_qseecom_dlkm
 altmode-glink
 sync_fence
 msm_hw_fence
+qti_amoled_ecm
+qcom-rng
 msm_drm
