@@ -1098,5 +1098,19 @@ class NetHunterTests(unittest.TestCase):
         self.assertEqual(sent_sigs, [__import__("signal").SIGUSR2])
 
 
+    def test_obsidian_emerald_branding_and_gtk_scoping(self):
+        """Unified Obsidian+Emerald accent, scoped Console VTE padding, and Kaeru OSINT naming."""
+        cfg = FB / "nethunter-ryu"
+        bp = (cfg / "brand.py").read_text()
+        self.assertIn("accent-color='green'", bp)
+        self.assertIn('title="RyuKaeru · Kaeru OSINT"', bp)
+        gtk_css = (cfg / "hw/rootfs/etc/skel/.config/gtk-4.0/gtk.css").read_text()
+        self.assertIn("kgx-terminal vte-terminal", gtk_css)
+        self.assertNotIn("\nvte-terminal {", gtk_css)
+        charger = (cfg / "hw/rootfs/usr/libexec/ryu-charger").read_text()
+        self.assertIn("#3ddc84", charger)
+        self.assertNotIn("#9fe8b4", charger)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ done
 for icon in icons/*.svg; do
     install -Dm644 "$icon" "$root/usr/share/ryukaeru/icons/${icon##*/}"
 done
+install -Dm644 ryukaeru-gtk4.css "$root/usr/share/ryukaeru/ryukaeru-gtk4.css"
 install -Dm644 flathub.flatpakrepo "$root/usr/share/ryukaeru/flathub.flatpakrepo"
 install -Dm644 flathub.flatpakrepo "$root/etc/flatpak/remotes.d/flathub.flatpakrepo"
 install -Dm644 ryukaeru-folders.desktop "$root/etc/xdg/autostart/ryukaeru-folders.desktop"

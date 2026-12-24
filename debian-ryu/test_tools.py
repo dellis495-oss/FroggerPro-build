@@ -34,3 +34,20 @@ class Tools(unittest.TestCase):
         with patch.object(subprocess, "run", side_effect=FileNotFoundError("Missing")):
             for name in tools["PANELS"]:
                 self.assertIn("Missing", tools["report"](name))
+
+    def test_ui_polish_helpers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            present = Path(tmp) / "user"
+            present.write_text("")
+            self.assertEqual(tools["app_store_subtitle"](present), "Software and Flathub")
+            self.assertEqual(tools["app_store_subtitle"](Path(tmp) / "absent"), "Install apps from Kali")
+        ok = subprocess.CompletedProcess(["ryu-layout", "apply"], 0, "12 apps in 4 folders\n", "")
+        self.assertEqual(tools["layout_result_message"](ok), "12 apps in 4 folders")
+        fail = subprocess.CompletedProcess(["ryu-layout", "restore"], 1, "", "line1\ndetails here\n")
+        self.assertEqual(tools["layout_result_message"](fail), "details here")
+        empty_fail = subprocess.CompletedProcess(["ryu-layout", "restore"], 1, "", "")
+        self.assertEqual(tools["layout_result_message"](empty_fail), "Could not update the grid")
+        src = Path(__file__).with_name("ryukaeru-tools.py").read_text()
+        self.assertIn("Report copied", src)
+        self.assertIn("ryukaeru-gtk4.css", src)
+        self.assertIn("FORCE_DARK", src)

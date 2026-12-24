@@ -135,7 +135,7 @@ def ui():
 
     Gtk.init()
     style = Gtk.CssProvider()
-    style.load_from_data(b"window{background:#000;color:#9fe8b4;}.level{font-size:72px;font-weight:300;}"
+    style.load_from_data(b"window{background:#000;color:#3ddc84;}.level{font-size:72px;font-weight:300;}"
                          b".hint{color:#8a8a8a;}")
     Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), style, 800)
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, valign=Gtk.Align.CENTER)

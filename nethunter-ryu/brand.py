@@ -49,7 +49,8 @@ def application(name, text):
         if 'icon_name="ryukaeru"' not in text or "RyuKaeru NetHunter Pro · FroggerPro" not in text:
             raise ValueError("RyuHeart dashboard changed, review branding")
     elif name == "kaeru-osint":
-        text = text.replace('title="KaeruOSINT"', 'title="RyuKaeru · KaeruOSINT"')
+        text = text.replace('title="Kaeru OSINT"', 'title="RyuKaeru · Kaeru OSINT"')
+        text = text.replace('title="KaeruOSINT"', 'title="RyuKaeru · Kaeru OSINT"')
     if name != "ryu-pair":
         compile(text, name, "exec")
     return text
@@ -153,6 +154,7 @@ def install(root, assets):
     schema = root / "usr/share/glib-2.0/schemas/99_ryukaeru.gschema.override"
     schema.write_text(f"""[org.gnome.desktop.interface]
 color-scheme='prefer-dark'
+accent-color='green'
 show-battery-percentage=true
 [org.gnome.Console]
 font-scale=0.6
