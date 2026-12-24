@@ -113,10 +113,11 @@ class MobileTests(unittest.TestCase):
                 ("kali-nmap", ["kali-network-information"], "Recon"),
                 ("kali-aircrack-ng", ["kali-wifi-credential-access"], "Wireless"),
                 ("kali-hashcat", ["kali-password-cracking"], "Passwords"),
-                ("dk.gqrx.gqrx", ["kali-radio-frequency"], "Radio"),
+                ("dk.gqrx.gqrx", ["kali-radio-frequency"], "Wireless"),
+                ("kali-ghidra", ["kali-reverse-engineering"], "Reversing"),
                 ("kali-dvwa-start", ["kali-laboratories"], "Servers"),
                 ("kali-dvwa-stop", ["kali-system-services"], "Servers"),
-                ("kali-www", ["kali-kali-offsec-links"], "Reference"),
+                ("kali-www", ["kali-kali-offsec-links"], "Recon"),
                 ("kali-new", ["kali-not-known-yet"], "Kali")):
             self.assertEqual(classify(app + ".desktop", categories), folder, app)
 
@@ -156,3 +157,66 @@ class MobileTests(unittest.TestCase):
             repo = (root / "etc/flatpak/remotes.d/flathub.flatpakrepo").read_text()
             self.assertIn("Url=https://dl.flathub.org/repo/", repo)
             self.assertIn("GPGKey=", repo)
+
+    def test_layout_consolidation_order_and_restore(self):
+        layout = runpy.run_path(str(MOBILE / "ryu-layout"))
+        self.assertLessEqual(len(layout["GROUPS"]), 15)
+        hidden = {
+            line.strip() for line in (MOBILE.parent / "tools/hidden-desktops").read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        }
+        self.assertEqual(set(layout["INDEX"]).intersection(hidden), set())
+        # Canonical GROUPS order + categories/excluded-apps cleared on new folders.
+        class Settings(dict):
+            def get_strv(self, key):
+                return list(self.get(key, []))
+        config = {"custom": Settings(apps=["x.desktop"]),
+                  "ryukaeru-kali": Settings(apps=["kali-tweaks.desktop"])}
+        parent = Settings({"folder-children": ["custom", "ryukaeru-kali"]})
+        layout["update_folders"](
+            {"Daily": ["org.gnome.Calls.desktop"], "Kali": ["kali-tweaks.desktop"]},
+            parent.get_strv("folder-children"),
+            lambda key: config.setdefault(key, Settings()),
+            parent,
+            {"kali-tweaks.desktop"},
+            lambda obj, key, value: obj.update({key: value}),
+        )
+        self.assertEqual(parent["folder-children"], ["custom", "ryukaeru-daily", "ryukaeru-kali"])
+        self.assertEqual(config["ryukaeru-daily"]["categories"], [])
+        self.assertEqual(config["ryukaeru-daily"]["excluded-apps"], [])
+        # restore_controls resets cleanly when before-folders.json is missing.
+        reset_keys = []
+        obj = types.SimpleNamespace(reset=reset_keys.append)
+        with tempfile.TemporaryDirectory() as tmp:
+            layout["restore_controls"]([(obj, "folder-children"), (obj, "scale-to-fit")],
+                                       Path(tmp) / "missing.json", lambda *_: None)
+        self.assertEqual(reset_keys, ["folder-children", "scale-to-fit"])
+
+    def test_android_confirm_ux_and_closed_guard(self):
+        mod = load_android_confirm()
+        app, page, confirm, cancel = FakeApp(), FakeWidget(), FakeWidget(), FakeWidget()
+        spinner = types.SimpleNamespace(
+            visible=False, started=False,
+            set_visible=lambda v: setattr(spinner, "visible", v),
+            start=lambda: setattr(spinner, "started", True),
+            stop=lambda: setattr(spinner, "started", False),
+        )
+        closed = [False]
+        def fake_run(cmd, **kwargs):
+            self.assertFalse(cancel.sensitive)
+            self.assertTrue(spinner.started and spinner.visible)
+            closed[0] = True
+            return subprocess.CompletedProcess(cmd, 1, "", "cancelled")
+        mod["start_switch"](app, page, confirm, cancel=cancel, spinner=spinner,
+                            is_closed=lambda: closed[0], run=fake_run,
+                            thread=lambda target: types.SimpleNamespace(start=target))
+        # Window closed before finish(): app.release() still runs, widgets untouched.
+        self.assertEqual(app.held, 0)
+        self.assertFalse(confirm.sensitive)
+        src = (MOBILE / "ryu-android-confirm").read_text()
+        self.assertIn("app.get_active_window()", src)
+        self.assertIn("kaeru-android.svg", src)
+        self.assertIn("FORCE_DARK", src)
+        self.assertIn("ryukaeru-gtk4.css", src)
+        self.assertIn("Invalid package name.", (MOBILE / "ryu-app-store").read_text())
+        self.assertIn("42 GB free needed", (MOBILE.parent / "tools/kali-full-tools").read_text())

@@ -61,7 +61,7 @@ ask() {
     say "This is basic NetHunter Pro: the phone tools and the main Wi-Fi and network tools."
     say ""
     say "Install the full Kali toolset now?"
-    say "  - about 2,800 more packages and 30 GB; use Wi-Fi and plug in the charger"
+    say "  - about 2,800 more packages (~30 GB installed, 42 GB free needed); use Wi-Fi and plug in the charger"
     say "  - runs in the background and continues after a restart"
     say "  - server programs it brings (SSH, Apache, ...) stay switched off"
     say ""
