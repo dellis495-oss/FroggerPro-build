@@ -50,6 +50,10 @@ disconnects. LightDM should remain disabled while phosh.service owns the display
 The screen turns off and locks after 2 minutes without use. It does not dim first, and the
 phone does not suspend on AC or battery. The disk stays unlocked until the phone is turned
 off. Per-user settings override image defaults.
+The lock does not wait for the screen to go off, so a failed screen-off still locks. Phosh has no
+setting that locks when idle but leaves the screen on. If the display ever crashes when it goes
+off, `gsettings set org.gnome.desktop.session idle-delay 0` stops both; then lock by hand with
+`loginctl lock-session`, which leaves the screen on. `slotb-crypt/phone-test.sh` has a check.
 Automatic brightness is off because the light sensor reads 0 lux, which held the screen near 12%.
 
 To distinguish a reboot from a shell restart, compare the boot ID in
