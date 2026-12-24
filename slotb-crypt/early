@@ -1,0 +1,28 @@
+#!/bin/busybox ash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# Slot b early boot (PID 1): start display and touch, unlock the root, start Linux.
+# Nothing here starts a shell, a login, USB networking or USB storage, and nothing is read
+# from the unsigned pmOS_boot partition.
+PATH=/usr/bin
+export PATH
+. /ryu/lib.sh
+trap 'fail_screen "Linux could not start."' EXIT
+
+start_system
+load_modules /ryu/modules
+start_udev
+start_inputs
+wait_for_display
+# Plugged in while off: stay dark until the owner touches the phone.
+! charger_mode || dark
+
+find_root || fail_screen "The Linux partition was not found."
+open_root "$P2" || fail_screen "Linux could not be unlocked."
+# shellcheck disable=SC2034
+P=
+check_root || fail_screen "The Linux files have errors that could not be repaired."
+mount_root || fail_screen "The Linux files could not be opened."
+map_android
+leave
+exec switch_root /sysroot /sbin/init

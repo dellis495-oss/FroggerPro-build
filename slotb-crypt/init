@@ -1,0 +1,8 @@
+#!/bin/busybox ash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# The only file in init_boot. Everything else is in the vendor_boot ramdisk (slotb-crypt/).
+# Recovery mode adds its own ramdisk after this one: hand over to it.
+# shellcheck disable=SC3038
+if [ -x /system/bin/recovery ] && [ -x /system/bin/init ]; then exec -a /init /system/bin/init; fi
+exec /ryu/early
