@@ -345,7 +345,7 @@ open_root() {
         luks) ask_passphrase "$1" "Enter your Linux passphrase." || return 1 ;;
         encrypting)
             ask_passphrase "$1" "Encryption was interrupted. Enter your Linux passphrase to finish it. Connect the charger." || return 1
-            reencrypt --resume-only "$1" || return 1 ;;
+            recover "$1" && reencrypt --resume-only "$1" || return 1 ;;
         plain) first_start "$1" || return 1 ;;
         *) return 1 ;;
     esac
@@ -390,6 +390,16 @@ first_start() {
     # shellcheck disable=SC2086
     reencrypt --encrypt --type luks2 --reduce-device-size 32M --cipher aes-xts-plain64 \
         --key-size 512 --sector-size 4096 --hash sha256 $PBKDF "$1"
+}
+
+# After a power cut in the middle of a stretch, cryptsetup refuses to go on until that stretch is
+# put right from the copy in the header. Does nothing when the last stretch was finished.
+recover() {
+    ui_show "Checking the interrupted encryption..."
+    result=0
+    message=$(printf '%s' "$P" | cryptsetup repair --batch-mode --type luks2 --key-file=- "$1" 2>&1) || result=$?
+    [ "$result" = 0 ] || log "recovery failed ($result): $message"
+    return "$result"
 }
 
 # Encrypt (or finish encrypting) in place, showing progress. Safe to interrupt: cryptsetup
