@@ -142,6 +142,7 @@ if (( PLAIN )); then
 else
     python3 "$(dirname "$0")/brand.py" "$r"
     sh "$WORK/mobile/install.sh" "$r"
+    sh "$WORK/apps/install.sh" "$r"
     RYU_STAGE="$r" python3 "$WORK/ryukaeru-tools.py" --stage
 fi
 # The phone has no usable clock at power-on. systemd never starts earlier than this file's date;
@@ -244,7 +245,9 @@ for exe in /sbin/init /usr/bin/phoc /usr/bin/phosh-session /usr/bin/gnome-sessio
 done
 if [ "$PLAIN" = 0 ]; then
     for exe in /usr/bin/ryu-control /usr/bin/ryukaeru-tools \
-               /usr/bin/kaeru-keyboard /usr/bin/kaeru-keyboard-session; do
+               /usr/bin/kaeru-keyboard /usr/bin/kaeru-keyboard-session \
+               /usr/bin/kaeru-files /usr/bin/kaeru-assistant /usr/libexec/kaeru-vault \
+               /usr/bin/llama-completion; do
         test -x "$exe" || { echo "Missing $exe" >&2; exit 1; }
     done
     update-alternatives --install /usr/share/applications/sm.puri.OSK0.desktop Phosh-OSK \
@@ -287,6 +290,9 @@ for source in battery ac; do
     test "$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-$source-type)" = "'nothing'"
 done
 python3 -c 'import gi; gi.require_version("Adw","1"); from gi.repository import Adw; assert hasattr(Adw,"PreferencesDialog")'
+python3 -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM'
+update-mime-database /usr/share/mime
+if command -v update-desktop-database >/dev/null; then update-desktop-database /usr/share/applications; fi
 python3 -c 'import gi; gi.require_version("Gtk","3.0"); gi.require_version("Notify","0.7"); from gi.repository import Gtk, Notify'
 # flatpak reads remotes.d only when root next changes something, so the App store saw no Flathub.
 if [ "$PLAIN" = 0 ]; then
