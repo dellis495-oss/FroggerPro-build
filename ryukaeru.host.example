@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# Settings for ryukaeru.sh on one PC. Copy to ~/.config/ryukaeru/host.sh and edit.
+# Leave the file out if this checkout already sits in a complete, writable source tree.
+# Never put passwords, tokens or keys here.
+
+# Where the slot B build finds its inputs (see combined-build-only.sh).
+export RYU_ROOT=$HOME/ryu-linux
+#export SLOTB_HW= NETHUNTER_ROOT= BT_DTB=
+
+# Extra tools, first match wins: a Windows fastboot wrapper, wrangler and so on.
+#PATH=$HOME/bin:$PATH
+
+# A read-only project drive holding ROM_TREE. Android builds, releases and flashing then work
+# in a private writable layer: changes go to ROM_WORK/upper, the drive is never written.
+#ROM_LOWER=/mnt/wsl/project
+#ROM_WORK=$HOME/rom-build
+#ROM_MOUNT=/mnt/data
+#ROM_TREE=android/lineage-24.0
+
+# An Android build refuses to start with less than this.
+#MIN_MEMORY_GIB=40
+#MIN_DISK_GIB=200

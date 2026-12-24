@@ -1,0 +1,591 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# One front door for building, imaging, flashing, cleaning and publishing RyuKaeruOS.
+# It calls the existing frogger-build scripts; their own preflights and prompts still apply.
+#
+#   ryukaeru.sh status                      what is built, staged and running right now
+#   ryukaeru.sh build android|all|release   Android OTA | OTA + apps + 55 GiB image | versioned release
+#   ryukaeru.sh image                       55 GiB NetHunter Pro image for slot B, reusing built Android
+#   ryukaeru.sh flash android|linux|both    slot A only | slot B only | both slots
+#   ryukaeru.sh verify                      compare the flashed 55 GiB partition with its image
+#   ryukaeru.sh clean staging|out|partial|images   see "Clean" below
+#   ryukaeru.sh publish rom|apps            upload an already built release (rom also uploads the apps)
+#
+# Every command is a dry run until you add --go. With --go it prints the plan again and asks
+# you to type a phrase. One --go is one job: a build never flashes, and nothing publishes itself.
+#
+# Options
+#   --go              Do it. Needs a terminal, because it asks you to type a phrase.
+#   --clean           build android|all: delete out/ first (full rebuild, many hours).
+#   -j N              build release: parallel jobs (default: half the CPUs).
+#   --bundle DIR      image check, flash, verify: use this slot B image, not the newest one.
+#   --wipe            flash android|both: also erase Android userdata and metadata.
+#   --replace-linux   flash android: go on even if Linux lives inside super and will be erased.
+#   --repair          verify: rewrite only the chunks that differ.
+#   --keep N          clean images: how many finished images to keep (default 2, minimum 1).
+#   --verify          image: do not build; check the GPT, filesystems and checksums of an image.
+#
+# Clean
+#   staging   m installclean: drop staged files, keep compiled objects
+#   out       m clean: delete out/
+#   partial   delete slot B runs that never finished
+#   images    delete finished slot B runs except the newest --keep N
+#   Nothing here touches releases/, R2, keys or the phone.
+#
+# This PC
+#   Optional settings come from ~/.config/ryukaeru/host.sh; see ryukaeru.host.example. If it
+#   names a read-only project drive, Android work happens in a writable layer over that drive.
+#   Mounting the layer needs root: the script asks sudo, or start it with "wsl -u root".
+#   It drops back to your own user before it does anything else.
+#
+# The whole file is parsed before it runs, so an edit cannot change a job that is under way.
+{
+set -euo pipefail
+
+SELF=$(readlink -f "${BASH_SOURCE[0]}")
+TOOLS=$(cd "$(dirname "$SELF")" && pwd)
+BUILDS=$TOOLS/local-builds
+OTA_URL=https://ota.reapingonline.org/ryukaeruos
+OWNER=$(stat -c %U "$SELF")
+ARGS=("$@")
+# Every slot B image that the bootloader checks. The root filesystem is flashed after these.
+SLOT_B=(boot init_boot dtbo vendor_boot pvmfw vbmeta recovery vbmeta_system vbmeta_vendor)
+
+usage() { sed -n '5,/^# The whole file/{ /^# The whole file/!s/^# \{0,1\}//p; }' "$SELF"; }
+fail()  { echo "STOP: $*" >&2; exit 1; }
+say()   { printf '\n== %s\n' "$*"; }
+
+GO=0 CLEAN=0 WIPE=0 REPLACE_LINUX=0 REPAIR=0 VERIFY=0 KEEP="" JOBS="" BUNDLE=""
+words=()
+while (( $# )); do
+    case "$1" in
+        --go)            GO=1 ;;
+        --clean)         CLEAN=1 ;;
+        --wipe)          WIPE=1 ;;
+        --replace-linux) REPLACE_LINUX=1 ;;
+        --repair)        REPAIR=1 ;;
+        --verify)        VERIFY=1 ;;
+        --keep)          KEEP=${2:-}; [[ $KEEP =~ ^[1-9][0-9]*$ ]] || fail "--keep needs a number, 1 or more"; shift ;;
+        -j)              JOBS=${2:-}; [[ $JOBS =~ ^[1-9][0-9]*$ ]] || fail "-j needs a number"; shift ;;
+        --bundle)        [[ -n ${2:-} && $2 != -* ]] || fail "--bundle needs a directory"; BUNDLE=$2; shift ;;
+        -h|--help)       usage; exit 0 ;;
+        -*)              fail "Unknown option: $1 (see --help)" ;;
+        *)               words+=("$1") ;;
+    esac
+    shift
+done
+CMD=${words[0]:-} WHAT=${words[1]:-}
+[[ -n $CMD ]] || { usage; exit 2; }
+(( ${#words[@]} <= 2 )) || fail "Unexpected argument: ${words[2]}"
+JOB="$CMD${WHAT:+ $WHAT}"
+
+# An option that the chosen command ignores is a mistake worth stopping for.
+only_for() {
+    local option=$1 used=$2 job
+    shift 2
+    [[ $used != 0 && -n $used ]] || return 0
+    for job in "$@"; do [[ $JOB != "$job" ]] || return 0; done
+    fail "$option does nothing for '$JOB'"
+}
+case "$JOB" in
+    status|image|verify) ;;
+    "build android"|"build all"|"build release") ;;
+    "flash android"|"flash linux"|"flash both") ;;
+    "clean staging"|"clean out"|"clean partial"|"clean images") ;;
+    "publish rom"|"publish apps") ;;
+    build)   fail "Say what to build: android, all or release" ;;
+    flash)   fail "Say which side to flash: android (slot A), linux (slot B) or both" ;;
+    clean)   fail "Say what to clean: staging, out, partial or images" ;;
+    publish) fail "Say what to publish: rom or apps" ;;
+    *)       fail "Unknown command: $JOB (see --help)" ;;
+esac
+only_for --clean "$CLEAN" "build android" "build all"
+only_for -j "$JOBS" "build release"
+only_for --bundle "$BUNDLE" image "flash android" "flash linux" "flash both" verify
+only_for --wipe "$WIPE" "flash android" "flash both"
+only_for --replace-linux "$REPLACE_LINUX" "flash android"
+only_for --repair "$REPAIR" verify
+only_for --verify "$VERIFY" image
+only_for --keep "$KEEP" "clean images"
+[[ $JOB != status ]] || (( ! GO )) || fail "status never changes anything; drop --go"
+(( ! (VERIFY && GO) )) || fail "image --verify only reads; drop --go"
+[[ $JOB != image || -z $BUNDLE || $VERIFY == 1 ]] || fail "--bundle needs --verify here"
+
+# ---------------------------------------------------------------- this PC
+# Settings a host file may give. Without one, everything happens in this checkout.
+ROM_LOWER="" ROM_WORK="" ROM_MOUNT=/mnt/data ROM_TREE=android/lineage-24.0
+MIN_MEMORY_GIB=40 MIN_DISK_GIB=200   # an Android build froze a PC that had less
+[[ $OWNER != root ]] || fail "$SELF belongs to root; it must belong to your normal build user"
+HOME=$(getent passwd "$OWNER" | cut -d: -f6)   # also when root started this
+HOST_FILE=${RYUKAERU_HOST:-$HOME/.config/ryukaeru/host.sh}
+[[ ! -f $HOST_FILE ]] || source "$HOST_FILE"
+
+# Which files the job works on:
+#   layer  the writable layer over the project drive, with the scripts it has always used
+#   both   the same layer, but with this checkout's frogger-build in place of the drive's
+#   here   this checkout only
+case "$JOB" in
+    "build android"|"build release"|"clean staging"|"clean out"|publish*) AREA=layer ;;
+    image|"build all"|flash*) AREA=both ;;
+    *) AREA=here ;;
+esac
+[[ -n $ROM_LOWER ]] || AREA=here
+
+keep_env=()
+for name in RYUKAERU_HOST ANDROID_SERIAL RYU_PASSWORD_HASH_FILE WSL_INTEROP WSL_DISTRO_NAME TERM; do
+    [[ -z ${!name:-} ]] || keep_env+=("$name=${!name}")
+done
+as_owner() {
+    runuser -u "$OWNER" -- env -i HOME="$HOME" USER="$OWNER" \
+        LOGNAME="$OWNER" LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin "${keep_env[@]}" "$@"
+}
+if [[ $EUID == 0 ]]; then
+    if [[ $AREA == here ]]; then as_owner bash "$SELF" "${ARGS[@]}"; exit; fi
+    if [[ -z ${RYUKAERU_LAYER:-} ]]; then
+        mountpoint -q "$ROM_LOWER" || fail "The project drive is not mounted at $ROM_LOWER. Unlock it first."
+        # Started out here, or the adb server would keep the layer and its lock alive.
+        [[ $CMD != flash || $GO == 0 ]] || as_owner adb start-server || fail "adb did not start"
+        exec env RYUKAERU_LAYER=1 unshare --mount --propagation private bash "$SELF" "${ARGS[@]}"
+    fi
+    mkdir -p "$ROM_MOUNT"
+    install -d -o "$OWNER" -g "$(id -gn "$OWNER")" "$ROM_WORK" "$ROM_WORK/upper" "$ROM_WORK/work"
+    exec 9>"$ROM_WORK/lock"
+    flock -n 9 || fail "Another job is using the Android build area ($ROM_WORK)"
+    mount -t overlay overlay \
+        -o "redirect_dir=on,lowerdir=$ROM_LOWER,upperdir=$ROM_WORK/upper,workdir=$ROM_WORK/work" "$ROM_MOUNT"
+    [[ $AREA != both ]] || mount --bind "$TOOLS" "$ROM_MOUNT/$ROM_TREE/frogger-build"
+    keep_env+=("RYUKAERU_TREE=$ROM_MOUNT/$ROM_TREE")
+    as_owner bash "$SELF" "${ARGS[@]}"
+    exit
+fi
+if [[ $AREA != here && -z ${RYUKAERU_TREE:-} ]]; then
+    echo "Android files are in a layer over $ROM_LOWER. Mounting it needs your sudo password."
+    exec sudo env "${keep_env[@]}" bash "$SELF" "${ARGS[@]}"
+fi
+
+ROOT=${RYUKAERU_TREE:-$(dirname "$TOOLS")}
+# status only looks, so it reads the layer's own files and needs no mount.
+[[ $JOB != status || -z $ROM_LOWER ]] || ROOT=$ROM_WORK/upper/$ROM_TREE
+FB=$ROOT/frogger-build
+[[ $AREA != here || $JOB == status ]] || FB=$TOOLS
+OUT=$ROOT/out/target/product/FroggerPro
+RELEASES=$FB/releases
+export PATH="$PATH:/usr/sbin:/sbin"
+FASTBOOT=$(command -v fastboot || echo "$ROOT/out/host/linux-x86/bin/fastboot")
+ADB=$(command -v adb || echo "$ROOT/out/host/linux-x86/bin/adb")
+AVB=$ROOT/out/host/linux-x86/bin/avbtool
+HALF=$(( ($(nproc) + 1) / 2 ))
+
+# ---------------------------------------------------------------- shared helpers
+busy_jobs() {
+    pgrep -af 'soong_ui --build-mode|mmdebstrap|fastboot .*flash |/(combined-build|combined-build-only|build-and-publish|build-standalone-apps|release|package-dualboot-release|flash-dualboot-clean|flash-lineage|sideload-ota|verify-ryu-linux|upload-r2-release|publish-fdroid-r2)\.sh' || true
+}
+require_idle() {
+    local busy
+    busy=$(busy_jobs)
+    [[ -z $busy ]] || { printf '%s\n' "$busy" >&2; fail "Another build, flash or upload is running (above)"; }
+}
+hold_lock() {   # the lock combined-build-only.sh takes, so no image changes under us
+    mkdir -p "$BUILDS"
+    exec 8>"$BUILDS/.lock"
+    flock -n 8 || fail "A slot B build is running"
+}
+dry_run_end() {
+    (( ! GO )) || return 0
+    say "Dry run: nothing was built, flashed, deleted or uploaded. Add --go to do it."
+    exit 0
+}
+confirm() {
+    local answer
+    [[ -t 0 ]] || fail "--go needs a terminal so you can confirm"
+    echo
+    read -r -p "Type $1 to continue: " answer
+    [[ $answer == "$1" ]] || fail "Not confirmed. Nothing was changed."
+}
+pick_bundle() {
+    [[ -n $BUNDLE ]] || BUNDLE=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$FB" "$ROOT" "$BUILDS" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import dualboot_bundle
+try:
+    print(dualboot_bundle.select("nethunter", Path(sys.argv[2]), Path(sys.argv[3])))
+except (OSError, ValueError) as error:
+    sys.exit(str(error))
+PY
+    ) || fail "No finished NetHunter Pro image. Build one: $0 image --go"
+    BUNDLE=$(cd "$BUNDLE" 2>/dev/null && pwd -P) || fail "No such image directory: $BUNDLE"
+    [[ $BUNDLE != *.partial ]] || fail "$BUNDLE never finished building"
+}
+bundle_layout() { if [[ -f $BUNDLE/LAYOUT.txt ]]; then cat "$BUNDLE/LAYOUT.txt"; else echo super; fi; }
+linux_bytes()   { python3 "$FB/ryu_linux_layout.py" --bytes; }
+gib()           { echo "$(($1 >> 30)) GiB"; }
+# Half the CPUs at the lowest priority, so the PC stays usable.
+gently()        { nice -n 19 taskset -c "0-$((HALF - 1))" "$@"; }
+prop()          { sed -n "s/^$1=//p" "$OUT/system/build.prop" "$OUT/product/etc/build.prop" 2>/dev/null | head -n1; }
+android_line()  { echo "Android $(prop ro.kaeru.version), build $(prop ro.build.version.incremental), from $OUT"; }
+version_line() {
+    local tree=$ROOT/device/nothing/FroggerPro
+    echo "ROM version    $(awk '$1 == "KAERU_VERSION" {print $3}' "$tree/ryukaeruos_FroggerPro.mk" 2>/dev/null)"
+    git -C "$tree" log -1 --format='device tree    %h %s (%cs)' 2>/dev/null || true
+}
+check_room() {
+    local memory disk
+    memory=$(awk '/^(MemTotal|SwapTotal)/ {s += $2} END {print int(s / 1048576)}' /proc/meminfo)
+    disk=$(df -PB1G "$ROOT" | awk 'NR == 2 {print $4}')
+    echo "This PC: $memory GiB memory with swap, $disk GiB free disk"
+    (( memory >= MIN_MEMORY_GIB )) || fail "An Android build needs $MIN_MEMORY_GIB GiB of memory and swap"
+    (( disk >= MIN_DISK_GIB )) || fail "An Android build needs $MIN_DISK_GIB GiB of free disk"
+}
+rollback_of()   { "$AVB" info_image --image "$1" | sed -n 's/^ *Rollback Index: *//p' | head -n1; }
+
+# ---------------------------------------------------------------- phone
+SERIAL=""
+fb() { "$FASTBOOT" -s "$SERIAL" "$@"; }
+getvar() { fb getvar "$1" 2>&1 | tr -d '\r' | sed -n "s/^\((bootloader) \)\{0,1\}$1: *//p" | head -n1; }
+
+enter_fastboot() {   # restarts Android into the bootloader; call only after confirm
+    local devices found=()
+    SERIAL=${ANDROID_SERIAL:-}
+    if "$ADB" ${SERIAL:+-s "$SERIAL"} get-state >/dev/null 2>&1; then
+        SERIAL=$("$ADB" ${SERIAL:+-s "$SERIAL"} get-serialno)
+        [[ -n $SERIAL && $SERIAL != unknown ]] || fail "adb could not identify the phone"
+        echo "Restarting $SERIAL into the bootloader"
+        "$ADB" -s "$SERIAL" reboot bootloader
+    fi
+    for _ in $(seq 1 30); do
+        devices=$("$FASTBOOT" devices) || fail "fastboot could not list devices"
+        mapfile -t found < <(awk -v s="$SERIAL" '$2 == "fastboot" && (s == "" || $1 == s) {print $1}' <<< "$devices")
+        (( ${#found[@]} == 0 )) || break
+        sleep 2
+    done
+    (( ${#found[@]} != 0 )) || fail "No phone in fastboot after 60 seconds. Start its bootloader by hand and run this again"
+    (( ${#found[@]} == 1 )) || fail "Several phones in fastboot; set ANDROID_SERIAL"
+    SERIAL=${found[0]}
+    export ANDROID_SERIAL=$SERIAL
+    [[ $(getvar unlocked) == yes ]] || fail "The bootloader is not unlocked"
+}
+linux_partition_ok() {
+    local size
+    size=$(getvar partition-size:ryu_linux)
+    [[ $size =~ ^(0x)?[0-9a-fA-F]+$ ]] || return 1
+    [[ $size == 0x* ]] || size=0x$size
+    (( size == $(linux_bytes) ))
+}
+select_slot_a() {   # this bootloader has refused a first set_active for no reason, so retry
+    for _ in 1 2 3; do
+        if fb set_active a && [[ $(getvar current-slot) == a ]]; then return 0; fi
+        sleep 2
+    done
+    return 1
+}
+
+# ---------------------------------------------------------------- commands
+do_status() {
+    local dir image count=0
+    say "Running now"
+    dir=$(busy_jobs)
+    echo "${dir:-no build, flash or upload}"
+    say "Source"
+    git -C "$TOOLS" log -1 --format='frogger-build  %h %s (%cs)' 2>/dev/null || echo "frogger-build: not a git checkout"
+    version_line
+    say "Android images ($OUT)"
+    if [[ -s $OUT/vbmeta.img ]]; then android_line; else echo "not built"; fi
+    say "Slot B images ($BUILDS), newest first"
+    while IFS= read -r image; do
+        BUNDLE=$(dirname "$image")
+        printf '%s  %-9s  %6s on disk  %s\n' "$(date -r "$image" '+%F %H:%M')" "$(bundle_layout)" \
+            "$(du -sh "$BUNDLE" | cut -f1)" "$BUNDLE"
+        count=$((count + 1))
+    done < <(ls -t "$BUILDS"/RyuKaeru-FroggerPro-*/{nethunter,debian}/SHA256SUMS 2>/dev/null || true)
+    (( count )) || echo "none"
+    say "Staged releases ($RELEASES)"
+    ls -1t "$RELEASES" 2>/dev/null | head -n 6 || echo "none"
+}
+
+do_build() {
+    local clean_args=()
+    (( ! CLEAN )) || clean_args=(--clean)
+    case "$WHAT" in
+        android)
+            say "Plan: build the Android user OTA (slot A) at the current source"
+            echo "Runs: $( ((CLEAN)) && echo 'FULL_CLEAN=1 ')combined-build.sh"
+            echo "Then: $OUT" ;;
+        all)
+            say "Plan: build the Android OTA, the standalone apps and the 55 GiB slot B image"
+            echo "Runs: combined-build-only.sh --nethunter --build ${clean_args[*]}"
+            "$FB/combined-build-only.sh" --nethunter --plan "${clean_args[@]}" ;;
+        release)
+            say "Plan: build a public release (ROM and apps) without uploading it"
+            echo "Raises the ROM and app version numbers; they are restored if the build fails."
+            echo "Runs: PUBLISH=0 build-and-publish.sh --build --no-dualboot -j ${JOBS:-$HALF}"
+            echo "Then: $RELEASES"
+            "$FB/release.sh" --check-only ;;
+    esac
+    (( ! CLEAN )) || echo "--clean deletes $ROOT/out first."
+    say "Source and room"
+    version_line
+    check_room
+    dry_run_end
+    require_idle
+    confirm "BUILD ${WHAT^^}"
+    case "$WHAT" in
+        android) FULL_CLEAN=$CLEAN gently bash "$FB/combined-build.sh" ;;
+        all)     gently "$FB/combined-build-only.sh" --nethunter --build "${clean_args[@]}" ;;
+        release) env -u SKIP_BUILD PUBLISH=0 nice -n 19 taskset -c "0-$((HALF - 1))" bash "$FB/build-and-publish.sh" --build --no-dualboot -j "${JOBS:-$HALF}" ;;
+    esac
+    say "Build finished. Nothing was flashed or published."
+}
+
+do_image() {
+    local bytes
+    bytes=$(linux_bytes)
+    if (( VERIFY )); then
+        pick_bundle
+        [[ $(bundle_layout) == ryu_linux ]] || fail "$BUNDLE is not a ryu_linux partition image"
+        say "Checking $BUNDLE/ryu_linux.img"
+        python3 "$FB/ryu_linux_layout.py" --verify "$BUNDLE/ryu_linux.img"
+        return
+    fi
+    say "Plan: build the $(gib "$bytes") NetHunter Pro image for slot B ($bytes bytes)"
+    echo "Runs: combined-build-only.sh --nethunter --layout=ryu_linux --build --reuse-android"
+    echo "Uses: $(android_line)"
+    echo "Then: $BUILDS/RyuKaeru-FroggerPro-<run>/nethunter/ryu_linux.img and .simg"
+    if (( ! GO )); then
+        "$FB/combined-build-only.sh" --nethunter --layout=ryu_linux --check --reuse-android
+        dry_run_end
+    fi
+    require_idle
+    confirm "BUILD IMAGE"
+    gently "$FB/combined-build-only.sh" --nethunter --layout=ryu_linux --build --reuse-android
+    say "Image finished. Nothing was flashed."
+}
+
+slot_b_incomplete() {
+    fail "Slot B is incomplete. Android (slot A) is active and was not written. Run the same command again."
+}
+wipe_help() {   # some Linux fastboot packages cannot format userdata; everything else is flashed by then
+    (( ! WIPE )) || echo "If it stopped while formatting, finish with: fastboot erase userdata && fastboot erase metadata" >&2
+    exit 1
+}
+verify_steps() {
+    echo "1. Start Android:   fastboot${SERIAL:+ -s $SERIAL} reboot"
+    echo "2. Check the image: $SELF verify --bundle $BUNDLE"
+    echo "   This bootloader has dropped parts of large images before, so do not skip it."
+    echo "3. Switch to Linux once the check passes."
+}
+
+flash_android() {
+    local mine theirs
+    say "Plan: flash slot A only"
+    echo "Slot A: $(android_line)"
+    echo "super:  rewritten with Android only"
+    echo "Slot B: not written. Linux files survive only if they are on the ryu_linux partition."
+    echo "Data:   $( ((WIPE)) && echo 'ERASES all Android userdata and metadata' || echo 'Android userdata kept')"
+    if [[ -n $BUNDLE || -n $(ls -d "$BUILDS"/RyuKaeru-FroggerPro-*/nethunter 2>/dev/null) ]]; then
+        pick_bundle
+        mine=$(rollback_of "$OUT/vbmeta.img")
+        theirs=$(rollback_of "$BUNDLE/vbmeta.img")
+        [[ -n $mine && $mine == "$theirs" ]] ||
+            fail "Rollback index differs: Android ${mine:-none}, slot B image ${theirs:-none} ($BUNDLE). Flash both, or pass --bundle with the image that is on the phone."
+        echo "Rollback index $mine matches $BUNDLE"
+    else
+        echo "NOT checked: no slot B image here to compare the rollback index with."
+    fi
+    if (( ! GO )); then "$FB/flash-lineage.sh" --check; dry_run_end; fi
+    require_idle
+    "$FB/flash-lineage.sh" --check
+    echo
+    echo "This restarts the phone into the bootloader, then flash-lineage.sh asks once more."
+    confirm "$( ((WIPE)) && echo 'FLASH ANDROID AND WIPE' || echo 'FLASH ANDROID')"
+    enter_fastboot
+    # flash-lineage.sh writes to whichever slot is active, and on slot B that is Linux.
+    [[ $(getvar current-slot) == a ]] || fail "Slot B is active, so this would overwrite Linux. Run: fastboot -s $SERIAL set_active a   then start again."
+    if ! linux_partition_ok && (( ! REPLACE_LINUX )); then
+        fail "The phone has no $(gib "$(linux_bytes)") ryu_linux partition, so Linux may be inside super and would be erased. Add --replace-linux to accept that."
+    fi
+    if (( WIPE )); then "$FB/flash-lineage.sh" --wipe || wipe_help; else "$FB/flash-lineage.sh"; fi
+}
+
+flash_linux() {
+    local bytes part
+    pick_bundle
+    bytes=$(linux_bytes)
+    [[ $(bundle_layout) == ryu_linux ]] ||
+        fail "$BUNDLE keeps Linux inside super, which also holds Android. It cannot be flashed alone; use: flash both"
+    say "Plan: flash slot B only"
+    echo "Slot B:    $BUNDLE"
+    echo "Writes:    ${SLOT_B[*]/%/_b}"
+    echo "Linux:     ryu_linux ($(gib "$bytes")). ERASES every file in Linux, home folder included"
+    echo "Slot A:    not written; Android, its data and super are left alone"
+    echo "Afterwards slot A is active, so you can run '$(basename "$SELF") verify' before Linux first starts."
+    "$FB/flash-dualboot-clean.sh" --nethunter --ryu-dir "$BUNDLE" --check
+    echo
+    echo "The preflight above covers both slots. This command writes slot B only."
+    dry_run_end
+    require_idle
+    hold_lock
+    echo "This restarts the phone into the bootloader if Android is running."
+    confirm "FLASH LINUX"
+    enter_fastboot
+    linux_partition_ok || fail "The phone has no $(gib "$bytes") ryu_linux partition. Repartition first: dualboot-45g/grow-55g/README.md"
+    # Before any write, so an interrupted flash still starts Android.
+    select_slot_a || fail "Could not make slot A active. Nothing was written."
+    for part in "${SLOT_B[@]}"; do fb flash "${part}_b" "$BUNDLE/$part.img" || slot_b_incomplete; done
+    fb flash ryu_linux "$BUNDLE/ryu_linux.simg" || slot_b_incomplete
+    say "Slot B written. The phone is still in fastboot with slot A active."
+    verify_steps
+}
+
+flash_both() {
+    local args=()
+    pick_bundle
+    args=(--nethunter --ryu-dir "$BUNDLE")
+    say "Plan: flash both slots"
+    echo "Slot A: $(android_line)"
+    echo "Slot B: $BUNDLE ($(bundle_layout) layout)"
+    echo "ERASES every file in Linux, home folder included"
+    echo "Data:   $( ((WIPE)) && echo 'ERASES all Android userdata and metadata' || echo 'Android userdata kept')"
+    echo "Afterwards slot A is active."
+    if (( ! GO )); then "$FB/flash-dualboot-clean.sh" "${args[@]}" --check; dry_run_end; fi
+    (( ! WIPE )) || args+=(--wipe)
+    require_idle
+    hold_lock
+    echo
+    echo "flash-dualboot-clean.sh checks everything, restarts the phone into the bootloader,"
+    echo "then asks once more before it writes."
+    confirm "$( ((WIPE)) && echo 'FLASH BOTH AND WIPE' || echo 'FLASH BOTH')"
+    "$FB/flash-dualboot-clean.sh" "${args[@]}" --flash || wipe_help
+    [[ $(bundle_layout) != ryu_linux ]] || { say "Next"; verify_steps; }
+}
+
+do_verify() {
+    pick_bundle
+    say "Plan: compare the phone's ryu_linux partition with $BUNDLE"
+    echo "Needs Android running with adb and root. Run it before Linux starts for the first time:"
+    echo "Linux changes its own disk as soon as it runs, so a later check always reports differences."
+    if (( ! REPAIR )); then
+        "$FB/verify-ryu-linux.sh" "$BUNDLE"
+        return
+    fi
+    echo "--repair REWRITES the differing chunks. If Linux has already started, that damages it."
+    dry_run_end
+    require_idle
+    confirm "REPAIR LINUX"
+    "$FB/verify-ryu-linux.sh" "$BUNDLE" --repair
+}
+
+# Slot B run directories, newest first: "finished" or "partial".
+runs() {
+    local want=$1 dir state
+    while IFS= read -r dir; do
+        dir=${dir%/}
+        [[ -d $dir && ! -L $dir ]] || continue
+        state=partial
+        [[ ! -s $dir/nethunter/SHA256SUMS && ! -s $dir/debian/SHA256SUMS ]] || state=finished
+        [[ $state != "$want" ]] || echo "$dir"
+    done < <(ls -dt "$BUILDS"/RyuKaeru-FroggerPro-*/ 2>/dev/null || true)
+}
+do_clean() {
+    local targets=() goal dir
+    case "$WHAT" in
+        staging|out)
+            goal=installclean
+            [[ $WHAT == staging ]] || goal=clean
+            say "Plan: m $goal in $ROOT"
+            [[ $WHAT == staging ]] || echo "DELETES $ROOT/out. The next Android build starts from nothing, and flashing needs these images."
+            dry_run_end
+            require_idle
+            confirm "CLEAN ${WHAT^^}"
+            (
+                cd "$ROOT"
+                set +eu   # envsetup.sh and lunch do not support strict mode
+                source build/envsetup.sh || exit 1
+                lunch ryukaeruos_FroggerPro-cp2a-user || exit 1
+                m "$goal"
+            ) || fail "m $goal failed" ;;
+        partial|images)
+            hold_lock
+            if [[ $WHAT == partial ]]; then mapfile -t targets < <(runs partial)
+            else mapfile -t targets < <(runs finished | tail -n +$(( ${KEEP:-2} + 1 ))); fi
+            say "Plan: delete ${#targets[@]} slot B run(s) from $BUILDS"
+            (( ${#targets[@]} )) || { echo "Nothing to delete."; return; }
+            du -sh "${targets[@]}"
+            dry_run_end
+            require_idle
+            confirm "DELETE ${#targets[@]}"
+            for dir in "${targets[@]}"; do
+                [[ $dir == "$BUILDS"/RyuKaeru-FroggerPro-* && ! -L $dir ]] || fail "Refusing to delete $dir"
+                rm -rf -- "$dir"
+                echo "deleted $dir"
+            done ;;
+    esac
+}
+
+# Compare a local feed with the public one. A version number is never used for two builds.
+check_public() {   # KIND LOCAL_FEED PUBLIC_URL
+    local live
+    live=$(curl -fsS --max-time 30 "$3?c=$(date +%s)") || fail "Could not read $3, so a reused version cannot be ruled out"
+    python3 -I - "$1" "$2" "$live" <<'PY' || fail "The public $1 feed rules this upload out"
+import json, re, sys
+kind, path, live = sys.argv[1:]
+def read(text):
+    data = json.loads(text)
+    if kind == "rom":
+        [entry] = data
+        return entry["version"], sorted(f["sha256"] for f in entry["files"])
+    versions = {re.search(r"-v([0-9.]+)-arm64\.apk$", a["filename"])[1] for a in data["apps"]}
+    if len(versions) != 1:
+        sys.exit(f"{kind}: expected one version, found {sorted(versions)}")
+    return versions.pop(), sorted(a["sha256"] for a in data["apps"])
+key = lambda v: [int(n) for n in v.split(".")]
+(ours, our_sums), (public, public_sums) = read(open(path).read()), read(live)
+print(f"{kind}: this build is {ours}, the public one is {public}")
+if key(ours) < key(public):
+    sys.exit(f"{ours} is older than the public {public}")
+if ours == public and our_sums != public_sums:
+    sys.exit(f"{ours} is already public with different files; build a new version")
+if ours == public:
+    print(f"{kind}: these exact files are already public")
+PY
+}
+do_publish() {
+    local feed rel="" apps version args=(--no-dualboot)
+    # The same choices build-and-publish.sh makes with SKIP_BUILD=1.
+    feed=$(ls -t "$RELEASES"/RyuKaeruOS-*-FroggerPro/FroggerPro.json 2>/dev/null | head -n1 || true)
+    [[ -n $feed ]] || fail "No staged ROM release. Build one: $0 build release --go"
+    rel=$(dirname "$feed")
+    version=$(find "$RELEASES" -maxdepth 1 -type d -name 'standalone-*' -printf '%f\n' |
+        sed 's/^standalone-//' | grep -E '^[0-9]+(\.[0-9]+)+$' | sort -V | tail -n1 || true)
+    [[ -n $version ]] || fail "No staged apps. Build them: $0 build release --go"
+    apps=$RELEASES/standalone-$version
+    say "Plan: publish $WHAT to real users"
+    if [[ $WHAT == rom ]]; then
+        echo "ROM:  $rel"
+        check_public rom "$feed" "$OTA_URL/FroggerPro.json"
+        (cd "$rel" && sha256sum -c --quiet SHA256SUMS) || fail "ROM checksums do not match"
+    else
+        args=(--apps-only)
+        echo "ROM:  not uploaded (the site keeps pointing at $(basename "$rel"))"
+    fi
+    echo "Apps: $apps"
+    check_public apps "$apps/latest.json" "$OTA_URL/apps/latest.json"
+    (cd "$apps" && sha256sum -c --quiet SHA256SUMS) || fail "App checksums do not match"
+    echo "Goes to: R2 buckets ryukaeruos-ota and ryukaeruos-fdroid, then reapingonline.org"
+    echo "Phones running RyuKaeruOS will be offered $( [[ $WHAT == rom ]] && echo 'the ROM and the apps' || echo 'the apps')."
+    echo "Old releases stay online. Slot B images are never uploaded: they hold your login hash."
+    echo "Runs: SKIP_BUILD=1 build-and-publish.sh ${args[*]} --apps $version"
+    dry_run_end
+    require_idle
+    confirm "PUBLISH ${WHAT^^} $( [[ $WHAT == rom ]] && basename "$rel" | cut -d- -f2 || echo "$version")"
+    SKIP_BUILD=1 PUBLISH=1 OTA_PRUNE_PREVIOUS=false bash "$FB/build-and-publish.sh" "${args[@]}" --apps "$version"
+}
+
+case "$CMD" in
+    flash) "flash_$WHAT" ;;
+    *)     "do_$CMD" ;;
+esac
+exit 0
+}
