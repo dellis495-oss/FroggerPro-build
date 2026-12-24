@@ -1,5 +1,8 @@
 # Alpine edge and postmarketOS packages (aarch64) for slot b's early boot.
 # Origin checked with: ramdisk.py --packages DIR --origin KEYS INDEX...
+# unl0kr is signed by a builder key that is not published, so it was checked through the index
+# (2026-12-23): APKINDEX.406ca0c4 verifies against build.postmarketos.org.rsa.pub and lists this
+# package as Q1Y5U4MVzUVu/QW/K46LvkZ+jYPrE=.
 1e6775b380b03f5326ed6b67dbf268eb50d351fdbc397b5f750bb3e7b951f005  blkid-2.42.4-r4.0ce4617e.apk
 0cc012e62cdac73662d08eb6d8e5ef57cfb473266923ae0887dbc4346972408c  busybox-1.38.0-r9.aeb585a6.apk
 f020c22feb19b5901ebb016e32c472cfc64dab814a763519ea5eb026bf3cb74e  cryptsetup-2.8.8-r0.981a0d1a.apk
