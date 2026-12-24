@@ -95,7 +95,7 @@ opens GNOME Software with Flathub. The Android launcher requires confirmation.
 `apps/` holds the Linux versions of the two Android apps (Python, GTK 4, libadwaita). `customize.sh` stages them
 with `apps/install.sh`; `packages` adds `python3-cryptography` and `llama.cpp-tools`.
 
-* **KaeruFiles**: browse, search, archives, trash, duplicates, storage, photo metadata removal. `.kaeru` encrypted
+* **KaeruFiles**: home page with storage, kinds and recent files; browse as a list or grid, search, archives, trash, duplicates, storage, photo metadata removal. `.kaeru` encrypted
   files use the Android app's format (KAERUENC1 to 3). Vaults are LUKS2 containers in `/var/lib/kaeru-vaults`, opened
   through `kaeru-vault`, which asks for the login password. They are not Android vaults.
 * **Kaeru Assistant**: chat with a GGUF model on the phone (`llama-completion`), or with Claude through Claude Code

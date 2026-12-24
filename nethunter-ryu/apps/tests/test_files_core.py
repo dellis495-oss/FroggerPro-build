@@ -74,6 +74,21 @@ class Workspace(unittest.TestCase):
         return sorted(p.name for p in self.dir.iterdir())
 
 
+class HomeTests(unittest.TestCase):
+    def test_overview_counts_and_newest(self):
+        with tempfile.TemporaryDirectory() as top:
+            for at, name in enumerate(("a.jpg", "sub/b.PNG", "c.pdf", "odd.xyz", ".hidden.jpg", ".cache/d.jpg", "e.kaeru")):
+                path = Path(top, name)
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("x")
+                os.utime(path, (1000 + at, 1000 + at))
+            os.symlink("a.jpg", Path(top, "link.jpg"))
+            counts, newest = core.overview(top, recent=3)
+            self.assertEqual((counts["Images"], counts["Documents"], counts["Archives"]), (2, 1, 0))
+            self.assertEqual([e.name for e in newest], ["e.kaeru", "c.pdf", "b.PNG"])
+            self.assertEqual([e.name for e in core.of_kind(top, "Images")], ["b.PNG", "a.jpg"])
+
+
 class CryptoTests(Workspace):
     def test_opens_files_made_by_java(self):
         for line in VECTORS.read_text().splitlines():
