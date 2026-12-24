@@ -232,8 +232,9 @@ if Path(__file__).with_name('reject').exists():
             fb / "flash-lineage.sh": "exit 0",
             tools / "lpmake": "exit 1",
             tools / "avbtool": 'case $1 in extract_public_key) echo key > "$5"; sha1sum "$5" | cut -c1-40 > "$SUM" ;;\n'
-                               'info_image) echo "Rollback Index: 42"; echo "Flags: 0"; '
-                               'echo "Public key (sha1): $(cat "$SUM")" ;; esac',
+                               # One write: the script stops reading at the line it wants.
+                               'info_image) printf "Rollback Index: 42\\nFlags: 0\\nPublic key (sha1): %s\\n" '
+                               '"$(cat "$SUM")" ;; esac',
         }.items():
             path.write_text("#!/bin/sh\n" + text + "\n")
             path.chmod(0o755)
