@@ -19,4 +19,5 @@ rmtfs tqftpserv qrtr-tools modemmanager libqmi-utils hexagonrpcd libssc-bin libs
 firefox-esr firefox-esr-mobile-config gnome-calculator gnome-clocks gnome-contacts loupe papers
 gnome-keyring evolution-data-server rtkit at-spi2-core dconf-cli
 gnome-calls chatty alsa-ucm-conf alsa-utils pipewire-pulse wireplumber python3-dbus bluez-tools
+python3-cryptography llama.cpp-tools shared-mime-info
 android-libbase android-libcutils android-liblog libtinyalsa2

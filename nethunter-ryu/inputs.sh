@@ -25,7 +25,7 @@ check_kaeru_keyboard() {
     (cd "$KAERU_KEYBOARD" && sha256sum -c --quiet SHA256SUMS) || { echo "SHA256SUMS mismatch in $KAERU_KEYBOARD" >&2; exit 1; }
 }
 files=(
-    -C "$CFG_DIR" brand.py customize.sh fossfrog.gpg logind-session.conf mobile hw tools public
+    -C "$CFG_DIR" brand.py customize.sh fossfrog.gpg logind-session.conf mobile hw tools public apps
     -C "$(dirname "$SLOTB_HW")" "$(basename "$SLOTB_HW")"
     -C "$DEBIAN_CFG" ryukaeru-tools.py
     -C "$KALI_NH_PRO" overlays/kali-motd/disable-minimal-warning
