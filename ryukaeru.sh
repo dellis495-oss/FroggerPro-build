@@ -8,8 +8,8 @@
 #   ryukaeru.sh status                      what is built, staged and running right now
 #   ryukaeru.sh build android|all|release   Android OTA | OTA + apps + 55 GiB image | versioned release
 #   ryukaeru.sh image                       55 GiB NetHunter Pro image for slot B, reusing built Android
-#   ryukaeru.sh flash android|linux|both    slot A only | slot B only | both slots
-#   ryukaeru.sh verify                      compare the flashed 55 GiB partition with its image
+#   ryukaeru.sh flash A|B|both              android (A), linux (B) or both slots
+#   ryukaeru.sh verify --go                 compare the flashed 55 GiB partition with its image
 #   ryukaeru.sh clean staging|out|partial|images   see "Clean" below
 #   ryukaeru.sh publish rom|apps            upload an already built release (rom also uploads the apps)
 #
@@ -17,6 +17,7 @@
 # you to type a phrase. One --go is one job: a build never flashes, and nothing publishes itself.
 #
 # Options
+#   --check           Explicit dry run (default). Cannot be combined with --go.
 #   --go              Do it. Needs a terminal, because it asks you to type a phrase.
 #   --clean           build android|all: delete out/ first (full rebuild, many hours).
 #   -j N              build release: parallel jobs (default: half the CPUs).
@@ -57,17 +58,18 @@ usage() { sed -n '5,/^# The whole file/{ /^# The whole file/!s/^# \{0,1\}//p; }'
 fail()  { echo "STOP: $*" >&2; exit 1; }
 say()   { printf '\n== %s\n' "$*"; }
 
-GO=0 CLEAN=0 WIPE=0 REPLACE_LINUX=0 REPAIR=0 VERIFY=0 KEEP="" JOBS="" BUNDLE=""
+CHECK=0 GO=0 CLEAN=0 WIPE=0 REPLACE_LINUX=0 REPAIR=0 VERIFY=0 KEEP="" JOBS="" BUNDLE=""
 words=()
 while (( $# )); do
     case "$1" in
+        --check)         CHECK=1 ;;
         --go)            GO=1 ;;
         --clean)         CLEAN=1 ;;
         --wipe)          WIPE=1 ;;
         --replace-linux) REPLACE_LINUX=1 ;;
         --repair)        REPAIR=1 ;;
         --verify)        VERIFY=1 ;;
-        --keep)          KEEP=${2:-}; [[ $KEEP =~ ^[1-9][0-9]*$ ]] || fail "--keep needs a number, 1 or more"; shift ;;
+        --keep)          KEEP=${2:-}; [[ $KEEP =~ ^[1-9][0-9]{0,8}$ ]] || fail "--keep must be between 1 and 999999999"; shift ;;
         -j)              JOBS=${2:-}; [[ $JOBS =~ ^[1-9][0-9]*$ ]] || fail "-j needs a number"; shift ;;
         --bundle)        [[ -n ${2:-} && $2 != -* ]] || fail "--bundle needs a directory"; BUNDLE=$2; shift ;;
         -h|--help)       usage; exit 0 ;;
@@ -79,6 +81,11 @@ done
 CMD=${words[0]:-} WHAT=${words[1]:-}
 [[ -n $CMD ]] || { usage; exit 2; }
 (( ${#words[@]} <= 2 )) || fail "Unexpected argument: ${words[2]}"
+(( ! (CHECK && GO) )) || fail "Choose either --check or --go"
+case "$CMD $WHAT" in
+    "flash A"|"flash a") WHAT=android ;;
+    "flash B"|"flash b") WHAT=linux ;;
+esac
 JOB="$CMD${WHAT:+ $WHAT}"
 
 # An option that the chosen command ignores is a mistake worth stopping for.
@@ -188,6 +195,7 @@ require_idle() {
     [[ -z $busy ]] || { printf '%s\n' "$busy" >&2; fail "Another build, flash or upload is running (above)"; }
 }
 hold_lock() {   # the lock combined-build-only.sh takes, so no image changes under us
+    [[ ! -L $BUILDS && ! -L $BUILDS/.lock ]] || fail "Refusing symlinked build directory or lock"
     mkdir -p "$BUILDS"
     exec 8>"$BUILDS/.lock"
     flock -n 8 || fail "A slot B build is running"
@@ -247,11 +255,14 @@ fb() { "$FASTBOOT" -s "$SERIAL" "$@"; }
 getvar() { fb getvar "$1" 2>&1 | tr -d '\r' | sed -n "s/^\((bootloader) \)\{0,1\}$1: *//p" | head -n1; }
 
 enter_fastboot() {   # restarts Android into the bootloader; call only after confirm
-    local devices found=()
+    local devices product found=()
     SERIAL=${ANDROID_SERIAL:-}
     if "$ADB" ${SERIAL:+-s "$SERIAL"} get-state >/dev/null 2>&1; then
         SERIAL=$("$ADB" ${SERIAL:+-s "$SERIAL"} get-serialno)
         [[ -n $SERIAL && $SERIAL != unknown ]] || fail "adb could not identify the phone"
+        product=$("$ADB" -s "$SERIAL" shell getprop ro.product.device | tr -d '\r') ||
+            fail "Cannot identify Android before reboot"
+        [[ ${product,,} == froggerpro ]] || fail "Expected FroggerPro, got ${product:-unknown}"
         echo "Restarting $SERIAL into the bootloader"
         "$ADB" -s "$SERIAL" reboot bootloader
     fi
@@ -265,13 +276,14 @@ enter_fastboot() {   # restarts Android into the bootloader; call only after con
     (( ${#found[@]} == 1 )) || fail "Several phones in fastboot; set ANDROID_SERIAL"
     SERIAL=${found[0]}
     export ANDROID_SERIAL=$SERIAL
+    product=$(getvar product) || fail "Cannot identify the bootloader product"
+    [[ ${product,,} == froggerpro ]] || fail "Expected FroggerPro, got ${product:-unknown}"
     [[ $(getvar unlocked) == yes ]] || fail "The bootloader is not unlocked"
 }
 linux_partition_ok() {
     local size
     size=$(getvar partition-size:ryu_linux)
-    [[ $size =~ ^(0x)?[0-9a-fA-F]+$ ]] || return 1
-    [[ $size == 0x* ]] || size=0x$size
+    [[ $size =~ ^(0[xX][0-9a-fA-F]{1,16}|[1-9][0-9]{0,17})$ ]] || return 1
     (( size == $(linux_bytes) ))
 }
 select_slot_a() {   # this bootloader has refused a first set_active for no reason, so retry
@@ -316,7 +328,7 @@ do_build() {
         all)
             say "Plan: build the Android OTA, the standalone apps and the 55 GiB slot B image"
             echo "Runs: combined-build-only.sh --nethunter --build ${clean_args[*]}"
-            "$FB/combined-build-only.sh" --nethunter --plan "${clean_args[@]}" ;;
+            "$FB/combined-build-only.sh" --nethunter --check "${clean_args[@]}" ;;
         release)
             say "Plan: build a public release (ROM and apps) without uploading it"
             echo "Raises the ROM and app version numbers; they are restored if the build fails."
@@ -353,11 +365,9 @@ do_image() {
     echo "Runs: combined-build-only.sh --nethunter --layout=ryu_linux --build --reuse-android"
     echo "Uses: $(android_line)"
     echo "Then: $BUILDS/RyuKaeru-FroggerPro-<run>/nethunter/ryu_linux.img and .simg"
-    if (( ! GO )); then
-        "$FB/combined-build-only.sh" --nethunter --layout=ryu_linux --check --reuse-android
-        dry_run_end
-    fi
-    require_idle
+    if (( GO )); then require_idle; fi
+    "$FB/combined-build-only.sh" --nethunter --layout=ryu_linux --check --reuse-android
+    dry_run_end
     confirm "BUILD IMAGE"
     gently "$FB/combined-build-only.sh" --nethunter --layout=ryu_linux --build --reuse-android
     say "Image finished. Nothing was flashed."
@@ -366,13 +376,21 @@ do_image() {
 slot_b_incomplete() {
     fail "Slot B is incomplete. Android (slot A) is active and was not written. Run the same command again."
 }
-wipe_help() {   # some Linux fastboot packages cannot format userdata; everything else is flashed by then
-    (( ! WIPE )) || echo "If it stopped while formatting, finish with: fastboot erase userdata && fastboot erase metadata" >&2
-    exit 1
+prepare_linux_flash() {
+    if (( GO )); then
+        require_idle
+        hold_lock
+    fi
+    pick_bundle
+    [[ $(bundle_layout) == ryu_linux ]] || fail "Refusing legacy Linux inside super. Use a 55 GiB ryu_linux bundle."
+    if [[ -f $BUNDLE/PUBLIC.txt ]]; then
+        [[ $(python3 "$FB/solo/login_slot.py" --status "$BUNDLE") == set ]] ||
+            fail "Public image needs login setup before flashing"
+    fi
 }
 verify_steps() {
     echo "1. Start Android:   fastboot${SERIAL:+ -s $SERIAL} reboot"
-    echo "2. Check the image: $SELF verify --bundle $BUNDLE"
+    echo "2. Check the image: $SELF verify --go --bundle \"$BUNDLE\""
     echo "   This bootloader has dropped parts of large images before, so do not skip it."
     echo "3. Switch to Linux once the check passes."
 }
@@ -406,15 +424,14 @@ flash_android() {
     if ! linux_partition_ok && (( ! REPLACE_LINUX )); then
         fail "The phone has no $(gib "$(linux_bytes)") ryu_linux partition, so Linux may be inside super and would be erased. Add --replace-linux to accept that."
     fi
-    if (( WIPE )); then "$FB/flash-lineage.sh" --wipe || wipe_help; else "$FB/flash-lineage.sh"; fi
+    export RYU_EXPECT_SLOT=a
+    if (( WIPE )); then "$FB/flash-lineage.sh" --wipe; else "$FB/flash-lineage.sh"; fi
 }
 
 flash_linux() {
     local bytes part
-    pick_bundle
+    prepare_linux_flash
     bytes=$(linux_bytes)
-    [[ $(bundle_layout) == ryu_linux ]] ||
-        fail "$BUNDLE keeps Linux inside super, which also holds Android. It cannot be flashed alone; use: flash both"
     say "Plan: flash slot B only"
     echo "Slot B:    $BUNDLE"
     echo "Writes:    ${SLOT_B[*]/%/_b}"
@@ -425,8 +442,6 @@ flash_linux() {
     echo
     echo "The preflight above covers both slots. This command writes slot B only."
     dry_run_end
-    require_idle
-    hold_lock
     echo "This restarts the phone into the bootloader if Android is running."
     confirm "FLASH LINUX"
     enter_fastboot
@@ -441,7 +456,7 @@ flash_linux() {
 
 flash_both() {
     local args=()
-    pick_bundle
+    prepare_linux_flash
     args=(--nethunter --ryu-dir "$BUNDLE")
     say "Plan: flash both slots"
     echo "Slot A: $(android_line)"
@@ -449,15 +464,14 @@ flash_both() {
     echo "ERASES every file in Linux, home folder included"
     echo "Data:   $( ((WIPE)) && echo 'ERASES all Android userdata and metadata' || echo 'Android userdata kept')"
     echo "Afterwards slot A is active."
-    if (( ! GO )); then "$FB/flash-dualboot-clean.sh" "${args[@]}" --check; dry_run_end; fi
+    "$FB/flash-dualboot-clean.sh" "${args[@]}" --check
+    dry_run_end
     (( ! WIPE )) || args+=(--wipe)
-    require_idle
-    hold_lock
     echo
     echo "flash-dualboot-clean.sh checks everything, restarts the phone into the bootloader,"
     echo "then asks once more before it writes."
     confirm "$( ((WIPE)) && echo 'FLASH BOTH AND WIPE' || echo 'FLASH BOTH')"
-    "$FB/flash-dualboot-clean.sh" "${args[@]}" --flash || wipe_help
+    "$FB/flash-dualboot-clean.sh" "${args[@]}" --flash
     [[ $(bundle_layout) != ryu_linux ]] || { say "Next"; verify_steps; }
 }
 
@@ -467,12 +481,16 @@ do_verify() {
     echo "Needs Android running with adb and root. Run it before Linux starts for the first time:"
     echo "Linux changes its own disk as soon as it runs, so a later check always reports differences."
     if (( ! REPAIR )); then
+        dry_run_end
+        require_idle
+        hold_lock
         "$FB/verify-ryu-linux.sh" "$BUNDLE"
         return
     fi
     echo "--repair REWRITES the differing chunks. If Linux has already started, that damages it."
     dry_run_end
     require_idle
+    hold_lock
     confirm "REPAIR LINUX"
     "$FB/verify-ryu-linux.sh" "$BUNDLE" --repair
 }
@@ -480,13 +498,15 @@ do_verify() {
 # Slot B run directories, newest first: "finished" or "partial".
 runs() {
     local want=$1 dir state
-    while IFS= read -r dir; do
-        dir=${dir%/}
+    [[ -d $BUILDS && ! -L $BUILDS ]] || return 0
+    while IFS= read -r -d '' dir; do
+        dir=${dir#* }
+        [[ ${dir##*/} =~ ^RyuKaeru-FroggerPro-[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9]{6}$ ]] || continue
         [[ -d $dir && ! -L $dir ]] || continue
         state=partial
         [[ ! -s $dir/nethunter/SHA256SUMS && ! -s $dir/debian/SHA256SUMS ]] || state=finished
-        [[ $state != "$want" ]] || echo "$dir"
-    done < <(ls -dt "$BUILDS"/RyuKaeru-FroggerPro-*/ 2>/dev/null || true)
+        [[ $state != "$want" ]] || printf '%s\0' "$dir"
+    done < <(find "$BUILDS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\0' | sort -zrn)
 }
 do_clean() {
     local targets=() goal dir
@@ -507,9 +527,9 @@ do_clean() {
                 m "$goal"
             ) || fail "m $goal failed" ;;
         partial|images)
-            hold_lock
-            if [[ $WHAT == partial ]]; then mapfile -t targets < <(runs partial)
-            else mapfile -t targets < <(runs finished | tail -n +$(( ${KEEP:-2} + 1 ))); fi
+            if (( GO )); then hold_lock; fi
+            if [[ $WHAT == partial ]]; then mapfile -d "" -t targets < <(runs partial)
+            else mapfile -d "" -t targets < <(runs finished | tail -z -n +$(( ${KEEP:-2} + 1 ))); fi
             say "Plan: delete ${#targets[@]} slot B run(s) from $BUILDS"
             (( ${#targets[@]} )) || { echo "Nothing to delete."; return; }
             du -sh "${targets[@]}"
@@ -517,7 +537,7 @@ do_clean() {
             require_idle
             confirm "DELETE ${#targets[@]}"
             for dir in "${targets[@]}"; do
-                [[ $dir == "$BUILDS"/RyuKaeru-FroggerPro-* && ! -L $dir ]] || fail "Refusing to delete $dir"
+                [[ ${dir%/*} == "$BUILDS" && ! -L $BUILDS && -d $dir && ! -L $dir ]] || fail "Refusing to delete $dir"
                 rm -rf -- "$dir"
                 echo "deleted $dir"
             done ;;
