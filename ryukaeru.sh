@@ -5,6 +5,7 @@
 # One front door for building, imaging, flashing, cleaning and publishing RyuKaeruOS.
 # It calls the existing frogger-build scripts; their own preflights and prompts still apply.
 #
+#   ryukaeru.sh                             interactive menu (also: menu --check for previews only)
 #   ryukaeru.sh status                      what is built, staged and running right now
 #   ryukaeru.sh build android|all|release   Android OTA | OTA + apps + 55 GiB image | versioned release
 #   ryukaeru.sh image                       55 GiB NetHunter Pro image for slot B, reusing built Android
@@ -57,6 +58,127 @@ SLOT_B=(boot init_boot dtbo vendor_boot pvmfw vbmeta recovery vbmeta_system vbme
 usage() { sed -n '5,/^# The whole file/{ /^# The whole file/!s/^# \{0,1\}//p; }' "$SELF"; }
 fail()  { echo "STOP: $*" >&2; exit 1; }
 say()   { printf '\n== %s\n' "$*"; }
+
+# Each child gets its own option parser, private mount namespace and locks.
+# Never turn menu input into shell code or carry an approval into another job.
+menu_pick() {
+    local title=$1 label n=0
+    shift
+    say "$title"
+    for label in "$@"; do
+        n=$((n+1))
+        printf '  %2d   %s\n' "$n" "$label"
+    done
+    printf '   0   %s\n' "$back"
+    while :; do
+        read -r -p 'Choose a number: ' choice || exit 0
+        case $choice in
+            0|q|Q) choice=0; return ;;
+            *) if [[ $choice =~ ^[1-9][0-9]{0,5}$ ]] && (( choice <= n )); then return 0; fi ;;
+        esac
+        echo "Choose 0 through $n."
+    done
+}
+
+menu_bundle() {
+    local path
+    local -a paths=() names=()
+    for path in "$BUILDS"/RyuKaeru-FroggerPro-*/nethunter; do
+        [[ -f $path/SHA256SUMS && -f $path/LAYOUT.txt && ! -L $path ]] || continue
+        [[ $(<"$path/LAYOUT.txt") == ryu_linux ]] || continue
+        [[ $path != *$'\n'* && $path != *$'\e'* ]] || continue
+        paths=("$path" "${paths[@]}")
+        names=("${path%/nethunter}" "${names[@]}")
+    done
+    if (( ! ${#paths[@]} )); then
+        echo "No completed 55 GiB NetHunter bundles. Choose Build to create one."
+        return 1
+    fi
+    echo "Older bundles may lack encryption support. Flash preflight checks the boot scripts."
+    menu_pick "Select a Slot B bundle" "${names[@]}"
+    (( choice )) || return 1
+    job+=(--bundle "${paths[choice-1]}")
+}
+
+interactive_menu() {
+    local choice section back reply keep preview=$1
+    local -a job
+    [[ -t 0 ]] || fail "Menu needs an interactive terminal"
+    while :; do
+        job=()
+        back=Exit
+        printf '\nRyuKaeruOS  /  Nothing Phone 4a Pro\n'
+        if (( preview )); then echo "Preview only. Execution is disabled."
+        else echo "Every action starts with a dry run. Enter cancels at the approval prompt."; fi
+        menu_pick "Main menu" "Build or create a 55 GiB image" "Flash" "Clean" "Publish" "Verify or repair" "Status"
+        section=$choice
+        back=Back
+        case $section in
+            0) return 0 ;;
+            1)
+                menu_pick "Build" "Full build - Android, apps and 55 GiB Linux image" \
+                    "Slot A - Android only" "Slot B - create 55 GiB .img and .simg using existing Android" \
+                    "Stage a ROM and apps release without publishing" \
+                    "Clean full build - delete Android out/ first" "Clean Android build - delete out/ first"
+                case $choice in
+                    1) job=(build all) ;; 2) job=(build android) ;; 3) job=(image) ;;
+                    4) job=(build release) ;; 5) job=(build all --clean) ;; 6) job=(build android --clean) ;;
+                    0) continue ;;
+                esac ;;
+            2)
+                menu_pick "Flash" "Slot A - Android" "Slot B - replace Linux" "Both - replace Linux, keep Android data" \
+                    "Slot A - wipe Android data" "Both - erase Android and Linux data"
+                case $choice in
+                    1) job=(flash A) ;; 2) job=(flash B) ;; 3) job=(flash both) ;;
+                    4) job=(flash A --wipe) ;; 5) job=(flash both --wipe) ;;
+                    0) continue ;;
+                esac
+                if [[ ${job[1]} != A ]]; then menu_bundle || continue; fi ;;
+            3)
+                menu_pick "Clean" "Clear staged Android files" "Delete Android out/" \
+                    "Remove incomplete image runs" "Remove old completed image runs"
+                case $choice in
+                    1) job=(clean staging) ;; 2) job=(clean out) ;; 3) job=(clean partial) ;;
+                    4)
+                        read -r -p "Finished images to keep [2]: " keep || return 0
+                        job=(clean images --keep "${keep:-2}") ;;
+                    0) continue ;;
+                esac ;;
+            4)
+                menu_pick "Publish staged files to R2" "ROM and apps" "Apps only"
+                case $choice in 1) job=(publish rom) ;; 2) job=(publish apps) ;; 0) continue ;; esac ;;
+            5)
+                menu_pick "Verify before first Linux boot" "Check a local image" "Compare phone with bundle" \
+                    "Repair mismatched phone chunks - writes to Slot B"
+                case $choice in 1) job=(image --verify) ;; 2) job=(verify) ;; 3) job=(verify --repair) ;; 0) continue ;; esac
+                menu_bundle || continue ;;
+            6) job=(status) ;;
+        esac
+        printf '\nPreview: '; printf '%q ' "$SELF" "${job[@]}" --check; printf '\n'
+        if ! bash "$SELF" "${job[@]}" --check </dev/null; then
+            echo "Check failed. No action started."
+            continue
+        fi
+        if (( preview )) || [[ ${job[0]} == status || ${job[1]:-} == --verify ]]; then continue; fi
+        read -r -p "Type RUN to continue to confirmation, or Enter to cancel: " reply || return 0
+        if [[ $reply != RUN ]]; then echo "Cancelled."; continue; fi
+        if ! bash "$SELF" "${job[@]}" --go; then
+            echo "Action cancelled or stopped. Review the output above."
+        fi
+    done
+}
+
+if (( $# == 0 )); then
+    if [[ -t 0 ]]; then interactive_menu 0; else usage; fi
+    exit 0
+elif [[ $1 == menu ]]; then
+    case $# in
+        1) interactive_menu 0 ;;
+        2) [[ $2 == --check ]] || fail "menu accepts only --check"; interactive_menu 1 ;;
+        *) fail "Usage: ryukaeru.sh menu [--check]" ;;
+    esac
+    exit 0
+fi
 
 CHECK=0 GO=0 CLEAN=0 WIPE=0 REPLACE_LINUX=0 REPAIR=0 VERIFY=0 KEEP="" JOBS="" BUNDLE=""
 words=()

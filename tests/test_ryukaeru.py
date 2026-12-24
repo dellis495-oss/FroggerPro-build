@@ -145,6 +145,55 @@ class Ryukaeru(unittest.TestCase):
             if publish == "0":
                 self.assertIn("Apps version 1.0.10, versionCode 46", result.stdout)
 
+    def test_menu_preview_routes_and_never_executes(self):
+        self.bundle("A")
+        self.release("1.0.6", "new", "1.0.5", "old")
+        keys = ["bad", "1", "0", "6"]
+        for choice in range(1, 7):
+            keys.extend(["1", str(choice)])
+        for choice in range(1, 6):
+            keys.extend(["2", str(choice)])
+            if choice in (2, 3, 5):
+                keys.append("1")
+        keys.extend("3 1 3 2 3 3 3 4 2 4 1 4 2 5 2 1 5 3 1 0".split())
+        result = self.run_it("menu", "--check", answer="\n".join(keys))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("Check failed", result.stdout)
+        self.assertNotIn("Type RUN", result.stdout)
+        for route in ("build all", "build android", "build release", "image --check",
+                      "flash A", "flash B", "flash both", "clean staging", "clean out",
+                      "clean partial", "clean images --keep 2", "publish rom", "publish apps",
+                      "verify --repair"):
+            self.assertIn("ryukaeru.sh " + route, result.stdout)
+        self.assertEqual(self.writes(), [])
+        self.assertTrue(all("--check" in call for call in self.calls()))
+
+    def test_menu_default_cancel_and_no_approval_reuse(self):
+        result = self.run_it(answer="1\n3\n\n1\n3\nRUN\nwrong\n1\n3\nRUN\nBUILD IMAGE\n1\n3\n\n0")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Not confirmed", result.stdout)
+        self.assertEqual(result.stdout.count("Cancelled."), 2)
+        self.assertEqual(len([c for c in self.calls() if "--build" in c.split()]), 1)
+        self.assertIn("--check", self.calls()[0])
+
+    def test_menu_failed_check_blocks_execution(self):
+        self.script(self.fb / "combined-build-only.sh", '#!/bin/sh\necho "$*" >> "$FAKE/calls"\nexit 9\n')
+        result = self.run_it(answer="1\n3\nRUN\n0")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Check failed", result.stdout)
+        self.assertNotIn("Type RUN", result.stdout)
+        self.assertEqual(self.calls(), ["--nethunter --layout=ryu_linux --check --reuse-android"])
+        self.assertNotEqual(self.run_it("menu", "--go", answer="0").returncode, 0)
+
+    def test_menu_pins_selected_bundle_and_requires_flash_phrase(self):
+        first = self.bundle("A")
+        self.bundle("B")
+        result = self.run_it(answer="2\n2\n2\nRUN\nno\n0")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Not confirmed", result.stdout)
+        self.assertEqual(self.calls(), [f"flash-dualboot-clean.sh --nethunter --ryu-dir {first} --check"] * 2)
+        self.assertEqual(self.writes(), [])
+
     def test_dry_runs_change_nothing(self):
         self.bundle("A")
         self.release("1.0.6", "new", "1.0.5", "old")
