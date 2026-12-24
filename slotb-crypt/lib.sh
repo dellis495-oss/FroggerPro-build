@@ -37,14 +37,14 @@ log() {
 start_system() {
     mount -t proc -o nodev,noexec,nosuid proc /proc || return 1
     # Android's vendor command line asks for a 60 s wait on every missing firmware file.
-    echo 0 > /proc/sys/kernel/firmware_config/force_sysfs_fallback
-    echo 0 > /proc/sys/kernel/sysrq
+    echo 0 > /proc/sys/kernel/firmware_config/force_sysfs_fallback || :
+    echo 0 > /proc/sys/kernel/sysrq || :
     mount -t sysfs -o nodev,noexec,nosuid sysfs /sys || return 1
     mount -t devtmpfs -o mode=0755,nosuid dev /dev || return 1
     mount -t tmpfs -o nosuid,nodev,mode=0755 run /run || return 1
     mkdir -m 700 $RUN || return 1
     exec > /dev/null 2>&1 < /dev/null
-    printf /lib/firmware/postmarketos > /sys/module/firmware_class/parameters/path
+    printf /lib/firmware/postmarketos > /sys/module/firmware_class/parameters/path || :
 }
 
 load_modules() {
@@ -56,13 +56,14 @@ load_modules() {
 start_udev() {
     /usr/lib/systemd/systemd-udevd --daemon || return 1
     udevadm trigger --action=add || return 1
-    udevadm settle --timeout=20
+    udevadm settle --timeout=20 || log "udev settle timed out"
 }
 
 wait_for_display() {
     n=0
-    until [ -e /dev/dri/card0 ] || [ $n -ge 100 ]; do n=$((n + 1)); sleep 0.1; done
-    [ -e /dev/dri/card0 ] || { log "no display after 10 s"; return 1; }
+    until [ -e /dev/dri/card0 ] || [ $n -ge 200 ]; do n=$((n + 1)); sleep 0.1; done
+    [ -e /dev/dri/card0 ] || { log "no display after 20 s"; return 1; }
+    log "display ready"
     backlight $BRIGHTNESS
 }
 
@@ -89,7 +90,7 @@ charging() {
 start_inputs() {
     [ -p $RUN/events ] || mkfifo -m 600 $RUN/events || return 1
     exec 7<> $RUN/events
-    for d in ${INPUTS:-/dev/input/event*}; do cat "$d" > $RUN/events & done
+    for d in ${INPUTS:-/dev/input/event*}; do [ -e "$d" ] || continue; cat "$d" > $RUN/events & done
 }
 
 any_event() { timeout "$1" dd bs=4096 count=1 <&7 > /dev/null 2>&1; }
@@ -404,8 +405,8 @@ map_android() {
 
 leave() {
     ui_stop
-    udevadm settle --timeout=5
-    udevadm control --exit
+    udevadm settle --timeout=5 || :
+    udevadm control --exit || :
     exec 7>&-
     killall5 -9 || return 1
     cp $RUN/log /run/ryu-early.log
