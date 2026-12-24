@@ -174,6 +174,26 @@ printf 'AFTER_DETECT:%s\n' "$(cat "$DRM_CLASS/card0-Virtual-1/status")"
             self.assertIn("AFTER_DETECT:detect", lines)
 
 
+    def test_backlight_unblanks_bl_power_after_panel_disable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            bl = t / "brightness"
+            bp = t / "bl_power"
+            bl.write_text("4000\n")
+            bp.write_text("4\n")
+            body = """
+BACKLIGHT=$1
+BL_POWER=$2
+backlight "$BRIGHTNESS"
+printf 'ON:%s:%s\n' "$(cat "$BL_POWER")" "$(cat "$BACKLIGHT")"
+backlight 0
+printf 'OFF:%s:%s\n' "$(cat "$BL_POWER")" "$(cat "$BACKLIGHT")"
+"""
+            r = self.run_shell(body, str(bl), str(bp))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.splitlines(), ["ON:0:4000", "OFF:4:0"])
+
+
 class Repair(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()

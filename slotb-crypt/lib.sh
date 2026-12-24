@@ -21,6 +21,7 @@ DARK=240                                             # then until power off (5 m
 DARK_CHARGER=10800                                   # the same when started by the charger
 BRIGHTNESS=4000                                      # of 16383
 BACKLIGHT=/sys/class/backlight/panel0-backlight/brightness
+BL_POWER=/sys/class/backlight/panel0-backlight/bl_power
 SUPPLIES=/sys/class/power_supply
 BOOTCONFIG=/proc/bootconfig
 CMDLINE=/proc/cmdline
@@ -101,7 +102,15 @@ wait_for_display() {
     backlight $BRIGHTNESS
 }
 
-backlight() { [ ! -w $BACKLIGHT ] || echo "$1" > $BACKLIGHT; }
+backlight() {
+    if [ "$1" = 0 ]; then
+        [ ! -w "$BACKLIGHT" ] || echo 0 > "$BACKLIGHT" || :
+        [ ! -w "$BL_POWER" ] || echo 4 > "$BL_POWER" || :
+    else
+        [ ! -w "$BL_POWER" ] || echo 0 > "$BL_POWER" || :
+        [ ! -w "$BACKLIGHT" ] || echo "$1" > "$BACKLIGHT" || :
+    fi
+}
 
 power_off() { log "power off"; sync; while :; do poweroff -f || :; sleep 60; done; }
 restart() { log "restart"; sync; reboot -f || :; sleep 60; power_off; }
@@ -137,6 +146,7 @@ ui_stop() {
 # Show a message without waiting. Anything typed is thrown away.
 ui_show() {
     ui_stop
+    backlight $BRIGHTNESS
     $UI -m "$1" > /dev/null 2>&1 < /dev/null &
     UI_PID=$!
 }
@@ -170,6 +180,7 @@ ask() {
             killall "${UI##*/}"
         ) > /dev/null 2>&1 &
         watcher=$!
+        backlight $BRIGHTNESS
         result=0
         P=$($UI -n -m "$1" 2>$RUN/ui.err < /dev/null) || result=$?
         { kill $watcher; wait $watcher; } 2>/dev/null || :
@@ -188,6 +199,7 @@ fail_screen() {
     log "stopped: $1"
     P=
     ui_stop
+    backlight $BRIGHTNESS
     result=0
     timeout 300 $UI -m "$1 Type any letter and confirm to restart, or tap the power symbol to turn the phone off." > /dev/null 2>$RUN/ui.err < /dev/null || result=$?
     [ "$result" != 0 ] || restart
