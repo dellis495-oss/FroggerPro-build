@@ -215,7 +215,11 @@ static int call_start(struct mixer *mixer, struct call *c, bool speaker)
         .format = PCM_FORMAT_S16_LE,
     };
     struct device_config dev_rx = {0};
-    uint32_t rx_dkv = speaker ? SPEAKER : HANDSET;
+    /* Speaker voice RX graph (GKV 0xA2000001 / alias 272) crashes the ADSP and
+     * reboots the phone during live VoLTE calls; the Handset RX graph (alias 632)
+     * drives the same MI2S-LPAIF-RX-PRIMARY backend while aw882xx switches
+     * Receiver vs stereo Music speaker amps cleanly. */
+    uint32_t rx_dkv = speaker ? env_u32("RYU_SPEAKER_DKV", HANDSET) : HANDSET;
     /* Speaker_Mic voice TX graphs (alias 218) fail AR_ENOMEMORY on the DSP; the
      * handset-mic SMECNS graph (alias 223) works and serves both modes. */
     uint32_t tx_dkv = HANDSETMIC;
@@ -336,23 +340,55 @@ int main(int argc, char **argv)
         goto out;
     }
     while (!want_quit) {
-        pause();
-        if (want_mode >= 0 && (bool)want_mode != speaker) {
-            speaker = want_mode;
+        if (want_mode < 0)
+            pause();
+        while (!want_quit && want_mode >= 0) {
+            bool next = (bool)want_mode;
+            int ok = -1;
+
+            want_mode = -1;
+            if (next == speaker)
+                continue;
+            speaker = next;
             call_stop(mixer, &c);
-            if (call_start(mixer, &c, speaker)) {
-                ret = 1;
+            /* Let libagm_mixer_plugin and ADSP VCPM finish releasing the active
+             * voice sessions before re-preparing PCM106/PCM108. */
+            mixer_close(mixer);
+            mixer = NULL;
+            usleep(200000);
+            if (want_quit)
                 break;
+            mixer = mixer_open(CARD);
+            if (!mixer) {
+                fprintf(stderr, "Failed to reopen AGM mixer\n");
+                ret = 1;
+                goto out;
+            }
+            for (int attempt = 0; attempt < 3 && !want_quit; attempt++) {
+                if (attempt > 0) {
+                    call_stop(mixer, &c);
+                    usleep(200000);
+                    if (want_quit)
+                        break;
+                }
+                ok = call_start(mixer, &c, speaker);
+                if (!ok)
+                    break;
+            }
+            if (ok && !want_quit) {
+                ret = 1;
+                goto out;
             }
         }
-        want_mode = -1;
     }
 out:
-    call_stop(mixer, &c);
+    if (mixer) {
+        call_stop(mixer, &c);
+        mixer_close(mixer);
+    }
     /* give media playback (PCM100) and PipeWire capture (PCM101) their routing back */
     system("/usr/local/bin/ryu-audio-output speaker >/dev/null 2>&1");
     system("/usr/local/bin/ryu-agm-route -D 100 -C -d 101 -i CODEC_DMA-LPAIF_RXTX-TX-3 "
            "-dkv 0xA3000004 -skv 0xB1000001 -c 2 -r 48000 -b 16 >/dev/null 2>&1");
-    mixer_close(mixer);
     return ret;
 }
