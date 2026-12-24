@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+from pathlib import Path
 import subprocess
 import threading
 import gi
@@ -7,22 +8,38 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk
 
 SWITCH = ["pkexec", "/usr/libexec/froggerpro-switch-android"]
+ICON_PATH = Path("/usr/share/ryukaeru/icons/kaeru-android.svg")
+CSS_PATH = Path("/usr/share/ryukaeru/ryukaeru-gtk4.css")
 
 
-def start_switch(app, page, confirm, run=subprocess.run, thread=threading.Thread):
+def start_switch(app, page, confirm, cancel=None, spinner=None, is_closed=None,
+                 run=subprocess.run, thread=threading.Thread):
     """Run the slot switch and keep the app alive until pkexec returns.
 
     pkexec gives up without a word if the process that started it exits
     first, so the window must not close while it is waiting for polkit.
     """
     confirm.set_sensitive(False)
+    if cancel is not None:
+        cancel.set_sensitive(False)
+    if spinner is not None:
+        spinner.set_visible(True)
+        spinner.start()
     page.set_description("Waiting for authorization…")
     app.hold()
 
     def finish(text, retry):
-        page.set_description(text)
-        confirm.set_sensitive(retry)
-        app.release()
+        try:
+            if not (is_closed and is_closed()):
+                if spinner is not None:
+                    spinner.stop()
+                    spinner.set_visible(False)
+                page.set_description(text)
+                confirm.set_sensitive(retry)
+                if cancel is not None:
+                    cancel.set_sensitive(retry)
+        finally:
+            app.release()
 
     def work():
         try:
@@ -41,17 +58,53 @@ def start_switch(app, page, confirm, run=subprocess.run, thread=threading.Thread
 
 
 def show(app):
+    existing = app.get_active_window()
+    if existing is not None:
+        existing.present()
+        return
+    Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+    try:
+        from gi.repository import Gdk
+        display = Gdk.Display.get_default()
+        if CSS_PATH.is_file() and display is not None:
+            provider = Gtk.CssProvider()
+            provider.load_from_path(str(CSS_PATH))
+            Gtk.StyleContext.add_provider_for_display(
+                display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+    except Exception:
+        Gdk = None
+
     win = Adw.ApplicationWindow(application=app, title="Switch to Android")
     win.set_default_size(340, 440)
-    page = Adw.StatusPage(title="Restart in Android?",
+    closed = [False]
+    win.connect("close-request", lambda *_: (closed.__setitem__(0, True), False)[1])
+
+    page = Adw.StatusPage(
+        title="Restart in Android?",
         description="Save your work first. Linux will close and your phone will restart in slot A.",
-        icon_name="system-reboot-symbolic")
+    )
+    loaded_icon = False
+    if ICON_PATH.is_file() and Gdk is not None:
+        try:
+            page.set_paintable(Gdk.Texture.new_from_filename(str(ICON_PATH)))
+            loaded_icon = True
+        except Exception:
+            loaded_icon = False
+    if not loaded_icon:
+        page.set_icon_name("system-reboot-symbolic")
+
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+    spinner = Gtk.Spinner(visible=False, halign=Gtk.Align.CENTER)
     cancel = Gtk.Button(label="Stay in Linux", height_request=52)
     cancel.connect("clicked", lambda *_: win.close())
     confirm = Gtk.Button(label="Restart in Android", height_request=52)
     confirm.add_css_class("destructive-action")
-    confirm.connect("clicked", lambda *_: start_switch(app, page, confirm))
+    confirm.connect(
+        "clicked",
+        lambda *_: start_switch(app, page, confirm, cancel=cancel, spinner=spinner, is_closed=lambda: closed[0]),
+    )
+    box.append(spinner)
     box.append(cancel)
     box.append(confirm)
     page.set_child(box)

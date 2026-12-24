@@ -8,61 +8,44 @@ import sys
 
 GROUPS = {
     "Kaeru": "org.froggerpro.ryukaeru.tools org.froggerpro.ryucontrol org.froggerpro.kaeruosint org.froggerpro.bootandroid",
-    "Daily": "org.gnome.Calls sm.puri.Chatty firefox-esr org.gnome.TextEditor mate-calc org.gnome.Contacts org.gnome.Calendar org.gnome.Calculator org.gnome.clocks",
-    "Files": "org.gnome.Nautilus atril engrampa thunar thunar-bulk-rename thunar-settings org.gtkhash.gtkhash org.gnome.Evince org.gnome.Papers org.gnome.FileRoller",
-    "Media": "org.xfce.Parole org.xfce.ristretto xfce4-screenshooter org.pulseaudio.pavucontrol org.gnome.Loupe org.gnome.Snapshot",
-    "Settings": "mobi.phosh.MobileSettings org.gnome.Settings nm-connection-editor onboard onboard-settings qt5ct qt6ct",
-    "System": "org.gnome.Software synaptic xfce4-taskmanager xfce4-appfinder xgps xgpsspeed",
-    "Development": "org.gnome.Console qterminal qterminal-drop root-terminal org.xfce.mousepad",
-    "Network": "networkscanner org.wireshark.Wireshark",
-    "Wireless": "hijacker kali-mdk3",
-    "Web": "kali-sqlmap kali-commix kali-jsql",
+    "Daily": "org.gnome.Calls sm.puri.Chatty firefox-esr org.gnome.TextEditor org.gnome.Contacts org.gnome.Calendar org.gnome.Calculator org.gnome.clocks",
+    "Files": "org.gnome.Nautilus org.gtkhash.gtkhash org.gnome.Evince org.gnome.Papers org.gnome.FileRoller",
+    "Media": "org.pulseaudio.pavucontrol org.gnome.Loupe org.gnome.Snapshot",
+    "System": "mobi.phosh.MobileSettings org.gnome.Settings nm-connection-editor qt5ct qt6ct org.gnome.Software synaptic xgps xgpsspeed org.gnome.Console root-terminal",
     "Recon": "",
-    "Passwords": "",
+    "Web": "kali-sqlmap kali-commix kali-jsql",
+    "Wireless": "hijacker kali-mdk3",
+    "Network": "networkscanner org.wireshark.Wireshark ettercap ettercap-text-only kali-bettercap kali-mitmproxy kali-sslsplit",
+    "Passwords": "kali-responder",
     "Exploits": "",
-    "Windows": "kali-responder",
-    "Sniffing": "ettercap ettercap-text-only kali-bettercap kali-mitmproxy kali-sslsplit",
-    "Tunnels": "",
     "Forensics": "",
     "Reversing": "",
-    "Voice": "",
-    "Radio": "",
-    "Defense": "",
     "Servers": "",
-    "Reports": "",
-    "Reference": "",
     "Kali": "nethunter kali-tweaks",
 }
-# Kali's own menu sections (kali-menu "Categories"), each shown in one folder. Without this
-# nearly all of the full toolset's ~560 launchers end up in a single Kali folder.
+# Kali's own menu sections (kali-menu "Categories"), consolidated into balanced mobile folders.
 KALI = {
     "Recon": "reconnaissance network-information network-information-dns identity-information host-information "
              "network-service-discovery remote-system-discovery system-network-configuration-discovery "
              "vulnerability-scanning snmp smtp ssl-tls discovery account-discovery process-discovery "
-             "network-share-discovery network-security-appliances cisco-tools",
+             "network-share-discovery network-security-appliances cisco-tools reporting-tools kali-offsec-links",
     "Web": "web-scanning web-vulnerability-scanning",
-    "Wireless": "wifi wifi-credential-access bluetooth",
+    "Wireless": "wifi wifi-credential-access bluetooth radio-frequency nfc",
+    "Network": "network-sniffing collection command-and-control protocol-tunneling application-layer-protocol "
+               "non-application-layer-protocol exfiltration voip voip-credential-access",
     "Passwords": "brute-force password-cracking password-profiling-wordlists hash-identification keylogger "
-                 "unsecured-credentials credential-access",
+                 "unsecured-credentials credential-access active-directory pass-the-hash kerberoasting "
+                 "os-credential-dumping lateral-movement",
     "Exploits": "initial-access execution persistence privilege-escalation defense-evasion impact databases",
-    "Windows": "active-directory pass-the-hash kerberoasting os-credential-dumping lateral-movement",
-    "Sniffing": "network-sniffing collection",
-    "Tunnels": "command-and-control protocol-tunneling application-layer-protocol "
-               "non-application-layer-protocol exfiltration",
     "Forensics": "forensics digital-forensics forensic-carving-tools forensic-imaging-tools pdf-forensics-tools "
-                 "sleuth-kit-suite",
-    "Reversing": "resource-development",
-    "Voice": "voip voip-credential-access",
-    "Radio": "radio-frequency nfc",
-    "Defense": "identify protect detect respond recover",
+                 "sleuth-kit-suite identify protect detect respond recover",
+    "Reversing": "reverse-engineering resource-development",
     "Servers": "system-services services-and-other-tools laboratories",
-    "Reports": "reporting-tools",
-    "Reference": "kali-offsec-links",
 }
 SECTIONS = {"kali-" + section: group for group, names in KALI.items() for section in names.split()}
-CATEGORIES = (("AudioVideo", "Media"), ("Graphics", "Media"), ("Settings", "Settings"),
-              ("FileManager", "Files"), ("Development", "Development"),
-              ("Education", "Reference"), ("Office", "Daily"), ("Network", "Network"),
+CATEGORIES = (("AudioVideo", "Media"), ("Graphics", "Media"), ("Settings", "System"),
+              ("FileManager", "Files"), ("Development", "System"),
+              ("Education", "Recon"), ("Office", "Daily"), ("Network", "Network"),
               ("System", "System"), ("Utility", "System"))
 INDEX = {app + ".desktop": group for group, apps in GROUPS.items() for app in apps.split()}
 
@@ -87,10 +70,21 @@ def folder_id(name):
     return "ryukaeru-" + name.lower()
 
 
+def restore_controls(controls, backup_path, save):
+    """Restore backed-up grid settings, or reset to schema defaults if no backup exists."""
+    previous = json.loads(backup_path.read_text()) if backup_path.exists() else {}
+    for obj, key in controls:
+        if previous.get(key) is None:
+            obj.reset(key)
+        else:
+            save(obj, key, previous[key])
+
+
 def update_folders(groups, children, folder, parent, previous, save):
     """Touch only new or removed launchers. Respect moves and loose icons."""
     current = {app for items in groups.values() for app in items}
-    managed = {folder_id(name) for name in [*GROUPS, "Other"]}
+    order = {folder_id(name): idx for idx, name in enumerate([*GROUPS, "Other"])}
+    managed = set(order)
     if not managed.intersection(children):
         return
     occupied = set()
@@ -115,11 +109,15 @@ def update_folders(groups, children, folder, parent, previous, save):
         if key not in children:
             save(target, "name", name)
             save(target, "translate", False)
+            save(target, "categories", [])
+            save(target, "excluded-apps", [])
             children.append(key)
             present = []
         else:
             present = target.get_strv("apps")
         save(target, "apps", present + new)
+    managed_ordered = iter(sorted((k for k in children if k in order), key=order.__getitem__))
+    children = [next(managed_ordered) if k in order else k for k in children]
     if children != parent.get_strv("folder-children"):
         save(parent, "folder-children", children)
 
@@ -183,12 +181,7 @@ def main():
         if not settings.set_value(key, GLib.Variant(settings.get_value(key).get_type_string(), value)):
             raise RuntimeError("Cannot set " + key)
     def restore():
-        previous = json.loads(backup.read_text())
-        for obj, key in controls:
-            if previous[key] is None:
-                obj.reset(key)
-            else:
-                save_setting(obj, key, previous[key])
+        restore_controls(controls, backup, save_setting)
         Gio.Settings.sync()
     if action == "restore":
         restore()
