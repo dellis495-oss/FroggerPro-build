@@ -1,0 +1,312 @@
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""ryukaeru.sh against stand-in scripts, adb, fastboot and curl. No phone, build or network."""
+import json
+import os
+import pty
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+FB = Path(__file__).resolve().parents[1]
+CHILDREN = ("combined-build.sh", "combined-build-only.sh", "build-and-publish.sh", "release.sh",
+            "flash-dualboot-clean.sh", "flash-lineage.sh", "verify-ryu-linux.sh")
+SLOT_B = ("boot", "init_boot", "dtbo", "vendor_boot", "pvmfw", "vbmeta", "recovery",
+          "vbmeta_system", "vbmeta_vendor")
+BYTES = 55 * 2**30
+
+STUB = """#!/usr/bin/env bash
+echo "$(basename "$0")${*:+ $*}${SKIP_BUILD:+ SKIP_BUILD=$SKIP_BUILD}${PUBLISH:+ PUBLISH=$PUBLISH}" >> "$FAKE/calls"
+"""
+FASTBOOT = """#!/usr/bin/env bash
+[[ ${1:-} != devices ]] || { echo "SER1 fastboot"; exit 0; }
+shift 2
+echo "fastboot $*" >> "$FAKE/calls"
+case "$1 ${2:-}" in
+    "getvar product") echo "product: $(<"$FAKE/product")" >&2 ;;
+    "getvar unlocked") echo "unlocked: yes" >&2 ;;
+    "getvar current-slot") echo "current-slot: $(<"$FAKE/slot")" >&2 ;;
+    "getvar partition-size:ryu_linux") echo "partition-size:ryu_linux: $(<"$FAKE/size")" >&2 ;;
+    "set_active a")
+        if [[ -s $FAKE/refuse ]]; then sed -i 1d "$FAKE/refuse"; exit 1; fi
+        echo a > "$FAKE/slot" ;;
+esac
+[[ "$*" != *"$(cat "$FAKE/break" 2>/dev/null || echo NEVER)"* ]] || exit 1
+"""
+
+
+@unittest.skipIf(os.geteuid() == 0, "ryukaeru.sh refuses to run as root")
+class Ryukaeru(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name) / "tree"
+        self.fake = Path(folder.name) / "fake"
+        self.fb = self.root / "frogger-build"
+        self.out = self.root / "out/target/product/FroggerPro"
+        for path in (self.fb, self.fake / "bin", self.out, self.root / "out/host/linux-x86/bin"):
+            path.mkdir(parents=True)
+        for name in ("ryukaeru.sh", "dualboot_bundle.py", "ryu_linux_layout.py"):
+            shutil.copy2(FB / name, self.fb / name)
+        for name in CHILDREN:
+            self.script(self.fb / name, STUB)
+        self.script(self.fake / "bin/fastboot", FASTBOOT)
+        self.script(self.fake / "bin/adb", "#!/bin/sh\nexit 1\n")
+        self.script(self.fake / "bin/sleep", "#!/bin/sh\n")
+        # Other jobs on the test machine must not decide the result.
+        self.script(self.fake / "bin/pgrep", '#!/bin/sh\ncat "$FAKE/busy" 2>/dev/null\n')
+        self.script(self.fake / "bin/curl", '#!/bin/sh\nfor a; do case $a in\n'
+                    '*FroggerPro.json*) cat "$FAKE/rom.json";; *apps/latest.json*) cat "$FAKE/apps.json";;\n'
+                    'esac; done\n')
+        self.script(self.root / "out/host/linux-x86/bin/avbtool",
+                    '#!/bin/sh\necho "Rollback Index:           $(cat "$3")"\n')
+        (self.out / "vbmeta.img").write_text("7")
+        (self.out / "system").mkdir()
+        (self.out / "system/build.prop").write_text("ro.kaeru.version=1.0.6\n")
+        self.state(product="FroggerPro", slot="a", size=hex(BYTES), **{"host.sh": "MIN_MEMORY_GIB=0 MIN_DISK_GIB=0\n"})
+
+    def script(self, path, text):
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def state(self, **files):
+        for name, value in files.items():
+            (self.fake / name).write_text(value)
+
+    def bundle(self, stamp, layout="ryu_linux", rollback="7", age=0):
+        path = self.fb / f"local-builds/RyuKaeru-FroggerPro-{stamp}/nethunter"
+        path.mkdir(parents=True)
+        (path / "SHA256SUMS").write_text("x")
+        (path / "LAYOUT.txt").write_text(layout + "\n")
+        (path / "vbmeta.img").write_text(rollback)
+        for item in (path / "SHA256SUMS", path, path.parent):
+            os.utime(item, (1e9 - age, 1e9 - age))
+        return path
+
+    def run_it(self, *args, answer=None):
+        env = {"PATH": f"{self.fake}/bin:/usr/bin:/bin", "FAKE": str(self.fake), "RYUKAERU_HOST": str(self.fake / "host.sh")}
+        command = ["bash", str(self.fb / "ryukaeru.sh"), *args]
+        options = dict(env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        if answer is None:
+            return subprocess.run(command, stdin=subprocess.DEVNULL, **options)
+        ours, theirs = pty.openpty()
+        try:
+            os.write(ours, (answer + "\n").encode())
+            return subprocess.run(command, stdin=theirs, **options)
+        finally:
+            os.close(ours)
+            os.close(theirs)
+
+    def calls(self):
+        log = self.fake / "calls"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def writes(self):
+        return [c for c in self.calls() if c.startswith("fastboot") and " getvar " not in c]
+
+    def release(self, version, sha, live_version, live_sha):
+        rom = self.fb / f"releases/RyuKaeruOS-{version}-20261224-FroggerPro"
+        apps = self.fb / "releases/standalone-1.0.9"
+        rom.mkdir(parents=True)
+        apps.mkdir()
+        feed = lambda v, s: json.dumps([{"version": v, "files": [{"sha256": s}]}])
+        suite = json.dumps({"apps": [{"filename": "KaeruQR-v1.0.9-arm64.apk", "sha256": "q"}]})
+        (rom / "FroggerPro.json").write_text(feed(version, sha))
+        (apps / "latest.json").write_text(suite)
+        for folder, name in ((rom, "FroggerPro.json"), (apps, "latest.json")):
+            sums = subprocess.run(["sha256sum", name], cwd=folder, capture_output=True, text=True).stdout
+            (folder / "SHA256SUMS").write_text(sums)
+        self.state(**{"rom.json": feed(live_version, live_sha), "apps.json": suite.replace("1.0.9", "1.0.8")})
+
+    def test_dry_runs_change_nothing(self):
+        self.bundle("A")
+        self.release("1.0.6", "new", "1.0.5", "old")
+        for args in (["status"], ["build", "android"], ["build", "all"], ["build", "release"], ["image"],
+                     ["flash", "android"], ["flash", "linux"], ["flash", "both"], ["flash", "both", "--wipe"],
+                     ["clean", "staging"], ["clean", "out"], ["clean", "partial"], ["clean", "images"],
+                     ["verify"], ["verify", "--repair"], ["publish", "rom"], ["publish", "apps"]):
+            result = self.run_it(*args)
+            self.assertEqual(result.returncode, 0, (args, result.stdout))
+        self.assertEqual(self.writes(), [])
+        allowed = {"--check", "--check-only", "--plan"}
+        for call in self.calls():
+            self.assertTrue(allowed & set(call.split()), call)
+
+    def test_explicit_check_and_slot_aliases(self):
+        self.bundle("A")
+        for side in ("A", "B", "both"):
+            result = self.run_it("flash", side, "--check")
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertTrue(self.calls()[-1].endswith("--check"))
+        self.assertNotEqual(self.run_it("flash", "B", "--check", "--go").returncode, 0)
+        self.assertEqual(self.writes(), [])
+
+    def test_clean_preview_creates_no_lock(self):
+        self.assertEqual(self.run_it("clean", "partial").returncode, 0)
+        self.assertFalse((self.fb / "local-builds").exists())
+
+    def test_refuse_wrong_or_missing_product(self):
+        self.bundle("A")
+        for product in ("unknown", "", "NotFroggerPro"):
+            self.state(product=product)
+            result = self.run_it("flash", "B", "--go", answer="FLASH LINUX")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Expected FroggerPro", result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_go_needs_a_terminal_and_the_phrase(self):
+        self.bundle("A")
+        for args in (["build", "all"], ["image"], ["flash", "android"], ["flash", "linux"], ["flash", "both"],
+                     ["clean", "out"]):
+            self.assertIn("needs a terminal", self.run_it(*args, "--go").stdout)
+            self.assertIn("Not confirmed", self.run_it(*args, "--go", answer="yes").stdout)
+        self.assertEqual(self.writes(), [])
+        self.assertFalse([c for c in self.calls() if "--build" in c.split() or "--flash" in c.split()])
+        self.assertNotIn("flash-lineage.sh", self.calls())
+
+    def test_builds_call_the_right_script(self):
+        for args, phrase, want in (
+                (["image"], "BUILD IMAGE",
+                 "combined-build-only.sh --nethunter --layout=ryu_linux --build --reuse-android"),
+                (["build", "all", "--clean"], "BUILD ALL", "combined-build-only.sh --nethunter --build --clean"),
+                (["build", "android"], "BUILD ANDROID", "combined-build.sh"),
+                (["build", "release", "-j", "4"], "BUILD RELEASE",
+                 "build-and-publish.sh --build --no-dualboot -j 4 PUBLISH=0")):
+            result = self.run_it(*args, "--go", answer=phrase)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(self.calls()[-1], want)
+        self.assertEqual(self.writes(), [])
+
+    def test_flash_linux_writes_slot_b_only(self):
+        self.state(slot="b", refuse="once\n")
+        new, _ = self.bundle("NEW"), self.bundle("OLD", age=100)
+        result = self.run_it("flash", "linux", "--go", answer="FLASH LINUX")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"flash-dualboot-clean.sh --nethunter --ryu-dir {new} --check", self.calls())
+        self.assertEqual(self.writes(), ["fastboot set_active a"] * 2 +
+                         [f"fastboot flash {p}_b {new}/{p}.img" for p in SLOT_B] +
+                         [f"fastboot flash ryu_linux {new}/ryu_linux.simg"])
+
+    def test_flash_linux_stops_before_writing(self):
+        self.bundle("SUPER", layout="super")
+        self.assertIn("inside super", self.run_it("flash", "linux", "--go", answer="FLASH LINUX").stdout)
+        self.bundle("PART", age=-100)
+        self.state(size="0xB40000000")
+        self.assertIn("no 55 GiB ryu_linux", self.run_it("flash", "linux", "--go", answer="FLASH LINUX").stdout)
+        self.state(size=hex(BYTES), refuse="1\n2\n3\n")
+        self.assertIn("Nothing was written", self.run_it("flash", "linux", "--go", answer="FLASH LINUX").stdout)
+        self.assertFalse([c for c in self.writes() if " flash " in c])
+
+    def test_interrupted_linux_flash_says_so(self):
+        self.bundle("A")
+        self.state(**{"break": "flash dtbo_b"})
+        result = self.run_it("flash", "linux", "--go", answer="FLASH LINUX")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Slot B is incomplete", result.stdout)
+        self.assertNotIn("ryu_linux.simg", " ".join(self.writes()))
+
+    def test_flash_android_protects_linux(self):
+        self.bundle("A")
+        self.state(slot="b")
+        self.assertIn("overwrite Linux", self.run_it("flash", "android", "--go", answer="FLASH ANDROID").stdout)
+        self.state(slot="a", size="")
+        self.assertIn("--replace-linux", self.run_it("flash", "android", "--go", answer="FLASH ANDROID").stdout)
+        self.assertNotIn("flash-lineage.sh", self.calls())
+        self.state(size=hex(BYTES))
+        result = self.run_it("flash", "android", "--wipe", "--go", answer="FLASH ANDROID AND WIPE")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.calls()[-1], "flash-lineage.sh --wipe")
+
+    def test_flash_android_needs_matching_rollback(self):
+        self.bundle("A", rollback="8")
+        result = self.run_it("flash", "android", "--go", answer="FLASH ANDROID")
+        self.assertIn("Rollback index differs", result.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_flash_both_pins_the_bundle(self):
+        path = self.bundle("A")
+        result = self.run_it("flash", "both", "--wipe", "--go", answer="FLASH BOTH AND WIPE")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        base = f"flash-dualboot-clean.sh --nethunter --ryu-dir {path}"
+        self.assertEqual(self.calls(), [base + " --check", base + " --wipe --flash"])
+
+    def test_busy_machine_stops_the_job(self):
+        self.bundle("A")
+        self.state(busy="42 bash /x/combined-build-only.sh\n")
+        result = self.run_it("image", "--go", answer="BUILD IMAGE")
+        self.assertIn("is running", result.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_legacy_layout_refused_for_both(self):
+        self.bundle("OLD", layout="super")
+        result = self.run_it("flash", "both", "--go", answer="FLASH BOTH")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("inside super", result.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_adb_wrong_device_never_reboots(self):
+        self.bundle("A")
+        self.script(self.fake / "bin/adb", """#!/bin/sh
+case "$*" in
+get-state) echo device ;;
+get-serialno) echo SER1 ;;
+"-s SER1 shell getprop ro.product.device") echo WrongPhone ;;
+*) echo "unexpected adb $*" >> "$FAKE/calls"; exit 1 ;;
+esac
+""")
+        result = self.run_it("flash", "B", "--go", answer="FLASH LINUX")
+        self.assertIn("Expected FroggerPro", result.stdout)
+        self.assertNotIn("unexpected adb", " ".join(self.calls()))
+
+    def test_public_placeholder_refused(self):
+        path = self.bundle("PUBLIC")
+        (path / "PUBLIC.txt").touch()
+        (self.fb / "solo").mkdir()
+        shutil.copy2(FB / "solo/login_slot.py", self.fb / "solo/login_slot.py")
+        marker = subprocess.check_output(["python3", self.fb / "solo/login_slot.py", "--empty"])
+        (path / "ryu_linux.simg").write_bytes(marker)
+        for side in ("B", "both"):
+            result = self.run_it("flash", side, "--go", answer="FLASH LINUX")
+            self.assertIn("needs login setup", result.stdout)
+            self.assertEqual(self.calls(), [])
+
+    def test_clean_images_keeps_the_newest(self):
+        runs = [self.bundle("20261224T030000Z-00000" + name, age=age).parent for name, age in (("C", 0), ("B", 100), ("A", 200))]
+        partial = self.fb / "local-builds/RyuKaeru-FroggerPro-20261224T030000Z-00000P/nethunter.partial"
+        partial.mkdir(parents=True)
+        decoy = partial.parent.parent / "RyuKaeru-FroggerPro-notes\nother"
+        decoy.mkdir()
+        self.assertNotEqual(self.run_it("clean", "images", "--keep", "18446744073709551616").returncode, 0)
+        self.assertEqual(self.run_it("clean", "images", "--go", answer="DELETE 1").returncode, 0)
+        self.assertEqual([r.exists() for r in runs], [True, True, False])
+        self.assertTrue(partial.exists())
+        self.assertEqual(self.run_it("clean", "partial", "--go", answer="DELETE 1").returncode, 0)
+        self.assertFalse(partial.parent.exists())
+        self.assertTrue(decoy.exists())
+        self.assertEqual([r.exists() for r in runs], [True, True, False])
+
+    def test_publish_uploads_only_what_is_built(self):
+        self.release("1.0.6", "new", "1.0.5", "old")
+        result = self.run_it("publish", "rom", "--go", answer="PUBLISH ROM 1.0.6")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.calls(), ["build-and-publish.sh --no-dualboot --apps 1.0.9 SKIP_BUILD=1 PUBLISH=1"])
+
+    def test_publish_refuses_a_reused_or_older_version(self):
+        self.release("1.0.6", "new", "1.0.6", "other")
+        self.assertIn("already public with different files", self.run_it("publish", "rom").stdout)
+        self.state(**{"rom.json": json.dumps([{"version": "1.0.10", "files": [{"sha256": "z"}]}])})
+        self.assertIn("older than the public", self.run_it("publish", "rom").stdout)
+        self.state(**{"rom.json": ""})
+        self.assertNotEqual(self.run_it("publish", "rom").returncode, 0)
+
+    def test_misplaced_options_stop(self):
+        for args in (["flash"], ["flash", "linux", "--wipe"], ["publish", "rom", "--clean"], ["status", "--go"],
+                     ["clean", "images", "--keep", "0"], ["build", "all", "extra"], ["nonsense"]):
+            self.assertNotEqual(self.run_it(*args).returncode, 0, args)
+        self.assertEqual(self.calls(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
