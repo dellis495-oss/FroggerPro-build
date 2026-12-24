@@ -102,6 +102,39 @@ INITRAMFS
     fi
 }
 
+hide_clutter_desktops() {
+    [[ -r $SHARE/hidden-desktops ]] || return 0
+    install -d /usr/local/share/applications
+    local desktop
+    while read -r desktop; do
+        [[ -n $desktop && $desktop != \#* ]] || continue
+        [[ -e /usr/local/share/applications/$desktop ]] && continue
+        cat > "/usr/local/share/applications/$desktop" <<'HIDE'
+[Desktop Entry]
+Type=Application
+Hidden=true
+NoDisplay=true
+HIDE
+    done < "$SHARE/hidden-desktops"
+}
+
+verify_phosh_osk() {
+    # Guard against kali-linux-nethunter pulling broken squeekboard or overriding Phosh-OSK.
+    if [[ -x /usr/bin/kaeru-keyboard && -r /usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.desktop && -r /usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.service ]]; then
+        if [[ -d /usr/lib/systemd/user/mobi.phosh.OSK.service && ! -L /usr/lib/systemd/user/mobi.phosh.OSK.service ]]; then
+            rmdir /usr/lib/systemd/user/mobi.phosh.OSK.service 2>/dev/null || rm -rf /usr/lib/systemd/user/mobi.phosh.OSK.service
+        fi
+        update-alternatives --install /usr/share/applications/sm.puri.OSK0.desktop Phosh-OSK \
+            /usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.desktop 50 \
+            --slave /usr/lib/systemd/user/mobi.phosh.OSK.service Phosh-OSK.service \
+            /usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.service
+        update-alternatives --set Phosh-OSK /usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.desktop || true
+    fi
+    if [[ ! -f /usr/lib/systemd/user/mobi.phosh.OSK.service ]]; then
+        say "warning: /usr/lib/systemd/user/mobi.phosh.OSK.service is not a regular file"
+    fi
+}
+
 run() {
     [[ $EUID == 0 ]] || fail "run is for $UNIT; use: kali-full-tools install"
     [[ -e $STATE/requested ]] || exit 0
@@ -141,6 +174,8 @@ run() {
     say "== $(date '+%F %T') Installing"
     "${apt[@]}" install "${packages[@]}"
     apt-get clean
+    hide_clutter_desktops
+    verify_phosh_osk
 
     # Installed servers: disabled but startable with "sudo systemctl start <unit>".
     while read -r unit; do

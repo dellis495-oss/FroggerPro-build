@@ -1,0 +1,22 @@
+# Competing X11 OSK
+onboard.desktop
+onboard-settings.desktop
+# Duplicate XFCE/MATE desktop apps (native GNOME/Phosh mobile apps ship instead)
+mate-calc.desktop
+thunar.desktop
+thunar-settings.desktop
+thunar-bulk-rename.desktop
+org.xfce.mousepad.desktop
+atril.desktop
+org.xfce.ristretto.desktop
+org.xfce.Parole.desktop
+engrampa.desktop
+qterminal.desktop
+qterminal-drop.desktop
+xfce4-appfinder.desktop
+xfce4-screenshooter.desktop
+xfce4-taskmanager.desktop
+# Broken legacy Kali GUI launchers
+xsser.desktop
+kali-webscarab.desktop
+kali-javasnoop.desktop

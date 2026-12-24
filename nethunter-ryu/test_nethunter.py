@@ -948,5 +948,38 @@ class NetHunterTests(unittest.TestCase):
                 subprocess.run(["e2fsck", "-fn", str(bootfs)], check=True, stdout=subprocess.DEVNULL)
 
 
+    def test_portals_emoji_and_desktop_hygiene(self):
+        """Color emoji, GTK portal routing, hidden desktop clutter, and OSK guard."""
+        cfg = FB / "nethunter-ryu"
+        pkgs = (cfg / "packages").read_text().split()
+        for name in ("fonts-noto-color-emoji", "xdg-desktop-portal", "xdg-desktop-portal-gtk"):
+            self.assertIn(name, pkgs)
+        hook = (cfg / "customize.sh").read_text()
+        self.assertIn("$r/usr/share/xdg-desktop-portal/phosh-portals.conf", hook)
+        self.assertIn("[preferred]\ndefault=gtk\n", hook)
+        self.assertIn('copy "$WORK/tools/hidden-desktops" usr/share/kali-full-tools/hidden-desktops', hook)
+        self.assertIn('$r/usr/local/share/applications/$desktop', hook)
+        hidden = [
+            line.strip() for line in (cfg / "tools/hidden-desktops").read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        for entry in (
+            "onboard.desktop", "onboard-settings.desktop",
+            "mate-calc.desktop", "thunar.desktop", "thunar-settings.desktop",
+            "thunar-bulk-rename.desktop", "org.xfce.mousepad.desktop", "atril.desktop",
+            "org.xfce.ristretto.desktop", "org.xfce.Parole.desktop", "engrampa.desktop",
+            "qterminal.desktop", "qterminal-drop.desktop", "xfce4-appfinder.desktop",
+            "xfce4-screenshooter.desktop", "xfce4-taskmanager.desktop",
+            "xsser.desktop", "kali-webscarab.desktop", "kali-javasnoop.desktop",
+        ):
+            self.assertIn(entry, hidden)
+        kft = (cfg / "tools/kali-full-tools").read_text()
+        subprocess.run(["bash", "-n", cfg / "tools/kali-full-tools"], check=True)
+        self.assertIn("hide_clutter_desktops", kft)
+        self.assertIn("verify_phosh_osk", kft)
+        self.assertIn("/usr/lib/systemd/user/mobi.phosh.OSK.service", kft)
+        self.assertIn("/usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.desktop 50", kft)
+
+
 if __name__ == "__main__":
     unittest.main()

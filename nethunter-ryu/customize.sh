@@ -107,6 +107,7 @@ fi
 copy "$WORK/tools/kali-full-tools" usr/bin/kali-full-tools 755
 copy "$WORK/tools/policy-rc.d" usr/share/kali-full-tools/policy-rc.d 755
 copy "$WORK/tools/packages" usr/share/kali-full-tools/packages
+copy "$WORK/tools/hidden-desktops" usr/share/kali-full-tools/hidden-desktops
 copy "$WORK/tools/kali-full-tools.service" usr/lib/systemd/system/kali-full-tools.service
 (( ! PLAIN )) || copy "$WORK/tools/kali-full-tools.desktop" usr/share/applications/kali-full-tools.desktop
 
@@ -201,9 +202,26 @@ Exec=gnome-software
 NoDisplay=true
 HIDE
 fi
+# Route xdg-desktop-portal to the GTK backend under XDG_CURRENT_DESKTOP=Phosh:GNOME.
+install -Dm644 /dev/stdin "$r/usr/share/xdg-desktop-portal/phosh-portals.conf" <<'PORTALS'
+[preferred]
+default=gtk
+PORTALS
 install -d "$r/usr/local/share/applications"
 sed 's/^Name=hijacker$/Name=Hijacker/' "$r/usr/share/applications/hijacker.desktop" \
     > "$r/usr/local/share/applications/hijacker.desktop"
+# Hide competing X11 OSKs, duplicate XFCE/MATE apps, and broken legacy Kali GUI launchers
+# from Phosh's mobile grid via /usr/local overrides (keeps /usr/share/applications dpkg-clean).
+while read -r desktop; do
+    [[ -n $desktop && $desktop != \#* ]] || continue
+    [[ -e $r/usr/local/share/applications/$desktop ]] && continue
+    cat > "$r/usr/local/share/applications/$desktop" <<'HIDE'
+[Desktop Entry]
+Type=Application
+Hidden=true
+NoDisplay=true
+HIDE
+done < "$WORK/tools/hidden-desktops"
 printf 'UUID=%s / ext4 defaults 0 1\nUUID=%s /boot ext2 ro,nodev,nosuid,noexec 0 2\ntmpfs /boot/grub tmpfs mode=0755,size=16M,nodev,nosuid,noexec,nofail,x-systemd.requires-mounts-for=/boot 0 0\n' \
     "$ROOT_ID" "$BOOT_ID" > "$r/etc/fstab"
 # Boot images live in Android partitions (boot_b/init_boot_b), and /boot stays read-only.
