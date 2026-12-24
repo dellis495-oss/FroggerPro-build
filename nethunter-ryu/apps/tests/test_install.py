@@ -25,6 +25,11 @@ class InstallTests(unittest.TestCase):
             files = tree(top)
             for name in ("usr/bin/kaeru-files", "usr/bin/kaeru-assistant", "usr/libexec/kaeru-vault"):
                 self.assertTrue(os.access(Path(top, name), os.X_OK), name)
+            for name in ("kaerufiles", "kaeruassistant"):
+                # A full path, because the image's icon theme cache is older than these files.
+                icon = f"usr/share/ryukaeru/icons/org.froggerpro.{name}.svg"
+                self.assertIn(icon, files)
+                self.assertIn(f"Icon=/{icon}\n", Path(top, f"usr/share/applications/org.froggerpro.{name}.desktop").read_text())
             self.assertFalse([f for f in files if "test" in f or "__pycache__" in f or not f.startswith("usr/")])
 
     @unittest.skipIf(os.geteuid() == 0, "--user refuses root")
@@ -33,12 +38,23 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(self.run_it("--user", HOME=home).returncode, 0)
             launcher = Path(home, ".local/share/applications/org.froggerpro.kaerufiles.desktop").read_text()
             self.assertIn(f"Exec={home}/.local/bin/kaeru-files", launcher)
+            self.assertTrue(Path(launcher.split("Icon=")[1].splitlines()[0]).is_file())
             self.assertEqual(self.run_it("--user", "--remove", HOME=home).returncode, 0)
             self.assertFalse([f for f in tree(home) if "kaeru" in f and "/mime/" not in f])
 
     def test_refuses_root_filesystem(self):
         self.assertNotEqual(self.run_it("/").returncode, 0)
         self.assertNotEqual(self.run_it().returncode, 0)
+
+    def test_every_icon_exists(self):
+        import re
+        import sys
+        sys.path.insert(0, str(APPS / "lib"))
+        from kaeru_icons import ICONS
+        text = "".join(p.read_text() for p in [*(APPS / "bin").iterdir(), APPS / "lib/kaeru_ui.py"] if p.is_file())
+        self.assertNotRegex(text, r'"[a-z-]+-symbolic"')
+        self.assertFalse(set(re.findall(r'Icon\("([a-z0-9-]+)"', text)) - set(ICONS))
+        self.assertFalse(set(re.findall(r'icon_button\("([a-z0-9-]+)"', text)) - set(ICONS))
 
     def test_image_hooks(self):
         self.assertIn(" apps\n", (IMAGE / "inputs.sh").read_text())
