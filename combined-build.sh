@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
 # One combined Ryū KaeruOS build: setup wizard credits logos copied in, stale staged files
 # cleared with m installclean, then m bacon builds the official user OTA.
 #
 # Usage: combined-build.sh [COMMIT]   (FULL_CLEAN=1: m clean instead of m installclean)
 #   With no COMMIT the device tree is built as it is checked out now. Give a commit or branch
 #   only to switch the device tree first. SKIP_INSTALLCLEAN=1 keeps the staged out/ files.
-set -u
+set -euo pipefail
 TREE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 5
 DEV=$TREE/device/nothing/FroggerPro
 TARGET=${1:-}
@@ -40,8 +42,15 @@ export RELEASE_TYPE=RELEASE KAERU_RELEASE_HARDEN=true
 export BUILD_NUMBER="${BUILD_NUMBER:-kaeru.$(date -u +%Y%m%d%H%M%S)}"
 ccache -M 50G >/dev/null || die "ccache setup failed"
 LOG=$(mktemp "$TREE/frogger-build/logs/combined-build-$(date +%Y%m%d-%H%M)-XXXXXX.log") || die "cannot open the build log"
-echo "[$(date)] starting full user build -> $LOG"
+display=$LOG
+# Use the durable checkout path when running inside the private WSL overlay.
+local_log=$HOME/ryu/android/lineage-24.0/frogger-build/logs/${LOG##*/}
+if [[ $local_log -ef $LOG ]]; then display=$local_log; fi
+echo "[$(date)] Live Android build log: $display"
+# Capture both pipeline statuses before errexit can stop the wrapper.
+set +e
 (
+  set +o pipefail  # Android shell helpers expect the default pipeline behavior.
   source build/envsetup.sh || exit 5
   lunch ryukaeruos_FroggerPro-cp2a-user || exit 5
   if [ "${TARGET_PRODUCT:-}" != ryukaeruos_FroggerPro ] || [ "${TARGET_BUILD_VARIANT:-}" != user ]; then
@@ -58,8 +67,13 @@ echo "[$(date)] starting full user build -> $LOG"
   # Host tools the slot b build and dual-boot flash use; m bacon alone may not rebuild them.
   m avbtool mkbootimg unpack_bootimg img2simg lpmake fastboot adb || exit 8
   bash "$TREE/frogger-build/select-built-ota.sh" "$TREE/out/target/product/FroggerPro" || exit 7
-) 9>&- > "$LOG" 2>&1
-rc=$?
+) 9>&- 2>&1 | tee -a -- "$LOG" 9>&-
+result=("${PIPESTATUS[@]}")
+set -e
+rc=${result[0]}
 echo "[$(date)] build exit code $rc"
-tail -25 "$LOG"
+if (( result[1] != 0 )); then
+  echo "WARNING: live log output failed. The log may be incomplete: $LOG" >&2
+  if (( rc == 0 )); then rc=${result[1]}; fi
+fi
 exit $rc
