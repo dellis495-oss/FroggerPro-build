@@ -142,7 +142,7 @@ if Path(__file__).with_name('reject').exists():
         self.assertIn("legacy boot refused", refused.stderr)
         self.assertFalse(marker.exists())
 
-    def flash_with_partition(self, size, answer):
+    def flash_with_partition(self, size, answer, extra=()):
         """Run --flash against fake device tools; return (result, fastboot log)."""
         fb = self.root / "frogger-build"
         tools = self.root / "out/host/linux-x86/bin"
@@ -164,6 +164,7 @@ if Path(__file__).with_name('reject').exists():
         scripts = {
             fb / "flash-lineage.sh": "exit 0",
             tools / "adb": "exit 1",
+            tools / "sleep": "exit 0",
             tools / "lpmake": 'echo "lpmake $*" >> "$LOG"',
             tools / "avbtool": 'echo "Rollback Index: 42"; for i in boot recovery vbmeta_system vbmeta_vendor '
                                'dtbo init_boot pvmfw vendor_boot; do echo "Partition Name: $i"; done',
@@ -178,7 +179,7 @@ if Path(__file__).with_name('reject').exists():
             path.chmod(0o755)
         env = dict(os.environ, PATH=f"{tools}:/usr/bin:/bin", LOG=str(log))
         env.pop("ANDROID_SERIAL", None)
-        result = subprocess.run(["bash", fb / "flash-dualboot-clean.sh", "--nethunter", "--flash"], env=env,
+        result = subprocess.run(["bash", fb / "flash-dualboot-clean.sh", "--nethunter", "--flash", *extra], env=env,
                                 input=answer, capture_output=True, text=True, timeout=10)
         return result, log.read_text()
 
@@ -201,6 +202,20 @@ if Path(__file__).with_name('reject').exists():
         self.assertIn("flash super ", log)
         self.assertNotIn("ryu_rootfs", log)
         self.assertTrue(log.endswith("set_active a\n"))
+        # Verify order: wipe -> physical partitions -> reboot bootloader -> erase super -> flash super -> ryu_linux
+        res_w, log_w = self.flash_with_partition(size, "DUALBOOT\n", extra=("--wipe",))
+        self.assertEqual(res_w.returncode, 0, res_w.stderr)
+        steps = [
+            log_w.index("-w\n"),
+            log_w.index("erase metadata\n"),
+            log_w.index("flash boot_a "),
+            log_w.index("flash vendor_boot_b "),
+            log_w.index("reboot bootloader\n"),
+            log_w.index("erase super\n"),
+            log_w.index("flash super "),
+            log_w.index("flash ryu_linux "),
+        ]
+        self.assertEqual(steps, sorted(steps), log_w)
 
     def test_argument_guards(self):
         # No actual Android tree or device tools in this fixture.

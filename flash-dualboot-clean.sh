@@ -241,17 +241,21 @@ if "$ADB" get-state >/dev/null 2>&1; then
     echo "  adb device $SERIAL found, rebooting to bootloader..."
     "$ADB" -s "$SERIAL" reboot bootloader
 fi
-for _ in $(seq 1 30); do
-    devices="$("$FB" devices)" || fail "could not enumerate fastboot devices"
-    mapfile -t candidates < <(awk -v serial="$SERIAL" '$2 == "fastboot" && (serial == "" || $1 == serial) { print $1 }' <<< "$devices")
-    [ "${#candidates[@]}" -le 1 ] || fail "multiple fastboot devices found; set ANDROID_SERIAL"
-    if [ "${#candidates[@]}" -eq 1 ]; then
-        SERIAL="${candidates[0]}"
-        break
-    fi
-    sleep 2
-done
-[ "${#candidates[@]}" -eq 1 ] || fail "no fastboot device found after waiting 60s"
+wait_fastboot() {
+    local devices candidates=()
+    for _ in $(seq 1 30); do
+        devices="$("$FB" devices)" || fail "could not enumerate fastboot devices"
+        mapfile -t candidates < <(awk -v serial="$SERIAL" '$2 == "fastboot" && (serial == "" || $1 == serial) { print $1 }' <<< "$devices")
+        [ "${#candidates[@]}" -le 1 ] || fail "multiple fastboot devices found; set ANDROID_SERIAL"
+        if [ "${#candidates[@]}" -eq 1 ]; then
+            SERIAL="${candidates[0]}"
+            return 0
+        fi
+        sleep 2
+    done
+    fail "no fastboot device found after waiting 60s"
+}
+wait_fastboot
 fb() { "$FB" -s "$SERIAL" "$@"; }
 
 PRODUCT="$(fb getvar product 2>&1 | tr -d '\r' | awk '/product:/{print $2; exit}')"
@@ -314,33 +318,39 @@ fi
 "$LPMAKE" "${lp_args[@]}" --sparse --output "$SUPER" \
     || fail "lpmake could not build $SUPER; nothing has been flashed"
 
-echo "== [Slot A] Flashing RyuKaeru Android physical partitions"
+if [ "$WIPE" -eq 1 ]; then
+    echo "== [1/5] Formatting userdata and metadata"
+    fb -w
+    fb erase metadata || fail "metadata erase failed after userdata wipe"
+fi
+
+echo "== [2/5] Flashing Slot A (Android) and Slot B ($LINUX_NAME) physical partitions"
 for p in boot init_boot dtbo recovery vbmeta vbmeta_system vbmeta_vendor pvmfw; do
     fb flash "${p}_a" "$OUT/$p.img"
 done
 fb flash vendor_boot_a "$OUT/$VB_ANDROID"
-
-echo "== [Slot B] Flashing $LINUX_NAME physical partitions"
 for p in boot init_boot dtbo vendor_boot pvmfw vbmeta; do
     fb flash "${p}_b" "$RYU_DIR/$p.img"
 done
 for p in recovery vbmeta_system vbmeta_vendor; do
     fb flash "${p}_b" "$RYU_DIR/$p.img"
 done
+fb set_active "$TARGET_ACTIVE"
 
-echo "== Flashing super (Android Slot A$([[ $LAYOUT == super ]] && echo ' + ryu_rootfs'))"
+echo "== [3/5] Rebooting bootloader before super wipe/flash"
+fb reboot bootloader
+sleep 3
+wait_fastboot
+
+echo "== [4/5] Wiping and flashing super (Android Slot A$([[ $LAYOUT == super ]] && echo ' + ryu_rootfs'))"
+fb erase super
 fb flash super "$SUPER"
+
 if [[ $LAYOUT == ryu_linux ]]; then
-    echo "== Flashing $LINUX_NAME root to ryu_linux ($RYU_LINUX_GIB GiB)"
+    echo "== [5/5] Flashing $LINUX_NAME root to ryu_linux ($RYU_LINUX_GIB GiB)"
     fb flash ryu_linux "$RYU_DIR/ryu_linux.simg"
 fi
-
 fb set_active "$TARGET_ACTIVE"
-if [ "$WIPE" -eq 1 ]; then
-    echo "== Formatting userdata and metadata"
-    fb -w
-    fb erase metadata || fail "metadata erase failed after userdata wipe"
-fi
 
 echo
 echo "== Dual-Boot Clean Flash COMPLETE! Phone is in fastboot (slot $TARGET_ACTIVE active). =="

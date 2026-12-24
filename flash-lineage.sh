@@ -333,19 +333,23 @@ if "$ADB" get-state >/dev/null 2>&1; then
     echo "  adb device found, rebooting to bootloader"
     "$ADB" -s "$SERIAL" reboot bootloader
 fi
-for _ in $(seq 1 30); do
-    devices=$("$FB" devices) || fail "could not enumerate fastboot devices"
-    mapfile -t candidates < <(awk -v serial="$SERIAL" '$2 == "fastboot" && (serial == "" || $1 == serial) { print $1 }' <<< "$devices")
-    if [ "${#candidates[@]}" -gt 1 ]; then
-        fail "multiple fastboot devices found; set ANDROID_SERIAL to the phone you intend to flash"
-    fi
-    if [ "${#candidates[@]}" -eq 1 ]; then
-        SERIAL=${candidates[0]}
-        break
-    fi
-    sleep 2
-done
-[ "${#candidates[@]}" -eq 1 ] || fail "no matching fastboot device found after waiting 60s"
+wait_fastboot() {
+    local devices candidates=()
+    for _ in $(seq 1 30); do
+        devices=$("$FB" devices) || fail "could not enumerate fastboot devices"
+        mapfile -t candidates < <(awk -v serial="$SERIAL" '$2 == "fastboot" && (serial == "" || $1 == serial) { print $1 }' <<< "$devices")
+        if [ "${#candidates[@]}" -gt 1 ]; then
+            fail "multiple fastboot devices found; set ANDROID_SERIAL to the phone you intend to flash"
+        fi
+        if [ "${#candidates[@]}" -eq 1 ]; then
+            SERIAL=${candidates[0]}
+            return 0
+        fi
+        sleep 2
+    done
+    fail "no matching fastboot device found after waiting 60s"
+}
+wait_fastboot
 fb() { "$FB" -s "$SERIAL" "$@"; }
 PRODUCT=$(fb getvar product 2>&1 | tr -d '\r' | awk '/^product:/{print $2; exit}')
 [[ ${PRODUCT,,} == froggerpro ]] || fail "bootloader product mismatch"
@@ -402,21 +406,28 @@ done
 "$ROOT/out/host/linux-x86/bin/lpmake" "${args[@]}" --sparse --output "$SUPER" \
     || fail "lpmake could not build $SUPER; nothing has been flashed"
 
-echo "== Bootloader: physical partitions (slot $SLOT)"
-for p in boot init_boot dtbo recovery vbmeta vbmeta_system vbmeta_vendor pvmfw; do
-    fb flash "${p}_$SLOT" "$OUT/$p.img"
-done
-fb flash "vendor_boot_$SLOT" "$OUT/$VB"
-
-echo "== Bootloader: super"
-fb flash super "$SUPER"
-
-fb set_active "$SLOT"
 if [ "$WIPE" -eq 1 ]; then
     echo "== Formatting userdata and metadata"
     fb -w
     fb erase metadata || fail "metadata erase failed after the userdata wipe"
 fi
+
+echo "== Bootloader: physical partitions (slot $SLOT)"
+for p in boot init_boot dtbo recovery vbmeta vbmeta_system vbmeta_vendor pvmfw; do
+    fb flash "${p}_$SLOT" "$OUT/$p.img"
+done
+fb flash "vendor_boot_$SLOT" "$OUT/$VB"
+fb set_active "$SLOT"
+
+echo "== Rebooting bootloader before super wipe/flash"
+fb reboot bootloader
+sleep 3
+wait_fastboot
+
+echo "== Bootloader: wipe and flash super"
+fb erase super
+fb flash super "$SUPER"
+fb set_active "$SLOT"
 # No automatic reboot: the phone stays in fastboot on slot $SLOT so it can be checked first.
 echo "== Done. The phone is still in fastboot (slot $SLOT active)."
 echo "   Reboot it yourself when ready: fastboot -s $SERIAL reboot   (first boot can take several minutes)"
