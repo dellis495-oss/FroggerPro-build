@@ -9,6 +9,7 @@ import collections
 import configparser
 import datetime
 import hashlib
+import heapq
 import io
 import math
 import os
@@ -164,6 +165,49 @@ def search(root, query, hidden=False, contents=False, limit=500, tick=_nothing):
                 found += 1
                 if found >= limit:
                     return
+
+
+def everything(root, tick=_nothing, limit=MAX_ENTRIES):
+    """Every visible regular file under root. Never follows links, and stays on root's drive."""
+    drive, seen = _device(root), 0
+    for folder, dirs, files in os.walk(root):
+        tick()
+        dirs[:] = [d for d in dirs if not d.startswith(".") and _device(os.path.join(folder, d)) == drive]
+        for name in files:
+            if name.startswith("."):
+                continue
+            path = os.path.join(folder, name)
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                yield Entry(path, name, False, False, info.st_size, info.st_mtime)
+                seen += 1
+                if seen >= limit:
+                    return
+
+
+def of_kind(root, group, tick=_nothing, limit=1000):
+    """The newest files of one group, wherever they are under root."""
+    wanted = GROUPS[group]
+    return heapq.nlargest(limit, (e for e in everything(root, tick) if extension(e.name) in wanted),
+                          key=lambda e: e.mtime)
+
+
+def overview(root, tick=_nothing, recent=10):
+    """How many files each group has, and the newest files."""
+    kinds = {ext: name for name, group in GROUPS.items() if group for ext in group}
+    counts, newest = dict.fromkeys(GROUPS, 0), []
+    for entry in everything(root, tick):
+        kind = kinds.get(extension(entry.name))
+        if kind:
+            counts[kind] += 1
+        if kind or extension(entry.name) == "kaeru":
+            newest.append((entry.mtime, entry.path, entry))
+            if len(newest) > 4000:
+                newest = heapq.nlargest(recent, newest)
+    return counts, [entry for _, _, entry in heapq.nlargest(recent, newest)]
 
 
 def _text_contains(path, needle):
