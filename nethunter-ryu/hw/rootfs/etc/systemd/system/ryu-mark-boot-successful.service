@@ -1,5 +1,5 @@
 [Unit]
-Description=Mark this A/B slot (Ryu Linux) as booted successfully
+Description=Mark this A/B slot (RyuKaeru NetHunter Pro) as booted successfully
 # Like Android's update_verifier: once the system reaches multi-user, stop the
 # bootloader counting this boot against the slot's retry budget.
 After=multi-user.target

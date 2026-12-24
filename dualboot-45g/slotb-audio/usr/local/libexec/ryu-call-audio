@@ -58,6 +58,8 @@ class CallAudio(dbus.service.Object):
         self.speaker = 0
         self.mic = 1
         self.proc = None
+        self.voice_started_at = 0.0
+        self._speaker_timer = 0
         self.sysbus = sysbus
         self.calls = {}
         self.was_live = False
@@ -89,16 +91,30 @@ class CallAudio(dbus.service.Object):
             "-dkv", "0xA3000004", "-skv", "0xB1000001", "-c", "2", "-r", "48000", "-b", "16",
         ])
 
+    def _cancel_speaker_timer(self):
+        if self._speaker_timer:
+            GLib.source_remove(self._speaker_timer)
+            self._speaker_timer = 0
+
+    def _send_speaker_signal(self):
+        self._speaker_timer = 0
+        if self._voice_running():
+            self.proc.send_signal(signal.SIGUSR2 if self.speaker else signal.SIGUSR1)
+        return False
+
     def _start_voice(self):
         if self._voice_running():
             return True
+        self._cancel_speaker_timer()
         self._disconnect_media()
         args = [VOICE] + (["-s"] if self.speaker else [])
         log("start", " ".join(args))
         self.proc = subprocess.Popen(args, stdout=sys.stdout, stderr=sys.stderr)
+        self.voice_started_at = time.monotonic()
         return True
 
     def _stop_voice(self):
+        self._cancel_speaker_timer()
         was_started = self.proc is not None
         if self._voice_running():
             log("stop voice")
@@ -109,6 +125,7 @@ class CallAudio(dbus.service.Object):
                 self.proc.kill()
                 self.proc.wait()
         self.proc = None
+        self.voice_started_at = 0.0
         if was_started:
             self._restore_media()
 
@@ -200,7 +217,13 @@ class CallAudio(dbus.service.Object):
     def EnableSpeaker(self, enable):
         self.speaker = 1 if enable else 0
         if self._voice_running():
-            self.proc.send_signal(signal.SIGUSR2 if enable else signal.SIGUSR1)
+            self._cancel_speaker_timer()
+            elapsed = time.monotonic() - self.voice_started_at
+            if elapsed < 0.3:
+                delay_ms = max(20, int((0.3 - elapsed) * 1000) + 20)
+                self._speaker_timer = GLib.timeout_add(delay_ms, self._send_speaker_signal)
+            else:
+                self.proc.send_signal(signal.SIGUSR2 if enable else signal.SIGUSR1)
         self._changed("SpeakerState", self.speaker)
         return True
 
@@ -211,7 +234,13 @@ class CallAudio(dbus.service.Object):
 
     @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="ss", out_signature="v")
     def Get(self, iface, prop):
-        return self.GetAll(iface)[prop]
+        props = self.GetAll(iface)
+        if prop not in props:
+            raise dbus.exceptions.DBusException(
+                f"no such property: {prop}",
+                name="org.freedesktop.DBus.Error.InvalidArgs",
+            )
+        return props[prop]
 
     @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="s", out_signature="a{sv}")
     def GetAll(self, iface):
