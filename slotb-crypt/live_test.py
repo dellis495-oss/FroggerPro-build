@@ -16,7 +16,6 @@ import hashlib
 import os
 import shutil
 import signal
-import struct
 import subprocess
 import sys
 import tempfile
@@ -31,7 +30,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent)]
 import ramdisk  # noqa: E402
 import ryu_linux_layout as layout  # noqa: E402
 
-APKS = Path(os.environ.get("SLOTB_CRYPT_APKS", "/home/reaps/ryu/slotb-crypt-apks"))
+APKS = Path(os.environ.get("SLOTB_CRYPT_APKS", HERE.parents[1] / "slotb-crypt-apks"))
 MIB = 2**20
 ROOT_MIB = int(os.environ.get("ROOT_MIB", "640"))
 GOOD = "correct horse battery"
@@ -50,11 +49,13 @@ printf %s "$line"
 """
 
 SETUP = """
+set -uo pipefail
 . /ryu/lib.sh
 export T={t}
 RUN=$T/run MAP={map} INPUTS=$T/touch
 PBKDF="--pbkdf argon2id --pbkdf-memory 65536 --pbkdf-parallel 4 --pbkdf-force-iterations 4"
-SUPPLIES=$T/supplies BOOTCONFIG=$T/bootconfig BACKLIGHT=$T/backlight
+SUPPLIES=$T/supplies BOOTCONFIG=$T/bootconfig BACKLIGHT=$T/backlight BL_POWER=$T/bl_power
+DRM_CLASS=$T/drm
 log() {{ echo "$*" >> $T/log; }}
 power_off() {{ echo POWEROFF >> $T/ui; exit 42; }}
 restart() {{ echo RESTART >> $T/ui; exit 43; }}
@@ -87,7 +88,13 @@ def run(*cmd, **kw):
     return subprocess.run([str(c) for c in cmd], check=True, capture_output=True, text=True, **kw).stdout.strip()
 
 
-@unittest.skipUnless(os.geteuid() == 0 and APKS.is_dir(), "needs root and the pinned packages")
+def real_root():
+    """Uid 0 of the machine, not of a user namespace: loop and dm-crypt devices need it."""
+    return os.geteuid() == 0 and Path("/proc/self/uid_map").read_text().split()[:2] == ["0", "0"]
+
+
+@unittest.skipUnless(real_root(), "real encryption test: needs root (sudo python3 live_test.py)")
+@unittest.skipUnless(APKS.is_dir(), f"real encryption test: no pinned packages in {APKS} (set SLOTB_CRYPT_APKS)")
 class Live(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -96,8 +103,6 @@ class Live(unittest.TestCase):
         cls.tree.mkdir()
         run(sys.executable, HERE / "ramdisk.py", "--packages", APKS, "--tree", cls.tree)
         (cls.tree / "usr/bin/unl0kr").write_text(FAKE_UI)
-        for name in ("head",):                      # only the stand-in screen needs these
-            (cls.tree / "usr/bin" / name).symlink_to("busybox")
         os.unshare(os.CLONE_NEWNS)
         run("mount", "--make-rprivate", "/")
         run("mount", "--rbind", "/dev", cls.tree / "dev")
@@ -130,7 +135,10 @@ class Live(unittest.TestCase):
         self.t.mkdir()
         (self.t / "supplies").mkdir()
         (self.t / "bootconfig").write_text('androidboot.mode = "normal"\n')
-        (self.t / "backlight").write_text("")
+        for name in ("backlight", "bl_power"):
+            (self.t / name).write_text("")
+        (self.t / "drm/card0-DSI-1").mkdir(parents=True)
+        (self.t / "drm/card0-DSI-1/enabled").write_text("enabled\n")
         os.mkfifo(self.t / "touch")
         self.disk = self.tmp / f"{self.name}.img"
         self.make_disk()
@@ -167,27 +175,36 @@ class Live(unittest.TestCase):
     def attach(self):
         loop = run("losetup", "--show", "-f", "-P", "--sector-size", 4096, self.disk)
         self.loops.append(loop)
+        self.assertTrue(self.is_ours(loop), f"{loop} is not our scratch disk")
         return loop
+
+    def is_ours(self, loop):
+        """True only while this loop device still shows the disk image made by this test."""
+        have = subprocess.run(["losetup", "-n", "-O", "BACK-INO", loop], capture_output=True, text=True).stdout.strip()
+        return self.disk.is_relative_to(self.tmp) and have == str(self.disk.stat().st_ino)
 
     def release(self):
         subprocess.run(["umount", self.tree / "sysroot"], capture_output=True)
-        if Path("/dev/mapper", self.name).exists():
+        if Path("/dev/mapper", self.name).exists():         # the name holds our process number
             subprocess.run(["cryptsetup", "close", self.name], capture_output=True)
         for dm in run("dmsetup", "ls", "-o", "devname").splitlines():    # left by a killed cryptsetup
             name = dm.split("\t")[0].split(" ")[0]
             if name.startswith("temporary-cryptsetup-") and self.on_ours(name):
                 subprocess.run(["dmsetup", "remove", name], capture_output=True)
-        for loop in run("losetup", "-l", "-n", "-O", "NAME,BACK-FILE").splitlines():
-            name, _, back = loop.partition(" ")
-            if any(back.strip().startswith(o + "p") for o in self.loops):
-                subprocess.run(["losetup", "-d", name], capture_output=True)
-        for loop in self.loops:
+        for name in self.inner_loops():
+            subprocess.run(["losetup", "-d", name], capture_output=True)
+        for loop in filter(self.is_ours, self.loops):
             subprocess.run(["losetup", "-d", loop], capture_output=True)
         self.loops = []
 
+    def inner_loops(self):
+        """Loop devices on our disks. The kernel may leave out /dev in the name of what is behind one."""
+        ours = {Path(o).name + "p1" for o in self.loops if self.is_ours(o)}
+        lines = [line.split(maxsplit=1) for line in run("losetup", "-l", "-n", "-O", "NAME,BACK-FILE").splitlines()]
+        return [name for name, back in lines if Path(back).name in ours]
+
     def on_ours(self, name):
-        inner = [line.split()[0] for line in run("losetup", "-l", "-n", "-O", "NAME,BACK-FILE").splitlines()
-                 if any(line.split()[-1].startswith(o + "p") for o in self.loops)]
+        inner = self.inner_loops()
         numbers = {Path(f"/sys/class/block/{Path(i).name}p2/dev").read_text().strip() for i in inner
                    if Path(f"/sys/class/block/{Path(i).name}p2/dev").exists()}
         return any(n in run("dmsetup", "table", name) for n in numbers)
@@ -201,6 +218,10 @@ class Live(unittest.TestCase):
         with self.disk.open("rb") as f:
             f.seek(self.p2_at)
             return f.read(self.p2_size)
+
+    def header(self):
+        with self.disk.open("rb") as f:
+            return os.pread(f.fileno(), 32768, self.p2_at)
 
     def damage(self, offset, data):
         with self.disk.open("rb+") as f:
@@ -217,22 +238,25 @@ class Live(unittest.TestCase):
                   'block_device_all() { block_device "$1" "${2:-/sys/class/block/${disk_only}p*}"; }\n' \
                   'wait_for_device() { block_device_all "$@"; }\n'
         self.touching = open(self.t / "touch", "rb+", buffering=0)
+        # A file, not a pipe: the input readers outlive the script and would keep a pipe open.
+        self.output = open(self.t / "output", "w+")
         return subprocess.Popen([shutil.which("chroot"), self.tree, "/bin/ash", "-c", script + body], env={"PATH": "/usr/bin"},
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                stdin=subprocess.DEVNULL, stdout=self.output, stderr=subprocess.STDOUT, text=True,
                                 preexec_fn=no_af_alg)
 
     def finish(self, p, timeout=240):
         try:
-            out, _ = p.communicate(timeout=timeout)
+            p.wait(timeout)
         except subprocess.TimeoutExpired:
-            out = "TIMEOUT"
+            self.output.write("TIMEOUT\n")
         try:
             os.killpg(p.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         p.wait()
         self.touching.close()
-        return p.returncode, out
+        self.output.close()
+        return p.returncode, self.text("output")
 
     def script(self, body, answers=(), **kw):
         code, out = self.finish(self.start(body, answers), **kw)
@@ -317,33 +341,24 @@ class Live(unittest.TestCase):
         self.assertEqual([s for s in self.text("sleeps").split() if s in ("2", "5")], ["2", "5"])
 
     def inner_p2(self):
-        for line in run("losetup", "-l", "-n", "-O", "NAME,BACK-FILE").splitlines():
-            name, back = line.split()
-            if back.startswith(self.outer + "p"):
-                return name + "p2"
-        raise AssertionError("no inner loop")
+        loop, = self.inner_loops()
+        return loop + "p2"
 
     def test_killed_during_encryption_resumes(self):
-        answers, kills = [GOOD, GOOD], 0
-        while kills < 3:
+        answers = [GOOD, GOOD]
+        for kill in range(1, 4):
             p = self.start(self.BOOT, answers)
-            deadline = time.monotonic() + 120
-            goal = 15 + 25 * kills
-            while time.monotonic() < deadline and p.poll() is None:
-                percent = [int(float(w)) for w in self.text("run/progress").replace("\r", "\n").replace("%", " ").split()
-                           if w.replace(".", "").isdigit()][-3:]
-                line = [x for x in self.text("run/progress").replace("\r", "\n").splitlines() if x.startswith("Progress")]
-                percent = float(line[-1].split()[1].rstrip("%,")) if line else 0
-                if percent >= goal:
-                    break
-                time.sleep(0.02)
-            self.assertIsNone(p.poll(), "finished before it could be killed")
+            # cryptsetup writes a new header for each stretch it has done: kill it between two.
+            headers = {self.header()}
+            while len(headers) < 5 and p.poll() is None:
+                if b"online-reencrypt" in self.header():
+                    headers.add(self.header())
+            self.assertIsNone(p.poll(), f"finished before kill {kill}\nui:\n{self.text('ui')}\nlog:\n{self.text('log')}\nprogress:\n{self.text('run/progress')}")
             os.killpg(p.pid, signal.SIGKILL)
             self.finish(p)
-            kills += 1
             answers = ["not the passphrase", GOOD]
             self.replug()
-            self.assertEqual(self.state(), "encrypting", f"after kill {kills} at {percent}%")
+            self.assertEqual(self.state(), "encrypting", f"after kill {kill}")
             self.replug()
         (self.t / "ui").unlink()
         self.assertEqual(self.script(self.BOOT, answers), 0, self.note)
@@ -385,9 +400,12 @@ class Live(unittest.TestCase):
         self.assertEqual(hashlib.sha256(self.p2()).hexdigest(), before)
 
     def test_filesystem_without_room_is_left_alone(self):
-        run("resize2fs", f"{self.outer}p1?offset={124928 * 4096}", ROOT_MIB * 256) if False else None
-        blocks = struct.pack("<I", ROOT_MIB * 256)
-        self.damage(1028, blocks)
+        full = self.tmp / f"{self.name}.ext4"               # as large as the partition, like older images
+        run("mkfs.ext4", "-q", "-b", 4096, "-U", layout.ROOT_ID, full, ROOT_MIB * 256)
+        with full.open("rb") as r, self.disk.open("rb+") as f:
+            layout.copy_sparse(r, f, self.p2_at)
+        full.unlink()
+        self.replug()
         self.assertEqual(self.script(self.BOOT, [GOOD, GOOD]), 11, self.note)
         self.assertIn("no room", self.text("log"))
 
@@ -438,7 +456,7 @@ class Live(unittest.TestCase):
         code, out = self.finish(p, 30)
         self.assertEqual(code, 5, out + self.text("ui"))
         self.assertEqual(self.text("ui"), "? Hello\n? Hello\n")
-        self.assertEqual(self.text("backlight"), "1200\n")
+        self.assertEqual(self.text("backlight"), "4000\n")
 
     def test_charger_keeps_the_phone_on(self):
         (self.t / "supplies/usb").mkdir()
