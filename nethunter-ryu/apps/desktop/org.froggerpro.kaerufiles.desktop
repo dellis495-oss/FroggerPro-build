@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=KaeruFiles
+Comment=Files, encryption, vaults and photo privacy
+Keywords=File;Folder;Encrypt;Vault;Photo;Metadata;Trash;
+Exec=kaeru-files %U
+Icon=org.froggerpro.kaerufiles
+Terminal=false
+Categories=System;FileManager;
+MimeType=inode/directory;application/x-kaeru;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

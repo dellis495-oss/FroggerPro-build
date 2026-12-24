@@ -1,0 +1,685 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Kaeru Assistant for Phosh: chat with a model on the phone, or with Claude."""
+import base64
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
+import kaeru_assistant_core as core
+import kaeru_ui as ui
+from kaeru_ui import Adw, Gdk, Gio, GLib, Gtk
+import gi
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf  # noqa: E402
+
+APP_ID = "org.froggerpro.kaeruassistant"
+ENGINES = {"local": "On this phone", "claude": "Claude"}
+CLOUD_NOTE = ("Messages and attachments you send go to Anthropic over the internet, under your own Claude account. "
+              "Nothing else on the phone is shared. The on-phone model never goes online.")
+# Shown in the terminal so the person sees what runs. The installer is Anthropic's own.
+CLAUDE_INSTALL = ('set -e; f=$(mktemp); trap \'rm -f "$f"\' EXIT; '
+                  'curl --proto "=https" --tlsv1.2 -fsSL -o "$f" https://claude.ai/install.sh; bash "$f"')
+LOCAL_INSTALL = "sudo apt-get update && sudo apt-get install -y llama.cpp-tools"
+
+
+def load_photo(path):
+    """Base64 JPEG, at most 1280 px. Re-encoding also drops location and camera details."""
+    info, width, height = GdkPixbuf.Pixbuf.get_file_info(path)
+    if not info or max(width, height) > 16000:
+        raise core.AssistantError("That photo can't be attached")
+    scale = min(1, 1280 / max(width, height))
+    photo = GdkPixbuf.Pixbuf.new_from_file_at_size(path, max(1, int(width * scale)), max(1, int(height * scale)))
+    photo = photo.apply_embedded_orientation()
+    if photo.get_has_alpha():
+        photo = photo.composite_color_simple(photo.get_width(), photo.get_height(), GdkPixbuf.InterpType.NEAREST,
+                                             255, 16, 0xffffff, 0xffffff)
+    return base64.b64encode(photo.save_to_bufferv("jpeg", ["quality"], ["85"])[1]).decode()
+
+
+class Bubble(Gtk.Box):
+    def __init__(self, who, text="", ok=True, note=""):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                         halign=Gtk.Align.END if who == "user" else Gtk.Align.START,
+                         margin_start=40 if who == "user" else 0, margin_end=0 if who == "user" else 16)
+        self.who = who
+        self.finish(text, ok, note)
+
+    def _clear(self):
+        while child := self.get_first_child():
+            self.remove(child)
+
+    @staticmethod
+    def _label(text, markup=False):
+        label = Gtk.Label(xalign=0, wrap=True, wrap_mode=2, selectable=True)
+        label.set_markup(text) if markup else label.set_text(text)
+        return label
+
+    def stream(self, text):
+        """Plain text while it arrives: re-rendering markup for every token is slow on this phone."""
+        if not getattr(self, "live", None):
+            self._clear()
+            self.live = self._label("")
+            self.append(self.live)
+        self.live.set_text(text)
+
+    def finish(self, text, ok=True, note=""):
+        self._clear()
+        self.live = None
+        self.set_css_classes(["kaeru-mine" if self.who == "user" else "kaeru-reply" if ok else "kaeru-failed"])
+        if self.who == "user" or not ok:
+            self.append(self._label(text))
+            return
+        for kind, language, body in core.blocks(text):
+            if kind == "text":
+                self.append(self._label(core.to_markup(body), markup=True))
+                continue
+            code = Gtk.Label(label=body, xalign=0, selectable=True)
+            code.add_css_class("monospace")
+            top = Gtk.Box()
+            title = Gtk.Label(label=language or "code", xalign=0, hexpand=True)
+            title.add_css_class("caption")
+            title.add_css_class("dim-label")
+            top.append(title)
+            top.append(self._copy("Copy code", body))
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            box.add_css_class("kaeru-code")
+            box.append(top)
+            box.append(Gtk.ScrolledWindow(child=code, vscrollbar_policy=Gtk.PolicyType.NEVER))
+            self.append(box)
+        foot = Gtk.Box()
+        label = Gtk.Label(label=note, xalign=0, hexpand=True)
+        label.add_css_class("caption")
+        label.add_css_class("dim-label")
+        foot.append(label)
+        foot.append(self._copy("Copy reply", text))
+        self.append(foot)
+
+    def _copy(self, name, text):
+        return ui.icon_button("edit-copy-symbolic", name, lambda: self.get_clipboard().set(text))
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Kaeru Assistant")
+        self.set_default_size(380, 760)
+        self.settings = core.load_settings()
+        self.chats = core.load_chats() if self.settings["keep"] else []
+        self.chat = None
+        self.engine = None
+        self.attachment = None  # (label, text or None, photo or None)
+        self.download = None
+        self._build()
+        self.new_chat()
+
+    # ------------------------------------------------------------ layout
+
+    def _build(self):
+        header = Adw.HeaderBar()
+        header.pack_start(ui.icon_button("document-open-recent-symbolic", "Chats", self.show_chats))
+        self.picker = Gtk.Button(height_request=44)
+        self.picker.add_css_class("flat")
+        self.picker.connect("clicked", lambda *_: self.show_engines())
+        header.set_title_widget(self.picker)
+        header.pack_end(ui.icon_button("preferences-system-symbolic", "Setup", self.show_setup))
+        header.pack_end(ui.icon_button("list-add-symbolic", "New chat", self.new_chat))
+
+        self.log = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=12, margin_bottom=12,
+                           margin_start=10, margin_end=10)
+        self.scroll = Gtk.ScrolledWindow(child=Adw.Clamp(child=self.log, maximum_size=720),
+                                         hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        self.follow = True
+        side = self.scroll.get_vadjustment()
+        side.connect("changed", lambda a: a.set_value(a.get_upper()) if self.follow else None)
+        side.connect("value-changed", self._scrolled)
+
+        self.chip = Gtk.Box(spacing=6, margin_start=12, margin_end=8, visible=False)
+        self.chip_name = Gtk.Button(hexpand=True, height_request=40)
+        self.chip_name.add_css_class("flat")
+        self.chip_name.set_child(Gtk.Label(ellipsize=2, xalign=0))
+        self.chip_name.connect("clicked", lambda *_: self.preview_attachment())
+        self.chip.append(self.chip_name)
+        self.chip.append(ui.icon_button("window-close-symbolic", "Remove attachment", lambda: self.set_attachment(None)))
+
+        self.text = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False, top_margin=14, bottom_margin=14,
+                                 left_margin=6, right_margin=6, hexpand=True)
+        self.text.update_property([Gtk.AccessibleProperty.LABEL], ["Message"])
+        self.text.get_buffer().connect("changed", lambda *_: self._sync())
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._key)
+        self.text.add_controller(keys)
+        hint = Gtk.Label(label="Message", xalign=0, margin_start=8, can_target=False, valign=Gtk.Align.CENTER)
+        hint.add_css_class("dim-label")
+        self.hint = hint
+        over = Gtk.Overlay(child=Gtk.ScrolledWindow(child=self.text, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                                    propagate_natural_height=True, max_content_height=160, hexpand=True,
+                                                    valign=Gtk.Align.CENTER))
+        over.add_overlay(hint)
+        entry = Gtk.Box(margin_start=8, margin_end=8, margin_top=6, margin_bottom=8)
+        entry.add_css_class("kaeru-entry")
+        entry.append(ui.icon_button("mail-attachment-symbolic", "Add to message", self.show_add, valign=Gtk.Align.END))
+        entry.append(over)
+        self.send = ui.icon_button("go-up-symbolic", "Send", self.send_or_stop, valign=Gtk.Align.END)
+        self.send.add_css_class("circular")
+        entry.append(self.send)
+        bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        bottom.append(self.chip)
+        bottom.append(entry)
+
+        # Toasts sit above the message box, not over it.
+        self.toasts = Adw.ToastOverlay(child=self.scroll)
+        view = Adw.ToolbarView(content=self.toasts)
+        view.add_top_bar(header)
+        view.add_bottom_bar(bottom)
+        self.set_content(view)
+        self.connect("close-request", self._closing)
+        self._show_engine()
+
+    def _closing(self, *_):
+        if self.engine:
+            self.engine.stop()
+        if self.download:
+            self.download.set()
+        return False
+
+    def _scrolled(self, side):
+        self.follow = side.get_value() >= side.get_upper() - side.get_page_size() - 60
+
+    def _key(self, _, key, _code, state):
+        # Enter sends from a real keyboard with Ctrl. The on-screen Enter key makes a new line.
+        if key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and state & Gdk.ModifierType.CONTROL_MASK:
+            if not self.engine:
+                self.send_or_stop()
+            return True
+        return False
+
+    def say(self, text):
+        self.toasts.add_toast(Adw.Toast(title=str(text), use_markup=False, timeout=4))
+
+    def message(self):
+        buffer = self.text.get_buffer()
+        return buffer.get_text(*buffer.get_bounds(), False).strip()
+
+    def _sync(self):
+        self.hint.set_visible(self.text.get_buffer().get_char_count() == 0)
+        busy = bool(self.engine)
+        self.send.set_icon_name("media-playback-stop-symbolic" if busy else "go-up-symbolic")
+        self.send.set_tooltip_text("Stop" if busy else "Send")
+        self.send.update_property([Gtk.AccessibleProperty.LABEL], ["Stop" if busy else "Send"])
+        self.send.set_sensitive(busy or bool(self.message()))
+        self.send.set_css_classes(["circular", "destructive-action" if busy else "suggested-action"])
+
+    def set_setting(self, key, value):
+        self.settings[key] = value
+        try:
+            core.save_settings(self.settings)
+        except OSError:
+            self.say("Settings could not be saved")
+
+    def save_chats(self):
+        if self.settings["keep"]:
+            try:
+                core.save_chats(self.chats)
+            except OSError:
+                self.say("The chat could not be saved")
+
+    # ------------------------------------------------------------ chats
+
+    def new_chat(self):
+        if self.engine:
+            self.say("Stop the reply first")
+            return
+        self.open_chat({"title": "New chat", "messages": [], "session": None})
+
+    def open_chat(self, chat):
+        self.chat = chat
+        self.follow = True
+        while child := self.log.get_first_child():
+            self.log.remove(child)
+        for who, text, ok in chat["messages"]:
+            self.log.append(Bubble(who, text, ok))
+        if not chat["messages"]:
+            self._show_welcome()
+        self._sync()
+
+    def _show_welcome(self):
+        self.welcome = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        self.welcome.append(Adw.StatusPage(icon_name=APP_ID, title="Kaeru Assistant",
+                                           description="Ask a question, or start from one of these."))
+        rows = []
+        for title, text in (core.PROMPTS["General"][3], core.PROMPTS["Code & Shell"][1], core.PROMPTS["Code & Shell"][0]):
+            rows.append(ui.row(title, icon="document-edit-symbolic", activated=lambda t=text: self.fill(t)))
+        rows.append(ui.row("Check this phone's health", "Adds a report you can read before sending",
+                           "dialog-information-symbolic", self.add_report))
+        self.welcome.append(ui.group(rows=rows))
+        if self.settings["engine"] == "local" and not (core.local_program() and core.active_model(self.settings)):
+            button = Gtk.Button(label="Set up the on-phone model", height_request=48)
+            button.add_css_class("suggested-action")
+            button.connect("clicked", lambda *_: self.show_setup())
+            self.welcome.append(button)
+        self.log.append(self.welcome)
+
+    def show_chats(self):
+        if self.engine:
+            self.say("Stop the reply first")
+            return
+        dialog = None
+
+        def open_one(chat):
+            dialog.close()
+            self.open_chat(chat)
+
+        def remove(chat, item):
+            self.chats.remove(chat)
+            item.set_sensitive(False)
+            self.save_chats()
+            if chat is self.chat:
+                self.new_chat()
+
+        def export():
+            def done(source, result):
+                try:
+                    path = source.save_finish(result).get_path()
+                    Path(path).write_text(core.markdown(self.chat), encoding="utf-8")
+                    self.say("Chat exported")
+                except GLib.Error:
+                    pass
+                except (OSError, TypeError):
+                    self.say("The chat could not be saved there")
+            Gtk.FileDialog(title="Export chat", initial_name="kaeru-chat.md").save(self, None, done)
+        rows = []
+        for chat in self.chats:
+            count = len(chat["messages"])
+            item = ui.row(chat["title"], f"{count} message{'s' * (count != 1)}", activated=lambda c=chat: open_one(c))
+            item.add_suffix(ui.icon_button("user-trash-symbolic", "Delete chat", lambda c=chat, i=item: remove(c, i),
+                                           valign=Gtk.Align.CENTER))
+            rows.append(item)
+        keep = Adw.SwitchRow(title="Keep chats", subtitle="Saved on this phone without encryption. Off: chats are gone "
+                             "when you close the app", active=self.settings["keep"])
+
+        def toggle(*_):
+            self.set_setting("keep", keep.get_active())
+            if keep.get_active():
+                self.save_chats()
+            else:
+                core.forget_chats()
+        keep.connect("notify::active", toggle)
+        extra = [keep]
+        if self.chat["messages"]:
+            extra.append(ui.row("Export this chat", "As a Markdown file", "document-save-as-symbolic", export))
+        dialog = ui.sheet("Chats", ui.group(rows=rows or [ui.row("No chats yet")]), ui.group(rows=extra))
+        dialog.present(self)
+
+    # ------------------------------------------------------------ engine choice
+
+    def _show_engine(self):
+        box = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+        box.append(Gtk.Label(label="Phone" if self.settings["engine"] == "local" else "Claude"))
+        box.append(Gtk.Image(icon_name="pan-down-symbolic"))
+        self.picker.set_child(box)
+        self.picker.update_property([Gtk.AccessibleProperty.LABEL],
+                                    [f"Answers come from: {ENGINES[self.settings['engine']]}. Change"])
+
+    def show_engines(self):
+        if self.engine:
+            self.say("Stop the reply first")
+            return
+        dialog = None
+
+        def use(name):
+            dialog.close()
+            if name == self.settings["engine"]:
+                return
+            if name == "claude" and not self.settings["cloud_ok"]:
+                ui.ask(self, "Use Claude?", CLOUD_NOTE, "Use Claude",
+                       lambda: (self.set_setting("cloud_ok", True), switch(name)))
+            else:
+                switch(name)
+
+        def switch(name):
+            self.set_setting("engine", name)
+            self._show_engine()
+            # Earlier turns stay with the engine that saw them.
+            self.new_chat()
+
+        def option(name, note, icon):
+            check = Gtk.Image(icon_name="object-select-symbolic", visible=self.settings["engine"] == name)
+            return ui.row(ENGINES[name], note, icon, lambda: use(name), check)
+        dialog = ui.sheet("Who answers?", ui.group(rows=[
+            option("local", "Private and offline. Slower, and best for short questions", "phone-symbolic"),
+            option("claude", "Much stronger. Needs internet and a Claude account", "network-wireless-symbolic")],
+            description="Switching starts a new chat."))
+        dialog.present(self)
+
+    # ------------------------------------------------------------ drafts and attachments
+
+    def fill(self, text):
+        buffer = self.text.get_buffer()
+        rest = self.message()
+        buffer.set_text(text + ("\n" if rest and not text.endswith("\n") else "") + rest)
+        buffer.place_cursor(buffer.get_end_iter())
+        self.text.grab_focus()
+
+    def show_add(self):
+        dialog = None
+
+        def then(call):
+            def run():
+                dialog.close()
+                call()
+            return run
+        first = [ui.row("File or photo", icon="mail-attachment-symbolic", activated=then(self.pick_file)),
+                 ui.row("This phone's health report", "Private details are removed first",
+                        "dialog-information-symbolic", then(self.add_report)),
+                 ui.row("Text from the clipboard", icon="edit-paste-symbolic", activated=then(self.add_clipboard))]
+        groups = [ui.group(rows=first)]
+        for title, prompts in core.PROMPTS.items():
+            groups.append(ui.group(title, [ui.row(name, activated=then(lambda t=text: self.fill(t)))
+                                           for name, text in prompts]))
+        dialog = ui.sheet("Add to message", *groups)
+        dialog.present(self)
+
+    def set_attachment(self, value):
+        self.attachment = value
+        self.chip.set_visible(bool(value))
+        if value:
+            self.chip_name.get_child().set_text(value[0])
+
+    def attach_path(self, path):
+        name = os.path.basename(path).encode("utf-8", "replace").decode()
+
+        def work():
+            if GdkPixbuf.Pixbuf.get_file_info(path)[0]:
+                return name, None, load_photo(path)
+            text, cut = core.read_text(path)
+            return f"{name} (start only)" if cut else name, text, None
+
+        def failed(exc):
+            self.say(exc if isinstance(exc, core.AssistantError) else "That file can't be attached")
+        ui.background(work, self.set_attachment, failed)
+
+    def pick_file(self):
+        def picked(source, result):
+            try:
+                path = source.open_finish(result).get_path()
+            except GLib.Error:
+                return
+            if path:
+                self.attach_path(path)
+        Gtk.FileDialog(title="Attach a file").open(self, None, picked)
+
+    def add_clipboard(self):
+        def done(board, result):
+            try:
+                text = board.read_text_finish(result)
+            except GLib.Error:
+                text = None
+            if text and text.strip():
+                self.set_attachment(("Clipboard text", text[:core.ATTACH_LIMIT], None))
+            else:
+                self.say("There is no text on the clipboard")
+        self.get_clipboard().read_text_async(None, done)
+
+    def add_report(self):
+        self.say("Reading the phone's status")
+
+        def done(text):
+            self.set_attachment(("Phone health report", text, None))
+            if not self.message():
+                self.fill(core.PROMPTS["Security & Logs"][0][1].strip())
+        ui.background(core.device_report, done, lambda _: self.say("The report could not be made"))
+
+    def preview_attachment(self):
+        name, text, photo = self.attachment
+        if photo:
+            loader = GdkPixbuf.PixbufLoader()
+            loader.write(base64.b64decode(photo))
+            loader.close()
+            body = Gtk.Picture(paintable=Gdk.Texture.new_for_pixbuf(loader.get_pixbuf()), height_request=300)
+        else:
+            body = Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=2, selectable=True)
+            body.add_css_class("monospace")
+            body.add_css_class("caption")
+        ui.sheet(name, body).present(self)
+
+    # ------------------------------------------------------------ sending
+
+    def send_or_stop(self):
+        if self.engine:
+            self.engine.stop()
+            return
+        typed = self.message()
+        if not typed:
+            return
+        name, extra, photo = self.attachment or ("", None, None)
+        local = self.settings["engine"] == "local"
+        if photo and local:
+            self.say("The on-phone model can't see photos. Switch to Claude for this one")
+            return
+        question = typed
+        if extra:
+            question = f"{typed}\n\n--- {name} ---\n{extra}"
+            if local:
+                try:
+                    core.build_prompt("chatml", "", [], question)
+                except core.AssistantError:
+                    room = core.INPUT_LIMIT - len(typed.encode()) - 300
+                    if room < 500:
+                        self.say("That's too long for the on-phone model")
+                        return
+                    extra = extra.encode()[:room].decode("utf-8", "ignore")
+                    question = f"{typed}\n\n--- {name} (start only) ---\n{extra}"
+                    self.say("Only the start of the attachment fits the on-phone model")
+        chat = self.chat
+        if not chat["messages"]:
+            self.log.remove(self.welcome)
+            chat["title"] = typed.splitlines()[0][:60]
+            self.chats.insert(0, chat)
+            del self.chats[20:]
+        messages = chat["messages"]
+        previous = [(a[1], b[1]) for a, b in zip(messages, messages[1:]) if a[0] == "user" and b[0] == "assistant" and b[2]]
+        shown = typed + (f"\n\nAttached: {name}" if name else "")
+        self.follow = True
+        self.log.append(Bubble("user", shown))
+        bubble = Bubble("assistant", "…")
+        bubble.stream("…")
+        self.log.append(bubble)
+        self.text.get_buffer().set_text("")
+        attachment = self.attachment
+        self.set_attachment(None)
+
+        settings, parts, pending = dict(self.settings), [], [False]
+
+        def show():
+            pending[0] = False
+            if self.engine is engine:
+                bubble.stream("".join(parts))
+            return False
+
+        def on_text(text):
+            parts.append(text)
+            if not pending[0]:
+                pending[0] = True
+                GLib.timeout_add(120, show)
+
+        engine = self.engine = core.LocalEngine() if local else core.ClaudeEngine()
+
+        def work():
+            if local:
+                return engine.reply(settings, previous, question, on_text)
+            return engine.reply(settings, chat["session"], question, on_text, photo)
+
+        def done(reply):
+            self.engine = None
+            bubble.finish(reply.text, reply.ok, reply.note)
+            # The attachment text is kept so that later questions can refer to it.
+            messages.append(["user", question if local and reply.ok else shown, True])
+            messages.append(["assistant", reply.text, reply.ok])
+            chat["session"] = reply.session
+            if not reply.ok and not self.message():
+                self.fill(typed)
+                if not self.attachment:
+                    self.set_attachment(attachment)
+            self.save_chats()
+            self._sync()
+        ui.background(work, done, lambda exc: done(core.Reply(f"Something went wrong ({type(exc).__name__}).", False)))
+        self._sync()
+
+    # ------------------------------------------------------------ setup
+
+    def show_setup(self):
+        page = Adw.PreferencesGroup()
+        self.setup = dialog = ui.sheet("Setup", page)
+        box = page.get_parent()
+        box.remove(page)
+
+        def choice(title, key, names, note=""):
+            names = list(names)
+            row = Adw.ComboRow(title=title, subtitle=note, model=Gtk.StringList.new([n[0].upper() + n[1:] for n in names]),
+                               selected=names.index(self.settings[key]))
+            row.connect("notify::selected", lambda r, _: self.set_setting(key, names[r.get_selected()]))
+            return row
+
+        def refill():
+            while child := box.get_first_child():
+                box.remove(child)
+            box.append(ui.group("Answers", [choice("Style", "persona", core.PERSONAS)]))
+            box.append(ui.group("On this phone", self._local_rows(refill) + [
+                choice("Creativity", "sampling", core.SAMPLING), choice("Reply length", "length", core.LENGTHS)]))
+            program = core.claude_program()
+            rows = [ui.row("Claude Code", "Installed" if program else "Not installed", "network-wireless-symbolic")]
+            rows.append(ui.row("Update" if program else "Install", "Runs Anthropic's installer in a terminal",
+                               activated=lambda: self.terminal(CLAUDE_INSTALL), suffix=Gtk.Image(icon_name="go-next-symbolic")))
+            if program:
+                account = ui.row("Account", "Checking…")
+
+                def show(signed_in):
+                    account.set_subtitle("Signed in" if signed_in else "Tap to sign in")
+                    account.set_activatable(not signed_in)
+                account.connect("activated", lambda *_: self.sign_in(program))
+                ui.background(core.claude_signed_in, show, lambda _: show(False))
+                rows += [account, choice("Model", "claude_model", core.CLAUDE_MODELS)]
+            box.append(ui.group("Claude", rows, CLOUD_NOTE))
+            again = Gtk.Button(label="Check again", height_request=44)
+            again.connect("clicked", lambda *_: refill())
+            box.append(again)
+        refill()
+        dialog.present(self)
+
+        def closed(*_):
+            if not self.chat["messages"] and not self.engine:
+                self.open_chat(self.chat)
+        dialog.connect("closed", closed)
+
+    def _local_rows(self, refill):
+        rows = []
+        if core.local_program():
+            rows.append(ui.row("Engine", "llama.cpp is installed", "emblem-ok-symbolic"))
+        else:
+            rows.append(ui.row("Install the engine", "Adds llama.cpp from Kali in a terminal", "folder-download-symbolic",
+                               lambda: self.terminal(LOCAL_INSTALL), Gtk.Image(icon_name="go-next-symbolic")))
+        active = core.active_model(self.settings)
+        models = core.installed_models()
+        for path in models:
+            info = core.inspect_gguf(path)
+            item = ui.row(info.name or path.stem, f"{path.stat().st_size / 2**30:.1f} GiB{' · in use' if path == active else ''}",
+                          "drive-harddisk-symbolic", lambda p=path: (self.set_setting("model", p.name), refill()))
+
+            def remove(p=path):
+                ui.ask(self.setup, "Delete this model?", "You can download or import it again later.", "Delete",
+                       lambda: (p.unlink(missing_ok=True), refill()), red=True)
+            item.add_suffix(ui.icon_button("user-trash-symbolic", "Delete model", remove, valign=Gtk.Align.CENTER))
+            rows.append(item)
+        if self.download:
+            rows.append(self.download_row)
+        else:
+            if not any(p.name == core.MODEL_FILE for p in models):
+                rows.append(ui.row(f"Download {core.MODEL_NAME}", "1.0 GiB from Hugging Face, checked before use",
+                                   "folder-download-symbolic",
+                                   lambda: self.fetch("Downloading", core.download_model, refill)))
+            rows.append(ui.row("Import a GGUF model", "Use a model file you already have", "document-open-symbolic",
+                               lambda: self.pick_model(refill)))
+        return rows
+
+    def fetch(self, title, work, refill):
+        stop = self.download = threading.Event()
+        self.download_row = ui.row(title, "Starting…", suffix=ui.icon_button(
+            "process-stop-symbolic", "Cancel", stop.set, valign=Gtk.Align.CENTER))
+        last = [-1]
+
+        def progress(done, total):
+            if stop.is_set():
+                raise core.AssistantError("Cancelled")
+            percent = 100 * done // total
+            if percent != last[0]:
+                last[0] = percent
+                GLib.idle_add(lambda: self.download_row.set_subtitle(f"{percent}% of {total / 2**30:.1f} GiB") and False)
+
+        def finish(text):
+            self.download = None
+            self.say(text)
+            refill()
+
+        def done(path):
+            self.set_setting("model", path.name)
+            finish("The model is ready")
+        ui.background(lambda: work(progress), done,
+                      lambda exc: finish(exc if isinstance(exc, core.AssistantError) else "The model could not be saved"))
+        refill()
+
+    def pick_model(self, refill):
+        def picked(source, result):
+            try:
+                path = source.open_finish(result).get_path()
+            except GLib.Error:
+                return
+            if path:
+                self.fetch("Importing", lambda progress: core.import_model(path, progress), refill)
+        kinds = Gtk.FileFilter(name="GGUF models")
+        kinds.add_suffix("gguf")
+        Gtk.FileDialog(title="Import a model", default_filter=kinds).open(self, None, picked)
+
+    def sign_in(self, program):
+        self.terminal('"$0" auth login', program, env=core.claude_env(), cwd=core.claude_home() / "work")
+
+    def terminal(self, script, *args, env=None, cwd=None):
+        script += '; code=$?; echo; [ "$code" = 0 ] && echo Done. || echo "It did not finish (error $code)."; ' \
+                  'read -r -p "Press Enter to close, then tap Check again. "'
+        for argv in (["kgx", "--"], ["x-terminal-emulator", "-e"]):
+            if shutil.which(argv[0]):
+                # set -e must not skip the closing message, so the task gets its own shell.
+                task, _, tail = script.partition("; code=$?")
+                subprocess.Popen([*argv, "bash", "-c", 'bash -c "$1" "${@:2}"; code=$?' + tail, "kaeru", task,
+                                  *(args or ("kaeru",))], env=env, cwd=cwd)
+                return
+        self.say("No terminal app is installed")
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.add_main_option("attach", 0, GLib.OptionFlags.NONE, GLib.OptionArg.FILENAME, "Add a file to the draft", "FILE")
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        ui.style()
+
+    def do_activate(self):
+        (self.get_active_window() or Window(self)).present()
+
+    def do_command_line(self, line):
+        self.activate()
+        value = line.get_options_dict().lookup_value("attach", None)
+        if value:
+            path = os.fsdecode(bytes(value.get_bytestring()))
+            self.get_active_window().attach_path(os.path.join(line.get_cwd() or "/", path))
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(App().run(sys.argv))
