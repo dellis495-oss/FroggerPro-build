@@ -488,7 +488,7 @@ map_android() {
 # Any process except this one and kernel threads. The list is made before tr starts.
 others() {
     for c in /proc/[0-9]*/cmdline; do
-        [ "$c" = /proc/1/cmdline ] || [ -z "$(tr '\0' ' ' < "$c" 2>/dev/null)" ] || return 0
+        [ "$c" = /proc/1/cmdline ] || [ -z "$(tr '\0' ' ' 2>/dev/null < "$c")" ] || return 0
     done
     return 1
 }
