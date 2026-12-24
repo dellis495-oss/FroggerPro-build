@@ -7,13 +7,16 @@ The partition holds a nested GPT, like the donor image inside super, so the unch
 postmarketOS initramfs (mount_subpartitions + blkid --uuid) finds it:
   p1  LBA 2048-124927       480 MiB  ext2 pmOS_boot  70478245-61e2-42e9-a745-635c89acd588
   p2  LBA 124928-14417914   54.5 GiB ext4 pmOS_root  2898a9c9-7ad5-4020-9e36-1e75bbb711aa
+The root filesystem ends 32 MiB before p2 does. The first start encrypts p2 in place
+(slotb-crypt/) and cryptsetup needs that room for the LUKS2 header. Early boot finds p2 by
+its partition GUID, which never changes. An image never contains a LUKS header.
 UUIDs match what slot b runs since 2026-12-17 (dualboot-45g/). The partition grew from
 45 to 55 GiB (sda14 46972672-61390591, userdata shrunk 10 GiB; dualboot-45g/grow-55g/).
 
-  ryu_linux_layout.py --geometry                       print BOOT_ID ROOT_ID root-blocks
+  ryu_linux_layout.py --geometry                       print BOOT_ID ROOT_ID root-filesystem-blocks
   ryu_linux_layout.py --bytes                          print the partition size in bytes
   ryu_linux_layout.py --assemble DONOR ROOT NEW        write NEW (+ NEW.chunks) from the
-        verified donor's boot filesystem and a root ext4 of exactly the p2 size
+        verified donor's boot filesystem and a root ext4 of p2 size minus 32 MiB
   ryu_linux_layout.py --verify IMG                     check GPT, filesystems, chunk sums
   ryu_linux_layout.py --simg IMG OUT                   sparse image without FILL chunks
 """
@@ -35,6 +38,10 @@ DISK_BYTES = DISK_BLOCKS * BLOCK
 BOOT = (2048, 124927)
 ROOT = (124928, DISK_BLOCKS - 6)       # last usable LBA: backup entries take 4, header 1
 ROOT_BLOCKS = ROOT[1] - ROOT[0] + 1    # 14292987
+LUKS_ROOM = 32 * 2**20                 # cryptsetup reencrypt --reduce-device-size
+ROOT_FS_BLOCKS = ROOT_BLOCKS - LUKS_ROOM // BLOCK
+DISK_GUID = uuid.uuid5(uuid.NAMESPACE_URL, "froggerpro:ryu_linux")
+ROOT_GUID = str(uuid.uuid5(DISK_GUID, "1"))    # PARTUUID of p2, used by slotb-crypt/lib.sh
 BOOT_ID = "70478245-61e2-42e9-a745-635c89acd588"
 ROOT_ID = "2898a9c9-7ad5-4020-9e36-1e75bbb711aa"
 DONOR_BOOT = (2048, 124927)            # pmOS_boot inside the 3.5 GB donor image
@@ -87,6 +94,18 @@ def ext_info(f, offset):
     count, = struct.unpack_from("<I", sb, 4)
     log, = struct.unpack_from("<I", sb, 24)
     return sb[120:136].rstrip(b"\0"), str(uuid.UUID(bytes=sb[104:120])), count, 1024 << log
+
+
+def has_luks_header(f, offset):
+    """True if a LUKS1/2 header, or the second copy of a LUKS2 header, starts at offset."""
+    f.seek(offset)
+    if f.read(6) == b"LUKS\xba\xbe":
+        return True
+    for shift in range(14, 23):          # second copy: 16 KiB to 4 MiB (LUKS2 header sizes)
+        f.seek(offset + (1 << shift))
+        if f.read(6) == b"SKUL\xba\xbe":
+            return True
+    return False
 
 
 def data_ranges(fd):
@@ -208,10 +227,10 @@ def ensure_boot_grub_dir(bootfs):
 
 
 def assemble(donor, root, new):
-    require(root.stat().st_size == ROOT_BLOCKS * BLOCK, f"root must be {ROOT_BLOCKS} blocks")
+    require(root.stat().st_size == ROOT_FS_BLOCKS * BLOCK, f"root must be {ROOT_FS_BLOCKS} blocks")
     with root.open("rb") as r:
         label, rid, count, bsize = ext_info(r, 0)
-        require(label == b"pmOS_root" and rid == ROOT_ID and count == ROOT_BLOCKS and bsize == BLOCK,
+        require(label == b"pmOS_root" and rid == ROOT_ID and count == ROOT_FS_BLOCKS and bsize == BLOCK,
                 "root filesystem label, UUID or size mismatch")
     donor_img = donor / "ryu-linux-rootfs.img"
     with tempfile.TemporaryDirectory(dir=new.parent) as tmp:
@@ -231,7 +250,7 @@ def assemble(donor, root, new):
         subprocess.run(["tune2fs", "-U", BOOT_ID, str(bootfs)], check=True, stdout=subprocess.DEVNULL)
         ensure_boot_grub_dir(bootfs)
         subprocess.run(["e2fsck", "-fn", str(bootfs)], check=True, stdout=subprocess.DEVNULL)
-        start, end = gpt_tables(uuid.uuid5(uuid.NAMESPACE_URL, "froggerpro:ryu_linux"))
+        start, end = gpt_tables(DISK_GUID)
         with new.open("xb+") as out, bootfs.open("rb") as b, root.open("rb") as r:
             out.truncate(DISK_BYTES)
             out.write(start)
@@ -262,8 +281,11 @@ def verify(img):
         require(parts == [BOOT, ROOT, (0, 0)], f"unexpected partitions {parts}")
         f.seek((DISK_BLOCKS - 1) * BLOCK)
         require(f.read(8) == b"EFI PART", "missing backup GPT header")
+        require(not has_luks_header(f, ROOT[0] * BLOCK), "the root is encrypted; an image must never be")
         for (first, _), want_label, want_id in ((BOOT, b"pmOS_boot", BOOT_ID), (ROOT, b"pmOS_root", ROOT_ID)):
-            label, fid, _, _ = ext_info(f, first * BLOCK)
+            label, fid, count, bsize = ext_info(f, first * BLOCK)
+            if first == ROOT[0]:
+                require(count * bsize <= ROOT_FS_BLOCKS * BLOCK, "no room for a LUKS header after pmOS_root")
             require((label, fid) == (want_label, want_id), f"{want_label.decode()} label/UUID mismatch")
     sums = Path(f"{img}.chunks")
     if sums.exists():
@@ -287,7 +309,7 @@ def main():
                    help="sparse image with RAW/DONT_CARE chunks only (no FILL)")
     a = p.parse_args()
     if a.geometry:
-        print(BOOT_ID, ROOT_ID, ROOT_BLOCKS)
+        print(BOOT_ID, ROOT_ID, ROOT_FS_BLOCKS)
     elif a.bytes:
         print(DISK_BYTES)
     elif a.simg:

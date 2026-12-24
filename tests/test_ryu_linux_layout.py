@@ -28,10 +28,29 @@ class RyuLinuxLayout(unittest.TestCase):
                           (layout.ROOT[0], layout.ROOT_BLOCKS)])
         out = subprocess.run([sys.executable, FB / "ryu_linux_layout.py", "--geometry"],
                              capture_output=True, text=True, check=True).stdout.split()
-        self.assertEqual(out, [layout.BOOT_ID, layout.ROOT_ID, str(layout.ROOT_BLOCKS)])
+        self.assertEqual(out, [layout.BOOT_ID, layout.ROOT_ID, str(layout.ROOT_FS_BLOCKS)])
         out = subprocess.run([sys.executable, FB / "ryu_linux_layout.py", "--bytes"],
                              capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual(out, [str(55 * 2**30)])
+
+    def test_root_filesystem_leaves_room_for_the_luks_header(self):
+        # cryptsetup reencrypt --encrypt --reduce-device-size 32M needs 32 MiB after the filesystem.
+        self.assertEqual((layout.ROOT_BLOCKS - layout.ROOT_FS_BLOCKS) * layout.BLOCK, 32 * 2**20)
+
+    def test_root_partition_guid_is_the_one_early_boot_looks_for(self):
+        # /dev/loop0p2 on the phone has this PARTUUID.
+        self.assertEqual(layout.ROOT_GUID, "dcc59e82-fc7e-5d53-99f0-b9864279c7aa")
+        start, _ = layout.gpt_tables(layout.DISK_GUID)
+        self.assertEqual(str(uuid.UUID(bytes_le=start[2 * 4096 + 128 + 16:2 * 4096 + 128 + 32])), layout.ROOT_GUID)
+
+    def test_a_luks_header_is_recognised_in_either_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for data, want in ((bytes(8192), False), (b"LUKS\xba\xbe\0\2" + bytes(8184), True),
+                               (bytes(16384) + b"SKUL\xba\xbe\0\2" + bytes(100), True)):
+                path = Path(tmp) / "p2"
+                path.write_bytes(bytes(4096) + data)
+                with path.open("rb") as f:
+                    self.assertEqual(layout.has_luks_header(f, 4096), want)
 
     def test_gpt_tables_are_valid(self):
         start, end = layout.gpt_tables(uuid.uuid5(uuid.NAMESPACE_URL, "test"))
