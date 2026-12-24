@@ -95,7 +95,10 @@ font-scale=0.6
 [org.gnome.settings-daemon.plugins.media-keys:Phosh]
 power-static=['']
 [org.gnome.desktop.session:Phosh]
-idle-delay=0
+idle-delay=120
+[org.gnome.desktop.screensaver:Phosh]
+lock-enabled=true
+lock-delay=0
 [org.gnome.settings-daemon.plugins.power:Phosh]
 power-button-action='nothing'
 idle-dim=false
@@ -170,7 +173,10 @@ picture-options='zoom'
 picture-uri='{WALLPAPER}'
 picture-options='zoom'
 [org.gnome.desktop.session:Phosh]
-idle-delay=0
+idle-delay=120
+[org.gnome.desktop.screensaver:Phosh]
+lock-enabled=true
+lock-delay=0
 [org.gnome.settings-daemon.plugins.power:Phosh]
 power-button-action='nothing'
 idle-dim=false
