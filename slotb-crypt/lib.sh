@@ -28,21 +28,21 @@ UI_PID=
 WRONG=0
 
 log() {
-    echo "$*" >> $RUN/log
-    echo "<6>ryu-early: $*" > /dev/kmsg
+    echo "$*" >> $RUN/log || :
+    echo "<6>ryu-early: $*" > /dev/kmsg || :
 }
 
 # --- system -----------------------------------------------------------------------------
 
 start_system() {
-    mount -t proc -o nodev,noexec,nosuid proc /proc
+    mount -t proc -o nodev,noexec,nosuid proc /proc || return 1
     # Android's vendor command line asks for a 60 s wait on every missing firmware file.
     echo 0 > /proc/sys/kernel/firmware_config/force_sysfs_fallback
     echo 0 > /proc/sys/kernel/sysrq
-    mount -t sysfs -o nodev,noexec,nosuid sysfs /sys
-    mount -t devtmpfs -o mode=0755,nosuid dev /dev
-    mount -t tmpfs -o nosuid,nodev,mode=0755 run /run
-    mkdir -m 700 $RUN
+    mount -t sysfs -o nodev,noexec,nosuid sysfs /sys || return 1
+    mount -t devtmpfs -o mode=0755,nosuid dev /dev || return 1
+    mount -t tmpfs -o nosuid,nodev,mode=0755 run /run || return 1
+    mkdir -m 700 $RUN || return 1
     exec > /dev/null 2>&1 < /dev/null
     printf /lib/firmware/postmarketos > /sys/module/firmware_class/parameters/path
 }
@@ -54,22 +54,22 @@ load_modules() {
 }
 
 start_udev() {
-    /usr/lib/systemd/systemd-udevd --daemon
-    udevadm trigger --action=add
+    /usr/lib/systemd/systemd-udevd --daemon || return 1
+    udevadm trigger --action=add || return 1
     udevadm settle --timeout=20
 }
 
 wait_for_display() {
     n=0
     until [ -e /dev/dri/card0 ] || [ $n -ge 100 ]; do n=$((n + 1)); sleep 0.1; done
-    [ -e /dev/dri/card0 ] || log "no display after 10 s"
+    [ -e /dev/dri/card0 ] || { log "no display after 10 s"; return 1; }
     backlight $BRIGHTNESS
 }
 
 backlight() { [ ! -w $BACKLIGHT ] || echo "$1" > $BACKLIGHT; }
 
-power_off() { log "power off"; sync; poweroff -f; sleep 60; }
-restart() { log "restart"; sync; reboot -f; sleep 60; }
+power_off() { log "power off"; sync; while :; do poweroff -f || :; sleep 60; done; }
+restart() { log "restart"; sync; reboot -f || :; sleep 60; power_off; }
 
 charger_mode() { grep -Eq '^androidboot\.mode *= *"?charger"? *$' $BOOTCONFIG; }
 
@@ -87,7 +87,7 @@ charging() {
 
 # Every input device feeds one pipe, only to notice that somebody is there.
 start_inputs() {
-    [ -p $RUN/events ] || mkfifo -m 600 $RUN/events
+    [ -p $RUN/events ] || mkfifo -m 600 $RUN/events || return 1
     exec 7<> $RUN/events
     for d in ${INPUTS:-/dev/input/event*}; do cat "$d" > $RUN/events & done
 }
@@ -95,7 +95,7 @@ start_inputs() {
 any_event() { timeout "$1" dd bs=4096 count=1 <&7 > /dev/null 2>&1; }
 
 ui_stop() {
-    [ -z "$UI_PID" ] || { kill "$UI_PID"; wait "$UI_PID"; } 2>/dev/null
+    [ -z "$UI_PID" ] || { kill "$UI_PID"; wait "$UI_PID"; } 2>/dev/null || :
     UI_PID=
 }
 
@@ -135,9 +135,9 @@ ask() {
             killall "${UI##*/}"
         ) > /dev/null 2>&1 &
         watcher=$!
-        P=$($UI -n -m "$1" 2>/dev/null < /dev/null)
-        result=$?
-        { kill $watcher; wait $watcher; } 2>/dev/null
+        result=0
+        P=$($UI -n -m "$1" 2>/dev/null < /dev/null) || result=$?
+        { kill $watcher; wait $watcher; } 2>/dev/null || :
         if [ -e $RUN/idle ]; then P=; dark; continue; fi
         if [ $result = 0 ]; then [ -z "$P" ] || return 0; continue; fi
         failures=$((failures + 1))
@@ -153,8 +153,9 @@ fail_screen() {
     log "stopped: $1"
     P=
     ui_stop
-    timeout 300 $UI -m "$1 Type any letter and confirm to restart, or tap the power symbol to turn the phone off." > /dev/null 2>&1 < /dev/null
-    [ $? != 0 ] || restart
+    result=0
+    timeout 300 $UI -m "$1 Type any letter and confirm to restart, or tap the power symbol to turn the phone off." > /dev/null 2>&1 < /dev/null || result=$?
+    [ "$result" != 0 ] || restart
     power_off
 }
 
@@ -204,8 +205,13 @@ root_state() {
 # Any trace of a LUKS header, so that a damaged one is never taken for a new phone.
 luks_leftovers() {
     for at in 0 16384 32768 65536 131072 262144 524288 1048576 2097152 4194304; do
-        case "$(dd if="$1" bs=1 skip=$at count=6 2>/dev/null | hexdump -e '6/1 "%02x"')" in
+        magic=$(dd if="$1" bs=1 skip=$at count=6 2>/dev/null | hexdump -v -e '1/1 "%02x"') || return 0
+        # An incomplete read cannot establish that the header is absent.
+        case "$magic" in
             4c554b53babe | 534b554cbabe) return 0 ;;
+            *[!0-9a-f]*) return 0 ;;
+            ????????????) ;;
+            *) return 0 ;;
         esac
     done
     return 1
@@ -233,8 +239,9 @@ ask_passphrase() {
     while :; do
         ask "$message"
         ui_show "Checking..."
-        try_passphrase "$1"
-        case $? in
+        status=0
+        try_passphrase "$1" || status=$?
+        case $status in
             0) return 0 ;;
             2) ;;
             *) log "header check failed"; P=; return 1 ;;
@@ -268,9 +275,9 @@ open_root() {
 # cryptsetup does not check that the filesystem leaves room for its header. Without this
 # check it would cut off the end of the files.
 has_room() {
-    log_size=$(dd if="$1" bs=1 skip=1048 count=4 2>/dev/null | od -An -tu4 | tr -d ' ')
-    blocks=$(dd if="$1" bs=1 skip=1028 count=4 2>/dev/null | od -An -tu4 | tr -d ' ')
-    [ $((blocks * (1024 << log_size) + ROOM)) -le "$(blockdev --getsize64 "$1")" ]
+    size=$(filesystem_bytes "$1") || return 1
+    capacity=$(blockdev --getsize64 "$1") || return 1
+    [ $((size + ROOM)) -le "$capacity" ]
 }
 
 new_passphrase() {
@@ -305,14 +312,17 @@ first_start() {
 # Encrypt (or finish encrypting) in place, showing progress. Safe to interrupt: cryptsetup
 # keeps enough in the header to carry on, and root_state then says "encrypting".
 reencrypt() {
-    rm -f $RUN/done
-    : > $RUN/progress
+    rm -f $RUN/done || return 1
+    : > $RUN/progress || return 1
     (
-        printf '%s' "$P" | cryptsetup reencrypt --batch-mode --key-file=- --progress-frequency 1 "$@" > $RUN/progress 2>&1
-        echo $? > $RUN/done
+        status=0
+        printf '%s' "$P" | cryptsetup reencrypt --batch-mode --key-file=- --progress-frequency 1 "$@" > $RUN/progress 2>&1 || status=$?
+        : > $RUN/done
+        exit "$status"
     ) &
+    worker=$!
     shown=-5
-    while [ ! -e $RUN/done ]; do
+    while [ ! -e $RUN/done ] && kill -0 "$worker" 2>/dev/null; do
         percent=$(tr '\r' '\n' < $RUN/progress | sed -n 's/^Progress: *\([0-9]*\).*/\1/p' | tail -n 1)
         percent=${percent:-0}
         if [ "$percent" -ge $((shown + 5)) ]; then
@@ -321,7 +331,8 @@ reencrypt() {
         fi
         sleep 1
     done
-    result=$(cat $RUN/done)
+    result=0
+    wait "$worker" || result=$?
     [ "$result" = 0 ] || log "encryption stopped ($result): $(grep -v '^Progress' $RUN/progress | tail -n 2)"
     return "$result"
 }
@@ -329,26 +340,52 @@ reencrypt() {
 # --- starting Linux -----------------------------------------------------------------------
 
 check_root() {
-    e2fsck -p /dev/mapper/$MAP > /dev/null 2>&1
-    if [ $? -ge 4 ]; then
-        ui_stop
-        ask "The Linux files have errors. Type REPAIR to repair them. This can lose damaged files."
-        case $P in REPAIR | repair | Repair) ;; *) P=; return 1 ;; esac
-        P=
-        ui_show "Repairing the Linux files..."
-        e2fsck -fy /dev/mapper/$MAP > /dev/null 2>&1
-        [ $? -lt 4 ] || return 1
-    fi
+    status=0
+    e2fsck -p /dev/mapper/$MAP > /dev/null 2>&1 || status=$?
+    # Only uncorrected errors (4, optionally with corrected errors) merit repair.
+    # Reboot-required, I/O failures, cancellation and operational errors stop boot.
+    case $status in
+        0|1) ;;
+        4|5)
+            ui_stop
+            ask "The Linux files have errors. Type REPAIR to repair them. This can lose damaged files."
+            case $P in REPAIR | repair | Repair) ;; *) P=; return 1 ;; esac
+            P=
+            ui_show "Repairing the Linux files..."
+            status=0
+            e2fsck -fy /dev/mapper/$MAP > /dev/null 2>&1 || status=$?
+            [ "$status" -le 1 ] || return 1 ;;
+        *) return 1 ;;
+    esac
     # Uses the space left over by the encryption. Does nothing on later starts.
-    [ "$(blockdev --getsize64 /dev/mapper/$MAP)" -le "$(filesystem_bytes /dev/mapper/$MAP)" ] ||
-        { e2fsck -fp /dev/mapper/$MAP && resize2fs /dev/mapper/$MAP; } > /dev/null 2>&1 || log "could not grow the filesystem"
-    return 0
+    size=$(filesystem_bytes /dev/mapper/$MAP) || return 1
+    capacity=$(blockdev --getsize64 /dev/mapper/$MAP) || return 1
+    [ "$size" -le "$capacity" ] || return 1
+    [ "$capacity" -eq "$size" ] && return 0
+    status=0
+    e2fsck -fp /dev/mapper/$MAP > /dev/null 2>&1 || status=$?
+    [ "$status" -le 1 ] || return 1
+    resize2fs /dev/mapper/$MAP > /dev/null 2>&1 || return 1
+    [ "$(filesystem_bytes /dev/mapper/$MAP)" = "$capacity" ]
+}
+
+decode_le32() {
+    [ "$#" -eq 4 ] || return 1
+    echo $(($1 + ($2 << 8) + ($3 << 16) + ($4 << 24)))
 }
 
 filesystem_bytes() {
-    log_size=$(dd if="$1" bs=1 skip=1048 count=4 2>/dev/null | od -An -tu4 | tr -d ' ')
-    blocks=$(dd if="$1" bs=1 skip=1028 count=4 2>/dev/null | od -An -tu4 | tr -d ' ')
-    echo $((blocks * (1024 << log_size)))
+    # Only the supported 4 KiB ext4 layout fits the enrollment calculation.
+    # Offset 0x150 in the superblock holds the high half of s_blocks_count.
+    for at in 1048 1360 1028; do
+        bytes=$(dd if="$1" bs=1 skip=$at count=4 2>/dev/null | od -An -tu1) || return 1
+        value=$(decode_le32 $bytes) || return 1
+        case $at in
+            1048) [ "$value" = 2 ] || return 1 ;;
+            1360) [ "$value" = 0 ] || return 1 ;;
+            1028) [ "$value" -gt 0 ] || return 1; echo $((value * 4096)) ;;
+        esac
+    done
 }
 
 mount_root() {
@@ -366,12 +403,11 @@ map_android() {
 }
 
 leave() {
-    trap - EXIT
     ui_stop
     udevadm settle --timeout=5
     udevadm control --exit
     exec 7>&-
-    killall5 -9
+    killall5 -9 || return 1
     cp $RUN/log /run/ryu-early.log
     rm -rf $RUN
 }

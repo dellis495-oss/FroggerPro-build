@@ -3,8 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Slot b on the 55 GiB `ryu_linux` partition (sda14), outside Android's super.
 
-The partition holds a nested GPT, like the donor image inside super, so the unchanged
-postmarketOS initramfs (mount_subpartitions + blkid --uuid) finds it:
+The partition holds a nested GPT. Signed early boot locates the second partition by GUID:
   p1  LBA 2048-124927       480 MiB  ext2 pmOS_boot  70478245-61e2-42e9-a745-635c89acd588
   p2  LBA 124928-14417914   54.5 GiB ext4 pmOS_root  2898a9c9-7ad5-4020-9e36-1e75bbb711aa
 The root filesystem ends 32 MiB before p2 does. The first start encrypts p2 in place
@@ -21,7 +20,9 @@ UUIDs match what slot b runs since 2026-12-17 (dualboot-45g/). The partition gre
   ryu_linux_layout.py --simg IMG OUT                   sparse image without FILL chunks
 """
 import argparse
+import errno
 import hashlib
+import heapq
 import os
 import shutil
 import struct
@@ -89,23 +90,40 @@ def gpt_tables(disk_guid):
 
 def ext_info(f, offset):
     f.seek(offset + 1024)
-    sb = f.read(256)
+    sb = f.read(0x154)
     require(sb[56:58] == b"\x53\xef", "no ext2/3/4 superblock")
+    require(len(sb) == 0x154, "truncated filesystem superblock")
     count, = struct.unpack_from("<I", sb, 4)
+    require(not any(sb[0x150:0x154]), "filesystem exceeds supported partition size")
     log, = struct.unpack_from("<I", sb, 24)
+    require(log <= 6, "invalid filesystem block size")
     return sb[120:136].rstrip(b"\0"), str(uuid.UUID(bytes=sb[104:120])), count, 1024 << log
 
 
 def has_luks_header(f, offset):
     """True if a LUKS1/2 header, or the second copy of a LUKS2 header, starts at offset."""
-    f.seek(offset)
-    if f.read(6) == b"LUKS\xba\xbe":
-        return True
-    for shift in range(14, 23):          # second copy: 16 KiB to 4 MiB (LUKS2 header sizes)
-        f.seek(offset + (1 << shift))
-        if f.read(6) == b"SKUL\xba\xbe":
+    for at in (0, *(1 << shift for shift in range(14, 23))):
+        f.seek(offset + at)
+        if f.read(6) in (b"LUKS\xba\xbe", b"SKUL\xba\xbe"):
             return True
     return False
+
+
+def repair_probes(img):
+    """Match the primary GPT and all possible LUKS header sites before chunk repair."""
+    start, _ = gpt_tables(DISK_GUID)
+    offset = ROOT[0] * BLOCK
+    with img.open("rb") as f:
+        require(f.read(len(start)) == start, "unexpected bundle GPT")
+        require(not has_luks_header(f, offset), "encrypted bundle")
+        label, fid, count, size = ext_info(f, offset)
+        require((label, fid, count, size) == (b"pmOS_root", ROOT_ID, ROOT_FS_BLOCKS, BLOCK),
+                "unexpected plaintext root geometry")
+        f.seek(offset)
+        prefix = f.read(2**22 + BLOCK)
+        require(len(prefix) == 2**22 + BLOCK, "truncated root prefix")
+    for first, data in ((0, start), (ROOT[0], prefix)):
+        yield first, len(data) // BLOCK, hashlib.sha256(data).hexdigest()
 
 
 def data_ranges(fd):
@@ -115,7 +133,9 @@ def data_ranges(fd):
     while pos < size:
         try:
             data = os.lseek(fd, pos, os.SEEK_DATA)
-        except OSError:
+        except OSError as exc:
+            if exc.errno != errno.ENXIO:
+                raise
             break
         hole = os.lseek(fd, data, os.SEEK_HOLE)
         yield data, hole
@@ -160,15 +180,21 @@ def write_simg(img, out, max_raw=64 * 2**20):
 
     The FroggerPro bootloader writes FILL chunks wrongly (2026-12-17: img2simg's
     0xffffffff fills for ext4 block bitmaps arrived as zeros), so data is always RAW.
-    Holes become DONT_CARE: the filesystem never reads them.
+    The first 4 MiB plus one block of p2 must overwrite any old LUKS metadata.
+    DONT_CARE need not clear old bytes on a device.
     """
     with open(img, "rb") as f, open(out, "wb") as o:
         fd = f.fileno()
         size = os.fstat(fd).st_size
         require(size % BLOCK == 0, "image size is not a whole number of blocks")
+        require(max_raw > 0 and max_raw % BLOCK == 0, "invalid RAW chunk limit")
         chunks = []                      # (type, first_block, blocks)
         pos = 0
-        for data, hole in data_ranges(fd):
+        forced = []
+        if size == DISK_BYTES:
+            start = ROOT[0] * BLOCK
+            forced.append((start, start + 2**22 + BLOCK))
+        for data, hole in heapq.merge(data_ranges(fd), forced):
             data, hole = data // BLOCK * BLOCK, min(-(-hole // BLOCK) * BLOCK, size)
             if data < pos:               # overlap after rounding to blocks
                 data = pos
@@ -198,6 +224,41 @@ def write_simg(img, out, max_raw=64 * 2**20):
     return chunks
 
 
+def sparse_hashes(path):
+    """Hash both transport bytes and expanded contents without writing an image."""
+    packed, expanded = hashlib.sha256(), hashlib.sha256()
+    zeros = bytes(1024 * 1024)
+    prefix = ROOT[0] * BLOCK
+    with path.open("rb") as f:
+        def read(n):
+            buf = f.read(n)
+            require(len(buf) == n, "truncated sparse image")
+            packed.update(buf)
+            return buf
+
+        header = struct.unpack("<IHHHHIIII", read(28))
+        require(header[:7] == (SPARSE_MAGIC, 1, 0, 28, 12, BLOCK, DISK_BLOCKS)
+                and 0 < header[7] <= DISK_BLOCKS and header[8] == 0, "unexpected sparse header")
+        pos = 0
+        for _ in range(header[7]):
+            kind, reserved, count, total = struct.unpack("<HHII", read(12))
+            size = count * BLOCK
+            require(not reserved and size and pos + size <= DISK_BYTES, "invalid sparse range")
+            if kind == CHUNK_RAW:
+                require(total == 12 + size, "invalid RAW size")
+            else:
+                require(kind == CHUNK_DONT_CARE and total == 12, "unexpected sparse chunk")
+                require(pos + size <= prefix or pos >= prefix + 2**22 + BLOCK,
+                        "sparse hole could retain a LUKS header")
+            pos += size
+            while size:
+                n = min(size, len(zeros))
+                expanded.update(read(n) if kind == CHUNK_RAW else zeros[:n])
+                size -= n
+        require(pos == DISK_BYTES and not f.read(1), "sparse image length mismatch")
+    return packed.hexdigest(), expanded.hexdigest()
+
+
 def chunk_sums(path):
     """sha256 per 64 MiB chunk; all-hole chunks are hashed as zeros without reading."""
     lines = []
@@ -207,13 +268,16 @@ def chunk_sums(path):
             start = n * CHUNK
             try:
                 data = os.lseek(fd, start, os.SEEK_DATA)
-            except OSError:
+            except OSError as exc:
+                if exc.errno != errno.ENXIO:
+                    raise
                 data = DISK_BYTES
             if data >= start + CHUNK:
                 lines.append(f"{n} {ZERO_CHUNK}")
                 continue
-            f.seek(start)
-            lines.append(f"{n} {hashlib.sha256(f.read(CHUNK)).hexdigest()}")
+            chunk = os.pread(fd, CHUNK, start)
+            require(len(chunk) == CHUNK, f"short read in chunk {n}")
+            lines.append(f"{n} {hashlib.sha256(chunk).hexdigest()}")
     return "\n".join(lines) + "\n"
 
 
@@ -304,6 +368,7 @@ def main():
     g.add_argument("--geometry", action="store_true")
     g.add_argument("--bytes", action="store_true")
     g.add_argument("--assemble", nargs=3, type=Path, metavar=("DONOR", "ROOT", "NEW"))
+    g.add_argument("--repair-probes", type=Path, metavar="IMG")
     g.add_argument("--verify", type=Path, metavar="IMG")
     g.add_argument("--simg", nargs=2, type=Path, metavar=("IMG", "OUT"),
                    help="sparse image with RAW/DONT_CARE chunks only (no FILL)")
@@ -312,6 +377,9 @@ def main():
         print(BOOT_ID, ROOT_ID, ROOT_FS_BLOCKS)
     elif a.bytes:
         print(DISK_BYTES)
+    elif a.repair_probes:
+        for probe in repair_probes(a.repair_probes):
+            print(*probe)
     elif a.simg:
         chunks = write_simg(*a.simg)
         raw = sum(b for k, _, b in chunks if k == CHUNK_RAW) * BLOCK

@@ -234,11 +234,15 @@ def read_cpio(raw):
     while True:
         require(raw[at:at + 6] == b"070701", "not a newc archive")
         field = [int(raw[at + 6 + 8 * n:at + 14 + 8 * n], 16) for n in range(13)]
+        require(field[11] >= 2 and at + 110 + field[11] <= len(raw), "invalid cpio name size")
+        require(raw[at + 109 + field[11]] == 0, "unterminated cpio name")
         name = raw[at + 110:at + 109 + field[11]].decode()
+        require("\0" not in name and not set(name.split("/")) & {"", ".", ".."}, "noncanonical cpio path")
         start = at + 110 + field[11]
         start += -start % 4
         at = start + field[6]
         at += -at % 4
+        require(at <= len(raw), "truncated cpio entry")
         if name == "TRAILER!!!":
             require(not raw[at:].strip(b"\0"), "more than one archive in the ramdisk")
             return tree
@@ -277,8 +281,9 @@ def check(vendor, init):
     names = {Path(n).name for n in tree}
     for name in (*(f"usr/bin/{p}" for p in PROGRAMS), UDEVD, "usr/lib/ld-musl-aarch64.so.1", "etc/unl0kr.conf"):
         require(name in tree, f"vendor_boot has no {name}")
-    for name, path in (("early", "ryu/early"), ("lib.sh", "ryu/lib.sh")):
-        require(tree[path][1] == (HERE / name).read_bytes(), f"{path} differs from the source")
+    for name, path, mode in (("early", "ryu/early", 0o755), ("lib.sh", "ryu/lib.sh", 0o644),
+                             ("unl0kr.conf", "etc/unl0kr.conf", 0o644)):
+        require(tree.get(path) == (stat.S_IFREG | mode, (HERE / name).read_bytes()), f"{path} differs from the source")
     for name in FORBIDDEN:
         require(name not in names, f"vendor_boot contains {name}")
     listed = tree["ryu/modules"][1].decode().split()
