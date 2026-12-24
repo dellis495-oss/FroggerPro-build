@@ -1,4 +1,5 @@
 """Offline unit tests for the RyuKaeru NetHunter Pro build configuration."""
+import hashlib
 import types
 import runpy
 import ctypes
@@ -753,6 +754,7 @@ class NetHunterTests(unittest.TestCase):
             files = (
                 "usr/bin/kaeru-keyboard",
                 "usr/bin/kaeru-keyboard-session",
+                "usr/share/kaeru-keyboard/kaeru-keyboard.svg",
                 "usr/share/kaeru-keyboard/words.tsv",
                 "usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.desktop",
                 "usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.service",
@@ -789,6 +791,46 @@ class NetHunterTests(unittest.TestCase):
             )
             self.assertNotEqual(plain.returncode, 0)
             self.assertNotIn("KaeruKeyboard", plain.stderr)
+
+    def test_ryu_gestures(self):
+        cfg = FB / "nethunter-ryu"
+        hook = (cfg / "customize.sh").read_text()
+        inputs = (cfg / "inputs.sh").read_text()
+        build = (FB / "combined-build-only.sh").read_text()
+        self.assertIn("RYU_GESTURES", build.split("export TOP", 1)[1].splitlines()[0])
+        self.assertIn('(( plain )) || req_files+=("$KAERU_KEYBOARD/SHA256SUMS" "$RYU_GESTURES/SHA256SUMS")', build)
+        self.assertIn('copy_tree "$WORK/ryu-gestures" "$r"', hook)
+        self.assertIn(" /usr/bin/ryu-gestures ", hook)
+        self.assertIn('(( PLAIN )) || systemctl --root="$r" --global enable ryu-gestures.service', hook)
+        self.assertIn("--transform='s|^|ryu-gestures/|'", inputs)
+        self.assertEqual(inputs.count("        check_ryu_gestures\n"), 2)  # --check and --transfer
+        # The switch lives in RyuHeart, which reloads the running service.
+        app = (BASE / "apps/ryu-control.py").read_text()
+        self.assertIn('title="Navigation gestures"', app)
+        self.assertIn('"ryu-gestures.service"', app)
+
+        # Run the real check function: missing stage, wrong checksum, good stage, plain build.
+        function = inputs[inputs.index("RYU_GESTURES_FILES=("):inputs.index("# Optional verified v3 ryu-voice")]
+
+        def check(stage, plain="0"):
+            return subprocess.run(["bash", "-euo", "pipefail", "-c", function + "\ncheck_ryu_gestures"],
+                                  env={**os.environ, "RYU_GESTURES": str(stage), "RYU_PLAIN": plain},
+                                  capture_output=True, text=True)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "stage"
+            self.assertIn("Missing ryu-gestures stage", check(stage).stderr)
+            self.assertEqual(check(stage, "1").returncode, 0)
+            files = ("usr/bin/ryu-gestures", "usr/lib/systemd/user/ryu-gestures.service")
+            for name in files:
+                (stage / name).parent.mkdir(parents=True, exist_ok=True)
+                (stage / name).write_bytes(b"x")
+            (stage / "SHA256SUMS").write_text("0" * 64 + "  usr/bin/ryu-gestures\n")
+            self.assertIn("SHA256SUMS mismatch", check(stage).stderr)
+            digest = hashlib.sha256(b"x").hexdigest()
+            (stage / "SHA256SUMS").write_text("".join(f"{digest}  {name}\n" for name in files))
+            good = check(stage)
+            self.assertEqual(good.returncode, 0, good.stderr)
 
 
     def test_call_audio_and_voice_fixes(self):

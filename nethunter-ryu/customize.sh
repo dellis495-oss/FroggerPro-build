@@ -102,9 +102,10 @@ ln -sfn /etc/acdbdata "$r/var/lib/ryu-audio/dsproot/acdb"
 # NetHunter Pro overlay: Kali MOTD suppression.
 copy "$WORK/overlays/kali-motd/disable-minimal-warning" \
     etc/kali-motd/disable-minimal-warning
-# KaeruKeyboard on-screen keyboard (RyuKaeru builds; plain keeps phosh-osk-stevia).
+# KaeruKeyboard on-screen keyboard and navigation gestures (RyuKaeru builds; plain keeps phosh-osk-stevia).
 if (( ! PLAIN )); then
     copy_tree "$WORK/kaeru-keyboard" "$r"
+    copy_tree "$WORK/ryu-gestures" "$r"
 fi
 
 # The image has basic NetHunter. RyuHeart > Packages > Everything adds the full toolset on
@@ -250,7 +251,7 @@ for exe in /sbin/init /usr/bin/phoc /usr/bin/phosh-session /usr/bin/gnome-sessio
 done
 if [ "$PLAIN" = 0 ]; then
     for exe in /usr/bin/ryu-control /usr/bin/ryukaeru-tools \
-               /usr/bin/kaeru-keyboard /usr/bin/kaeru-keyboard-session \
+               /usr/bin/kaeru-keyboard /usr/bin/kaeru-keyboard-session /usr/bin/ryu-gestures \
                /usr/bin/kaeru-files /usr/bin/kaeru-assistant /usr/libexec/kaeru-vault \
                /usr/bin/llama-completion; do
         test -x "$exe" || { echo "Missing $exe" >&2; exit 1; }
@@ -441,6 +442,8 @@ systemctl --root="$r" enable rmtfs.service tqftpserv.service ModemManager.servic
 systemctl --root="$r" enable ryu-reboot-marker.service
 systemctl --root="$r" add-wants sysinit.target hexagonrpcd.service
 systemctl --root="$r" --global enable ryu-call-audio.service
+# RyuHeart > Hardware > Gestures turns these off per user.
+(( PLAIN )) || systemctl --root="$r" --global enable ryu-gestures.service
 systemctl --root="$r" set-default graphical.target
 # Record what starts at boot, for review after each build.
 systemctl --root="$r" list-unit-files --state=enabled --no-legend --no-pager \
