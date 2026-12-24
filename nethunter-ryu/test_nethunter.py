@@ -958,6 +958,11 @@ class NetHunterTests(unittest.TestCase):
                 self.assertIn("-d 101 -i CODEC_DMA-LPAIF_RXTX-TX-3 -dkv 0xA3000004", lines[-1])
 
 
+    def test_debian_leaves_boot_unmounted(self):
+        """--debian --layout=ryu_linux is accepted and packs the encrypting startup too."""
+        self.assertIn("/boot ext2 ro,nodev,nosuid,noexec,noauto,nofail 0 0",
+                      (FB / "debian-ryu/customize.sh").read_text())
+
     def test_ro_boot_allows_kali_themes(self):
         """/boot/grub is a folder on the root: a mount below /boot would make systemd mount /boot too."""
         hook = (FB / "nethunter-ryu/customize.sh").read_text()
