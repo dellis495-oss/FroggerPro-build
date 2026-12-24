@@ -32,7 +32,7 @@ PROGRAMS = ("busybox", "cryptsetup", "dmsetup", "losetup", "e2fsck", "resize2fs"
             "udevadm", "make-dynpart-mappings", "unl0kr")
 UDEVD = "usr/lib/systemd/systemd-udevd"
 # The applets early and lib.sh use. No telnet, nc, getty, login or httpd.
-APPLETS = ("ash blockdev cat cp dd grep head hexdump insmod kill killall killall5 mkdir mkfifo mount od poweroff reboot rm sed "
+APPLETS = ("ash blockdev cat cp dd grep head hexdump insmod kill killall mkdir mkfifo mount od poweroff reboot rm sed "
            "sleep sync tail timeout tr umount").split()
 DATA = ("usr/lib/udev/rules.d/10-dm.rules", "usr/lib/udev/rules.d/13-dm-disk.rules", "usr/lib/udev/rules.d/95-dm-notify.rules",
         "usr/lib/udev/rules.d/50-udev-default.rules", "usr/lib/udev/rules.d/60-evdev.rules",
