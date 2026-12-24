@@ -1,2 +1,3 @@
-/* FroggerPro: GNOME Console draws its first rows under the status bar; inset the terminal (3 rows + spare) */
-vte-terminal { padding-top: 60px; }
+/* FroggerPro: GNOME Console draws its first rows under the status bar; inset only Console's terminal (3 rows + spare) */
+kgx-terminal vte-terminal,
+window.kgx-window vte-terminal { padding-top: 60px; }

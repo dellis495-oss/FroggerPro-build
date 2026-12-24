@@ -157,6 +157,9 @@ class MobileTests(unittest.TestCase):
             repo = (root / "etc/flatpak/remotes.d/flathub.flatpakrepo").read_text()
             self.assertIn("Url=https://dl.flathub.org/repo/", repo)
             self.assertIn("GPGKey=", repo)
+            css = (root / "usr/share/ryukaeru/ryukaeru-gtk4.css").read_text()
+            for token in ("#0a0f14", "#121a24", "#161f2a", "#1f2d3e", "#3ddc84", "#f1f5f9", "#8c9bae"):
+                self.assertIn(token, css)
 
     def test_layout_consolidation_order_and_restore(self):
         layout = runpy.run_path(str(MOBILE / "ryu-layout"))

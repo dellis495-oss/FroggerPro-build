@@ -74,6 +74,17 @@ def installed_shortcuts(entries, lookup):
             yield name, info
 
 
+def app_store_subtitle(user_ns_path=Path("/proc/self/ns/user")):
+    return "Software and Flathub" if user_ns_path.exists() else "Install apps from Kali"
+
+
+def layout_result_message(result):
+    if result.returncode == 0:
+        return result.stdout.strip() or "Grid updated"
+    err = (result.stderr or result.stdout or "").strip().splitlines()
+    return err[-1] if err else "Could not update the grid"
+
+
 def battery_status():
     root = Path("/sys/class/power_supply/battery")
     try:
@@ -163,12 +174,21 @@ def main():
     import gi
     gi.require_version("Gtk", "4.0")
     gi.require_version("Adw", "1")
-    from gi.repository import Gtk, Adw, GLib, Gio
+    from gi.repository import Gtk, Adw, Gdk, GLib, Gio
 
     def activate(app):
         if app.get_active_window():
             app.get_active_window().present()
             return
+        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        css = Path("/usr/share/ryukaeru/ryukaeru-gtk4.css")
+        display = Gdk.Display.get_default()
+        if css.is_file() and display is not None:
+            provider = Gtk.CssProvider()
+            provider.load_from_path(str(css))
+            Gtk.StyleContext.add_provider_for_display(
+                display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
         win = Adw.ApplicationWindow(application=app, title="RyuKaeru Tools")
         win.set_default_size(350, 720)
         layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -229,7 +249,7 @@ def main():
                 grid.attach(button, i % 2, i // 2, 1, 1)
 
         if shutil.which("ryu-app-store"):
-            store = Adw.ActionRow(title="App store", subtitle="Software and Flathub", activatable=True)
+            store = Adw.ActionRow(title="App store", subtitle=app_store_subtitle(), activatable=True)
             store.add_prefix(Gtk.Image(icon_name="system-software-install-symbolic", pixel_size=26))
             store.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
             store.connect("activated", lambda *_: launch(["ryu-app-store"]))
@@ -276,7 +296,7 @@ def main():
                     try:
                         result = subprocess.run(["ryu-layout", action], text=True,
                             capture_output=True, timeout=20)
-                        message = result.stdout.strip() if result.returncode == 0 else "Could not update the grid"
+                        message = layout_result_message(result)
                     except (OSError, subprocess.TimeoutExpired) as exc:
                         message = str(exc)
                     GLib.idle_add(done, message)
@@ -336,6 +356,7 @@ def main():
         def copy():
             buf = output.get_buffer()
             win.get_clipboard().set(buf.get_text(*buf.get_bounds(), True))
+            toast.add_toast(Adw.Toast(title="Report copied"))
 
         actions = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
                               min_children_per_line=1, max_children_per_line=2)
