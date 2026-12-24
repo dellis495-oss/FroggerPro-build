@@ -69,6 +69,39 @@ ask() {
     if [[ ${answer,,} == y* ]]; then request; else say "Nothing installed."; fi
 }
 
+prepare_ro_boot() {
+    # /boot stays read-only (boot images live in boot_b/init_boot_b).
+    # Disable initramfs-tools writes and mount a tmpfs on /boot/grub so
+    # kali-themes.postinst succeeds without leaving /boot writable.
+    local conf=/etc/initramfs-tools/update-initramfs.conf rc=0
+    if [[ -f $conf ]]; then
+        if grep -q '^update_initramfs=' "$conf"; then
+            sed -i 's/^update_initramfs=.*/update_initramfs=no/' "$conf"
+        else
+            printf '\nupdate_initramfs=no\n' >> "$conf"
+        fi
+    else
+        install -Dm644 /dev/stdin "$conf" <<'INITRAMFS'
+update_initramfs=no
+backup_initramfs=no
+INITRAMFS
+    fi
+    if ! mountpoint -q /boot/grub 2>/dev/null; then
+        if [[ ! -d /boot/grub ]] && mountpoint -q /boot 2>/dev/null; then
+            mount -o remount,rw /boot
+            mkdir -p /boot/grub || rc=$?
+            mount -o remount,ro /boot
+            (( rc == 0 )) || return "$rc"
+        else
+            mkdir -p /boot/grub
+        fi
+        mount -t tmpfs -o mode=0755,size=16M,nodev,nosuid,noexec tmpfs /boot/grub
+    fi
+    if [[ -w /etc/fstab ]] && ! grep -qE '^[^#]*[[:space:]]+/boot/grub[[:space:]]' /etc/fstab; then
+        printf 'tmpfs /boot/grub tmpfs mode=0755,size=16M,nodev,nosuid,noexec,nofail,x-systemd.requires-mounts-for=/boot 0 0\n' >> /etc/fstab
+    fi
+}
+
 run() {
     [[ $EUID == 0 ]] || fail "run is for $UNIT; use: kali-full-tools install"
     [[ -e $STATE/requested ]] || exit 0
@@ -93,6 +126,7 @@ run() {
     while read -r unit; do ln -sfn /dev/null "/etc/systemd/system/$unit"; done < "$STATE/masked"
 
     say "== $(date '+%F %T') Preparing"
+    prepare_ro_boot
     # Repairs an interrupted run. Unlike apt, dpkg does not wait for another package manager.
     local try
     for try in {1..20}; do

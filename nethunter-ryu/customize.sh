@@ -204,8 +204,13 @@ fi
 install -d "$r/usr/local/share/applications"
 sed 's/^Name=hijacker$/Name=Hijacker/' "$r/usr/share/applications/hijacker.desktop" \
     > "$r/usr/local/share/applications/hijacker.desktop"
-printf 'UUID=%s / ext4 defaults 0 1\nUUID=%s /boot ext2 ro,nodev,nosuid,noexec 0 2\n' \
+printf 'UUID=%s / ext4 defaults 0 1\nUUID=%s /boot ext2 ro,nodev,nosuid,noexec 0 2\ntmpfs /boot/grub tmpfs mode=0755,size=16M,nodev,nosuid,noexec,nofail,x-systemd.requires-mounts-for=/boot 0 0\n' \
     "$ROOT_ID" "$BOOT_ID" > "$r/etc/fstab"
+# Boot images live in Android partitions (boot_b/init_boot_b), and /boot stays read-only.
+install -Dm644 /dev/stdin "$r/etc/initramfs-tools/update-initramfs.conf" <<'INITRAMFS'
+update_initramfs=no
+backup_initramfs=no
+INITRAMFS
 
 chroot "$r" /bin/sh -eu <<'GUEST'
 test "$(dpkg --print-architecture)" = arm64

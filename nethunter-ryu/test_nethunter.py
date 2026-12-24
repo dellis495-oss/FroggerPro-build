@@ -915,6 +915,38 @@ class NetHunterTests(unittest.TestCase):
                 self.assertIn("-d 101 -i CODEC_DMA-LPAIF_RXTX-TX-3 -dkv 0xA3000004", lines[-1])
 
 
+    def test_ro_boot_allows_kali_themes(self):
+        """/boot stays ro while /boot/grub uses tmpfs and update-initramfs is disabled."""
+        hook = (FB / "nethunter-ryu/customize.sh").read_text()
+        self.assertIn("UUID=%s /boot ext2 ro,nodev,nosuid,noexec 0 2", hook)
+        self.assertIn(
+            "tmpfs /boot/grub tmpfs mode=0755,size=16M,nodev,nosuid,noexec,nofail,x-systemd.requires-mounts-for=/boot 0 0",
+            hook,
+        )
+        self.assertIn("$r/etc/initramfs-tools/update-initramfs.conf", hook)
+        self.assertIn("update_initramfs=no", hook)
+        kft = (FB / "nethunter-ryu/tools/kali-full-tools").read_text()
+        subprocess.run(["bash", "-n", FB / "nethunter-ryu/tools/kali-full-tools"], check=True)
+        self.assertIn("prepare_ro_boot", kft)
+        self.assertIn("mount -o remount,rw /boot", kft)
+        self.assertIn("mount -o remount,ro /boot", kft)
+        self.assertIn("mount -t tmpfs -o mode=0755,size=16M,nodev,nosuid,noexec tmpfs /boot/grub", kft)
+        self.assertIn("update_initramfs=no", kft)
+        # ensure_boot_grub_dir creates /grub cleanly on an ext2 filesystem and stays idempotent.
+        sys.path.insert(0, str(FB))
+        import ryu_linux_layout as layout
+        if shutil.which("mkfs.ext2") and shutil.which("debugfs") and shutil.which("e2fsck"):
+            with tempfile.TemporaryDirectory() as tmp:
+                bootfs = Path(tmp) / "boot.ext2"
+                bootfs.write_bytes(bytes(4 * 2**20))
+                subprocess.run(["mkfs.ext2", "-q", "-F", str(bootfs)], check=True)
+                layout.ensure_boot_grub_dir(bootfs)
+                layout.ensure_boot_grub_dir(bootfs)  # idempotent
+                stat = subprocess.run(["debugfs", "-R", "stat grub", str(bootfs)],
+                                      capture_output=True, text=True, check=True)
+                self.assertIn("Type: directory", stat.stdout)
+                subprocess.run(["e2fsck", "-fn", str(bootfs)], check=True, stdout=subprocess.DEVNULL)
+
 
 if __name__ == "__main__":
     unittest.main()

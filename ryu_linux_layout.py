@@ -198,6 +198,15 @@ def chunk_sums(path):
     return "\n".join(lines) + "\n"
 
 
+def ensure_boot_grub_dir(bootfs):
+    """Ensure /grub exists in pmOS_boot so /etc/fstab can mount tmpfs on /boot/grub while /boot stays ro."""
+    stat = subprocess.run(["debugfs", "-R", "stat grub", str(bootfs)],
+                          capture_output=True, text=True, check=True)
+    if "File not found" in stat.stderr or "File not found" in stat.stdout:
+        subprocess.run(["debugfs", "-w", "-R", "mkdir grub", str(bootfs)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def assemble(donor, root, new):
     require(root.stat().st_size == ROOT_BLOCKS * BLOCK, f"root must be {ROOT_BLOCKS} blocks")
     with root.open("rb") as r:
@@ -220,6 +229,8 @@ def assemble(donor, root, new):
             require(label == b"pmOS_boot", "donor p1 is not pmOS_boot")
         subprocess.run(["e2fsck", "-fn", str(bootfs)], check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["tune2fs", "-U", BOOT_ID, str(bootfs)], check=True, stdout=subprocess.DEVNULL)
+        ensure_boot_grub_dir(bootfs)
+        subprocess.run(["e2fsck", "-fn", str(bootfs)], check=True, stdout=subprocess.DEVNULL)
         start, end = gpt_tables(uuid.uuid5(uuid.NAMESPACE_URL, "froggerpro:ryu_linux"))
         with new.open("xb+") as out, bootfs.open("rb") as b, root.open("rb") as r:
             out.truncate(DISK_BYTES)
