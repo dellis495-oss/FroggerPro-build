@@ -56,7 +56,8 @@ class NetHunterTests(unittest.TestCase):
             self.assertIn("nethunter.desktop", schema)
             self.assertIn("org.gnome.Nautilus.desktop", schema)
             self.assertIn("[mobi.phosh.shell]", schema)
-            self.assertIn("[org.gnome.desktop.session:Phosh]\nidle-delay=0", schema)
+            self.assertIn("[org.gnome.desktop.session:Phosh]\nidle-delay=120", schema)
+            self.assertIn("[org.gnome.desktop.screensaver:Phosh]\nlock-enabled=true\nlock-delay=0", schema)
             self.assertIn("\nambient-enabled=false\n", schema)  # the light sensor reads 0 lux
             for source in ("ac", "battery"):
                 self.assertIn(f"sleep-inactive-{source}-type='nothing'", schema)
@@ -98,7 +99,7 @@ class NetHunterTests(unittest.TestCase):
                 if path.is_file():
                     self.assertNotRegex(path.read_text().lower(), r"kaeru|ryu", str(path))
             schema = (root / "usr/share/glib-2.0/schemas/99_froggerpro.gschema.override").read_text()
-            for need in ("idle-delay=0", "ambient-enabled=false", "power-button-action='nothing'", "power-static=['']"):
+            for need in ("idle-delay=120", "[org.gnome.desktop.screensaver:Phosh]\nlock-enabled=true\nlock-delay=0", "ambient-enabled=false", "power-button-action='nothing'", "power-static=['']"):
                 self.assertIn(need, schema)
         script = FB / "combined-build-only.sh"
         plan = subprocess.run(["bash", script, "--nethunter", "--plain"], text=True, capture_output=True)
@@ -958,18 +959,27 @@ class NetHunterTests(unittest.TestCase):
 
 
     def test_ro_boot_allows_kali_themes(self):
-        """/boot stays ro while /boot/grub uses tmpfs and update-initramfs is disabled."""
+        """/boot/grub is a folder on the root: a mount below /boot would make systemd mount /boot too."""
         hook = (FB / "nethunter-ryu/customize.sh").read_text()
-        self.assertIn("UUID=%s /boot ext2 ro,nodev,nosuid,noexec 0 2", hook)
-        self.assertIn(
-            "tmpfs /boot/grub tmpfs mode=0755,size=16M,nodev,nosuid,noexec,nofail,x-systemd.requires-mounts-for=/boot 0 0",
-            hook,
-        )
+        # Unsigned and not needed to start: only mounted by hand.
+        self.assertIn("UUID=%s /boot ext2 ro,nodev,nosuid,noexec,noauto,nofail 0 0", hook)
+        self.assertIn('install -d "$r/boot/grub"', hook)
+        self.assertNotIn("tmpfs /boot/grub", hook)
         self.assertIn("$r/etc/initramfs-tools/update-initramfs.conf", hook)
         self.assertIn("update_initramfs=no", hook)
         kft = (FB / "nethunter-ryu/tools/kali-full-tools").read_text()
         subprocess.run(["bash", "-n", FB / "nethunter-ryu/tools/kali-full-tools"], check=True)
         self.assertIn("prepare_ro_boot", kft)
+        prepare = kft[kft.index("prepare_ro_boot() {"):kft.index("\n}\n", kft.index("prepare_ro_boot() {")) + 3]
+        with tempfile.TemporaryDirectory() as tmp:
+            moved = prepare.replace("/boot", f"{tmp}/boot").replace("/etc/", f"{tmp}/etc/")
+            fstab = Path(tmp) / "etc/fstab"
+            fstab.parent.mkdir()
+            fstab.write_text("root\n")
+            subprocess.run(["bash", "-euc", 'mount() { echo "mount $*"; exit 9; }\nmountpoint() { return 1; }\n'
+                            + moved + "prepare_ro_boot"], check=True)
+            self.assertTrue((Path(tmp) / "boot/grub").is_dir())
+            self.assertEqual(fstab.read_text(), "root\n")
         self.assertIn("mount -o remount,rw /boot", kft)
         self.assertIn("mount -o remount,ro /boot", kft)
         self.assertIn("mount -t tmpfs -o mode=0755,size=16M,nodev,nosuid,noexec tmpfs /boot/grub", kft)

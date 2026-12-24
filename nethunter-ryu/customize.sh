@@ -229,7 +229,10 @@ Hidden=true
 NoDisplay=true
 HIDE
 done < "$WORK/tools/hidden-desktops"
-printf 'UUID=%s / ext4 defaults 0 1\nUUID=%s /boot ext2 ro,nodev,nosuid,noexec 0 2\ntmpfs /boot/grub tmpfs mode=0755,size=16M,nodev,nosuid,noexec,nofail,x-systemd.requires-mounts-for=/boot 0 0\n' \
+# pmOS_boot is unsigned and startup does not use it, so it is only mounted by hand.
+# Nothing may be mounted below it: systemd would then mount it as well. kali-themes writes to /boot/grub.
+install -d "$r/boot/grub"
+printf 'UUID=%s / ext4 defaults 0 1\nUUID=%s /boot ext2 ro,nodev,nosuid,noexec,noauto,nofail 0 0\n' \
     "$ROOT_ID" "$BOOT_ID" > "$r/etc/fstab"
 # Boot images live in Android partitions (boot_b/init_boot_b), and /boot stays read-only.
 install -Dm644 /dev/stdin "$r/etc/initramfs-tools/update-initramfs.conf" <<'INITRAMFS'
@@ -291,7 +294,8 @@ install -d /etc/dconf/db/local.d
 dconf update
 test -s /etc/dconf/db/local
 export GSETTINGS_BACKEND=memory XDG_CURRENT_DESKTOP=Phosh:GNOME
-test "$(gsettings get org.gnome.desktop.session idle-delay)" = "uint32 0"
+test "$(gsettings get org.gnome.desktop.session idle-delay)" = "uint32 120"
+test "$(gsettings get org.gnome.desktop.screensaver lock-enabled)" = "true"
 for source in battery ac; do
     test "$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-$source-type)" = "'nothing'"
 done

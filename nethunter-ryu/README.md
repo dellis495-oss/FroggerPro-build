@@ -47,9 +47,9 @@ the solo image (`solo/build-solo.py`). The password is still chosen at build tim
 
 Phosh uses VT 1 on seat0. The ryu user manager persists across USB SSH
 disconnects. LightDM should remain disabled while phosh.service owns the display.
-The phone defaults to no idle dimming, blanking or automatic suspend on AC or
-battery. Lock manually before leaving the phone unattended. These defaults
-increase battery use with the display on. Per-user settings override image defaults.
+The screen turns off and locks after 2 minutes without use. It does not dim first, and the
+phone does not suspend on AC or battery. The disk stays unlocked until the phone is turned
+off. Per-user settings override image defaults.
 Automatic brightness is off because the light sensor reads 0 lux, which held the screen near 12%.
 
 To distinguish a reboot from a shell restart, compare the boot ID in

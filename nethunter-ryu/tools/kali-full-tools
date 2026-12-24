@@ -86,6 +86,8 @@ update_initramfs=no
 backup_initramfs=no
 INITRAMFS
     fi
+    # Images that leave /boot unmounted: an ordinary folder will do.
+    if ! mountpoint -q /boot 2>/dev/null; then mkdir -p /boot/grub; return; fi
     if ! mountpoint -q /boot/grub 2>/dev/null; then
         if [[ ! -d /boot/grub ]] && mountpoint -q /boot 2>/dev/null; then
             mount -o remount,rw /boot
