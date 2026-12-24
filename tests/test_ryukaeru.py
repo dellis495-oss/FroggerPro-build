@@ -458,6 +458,70 @@ esac
         self.assertTrue(decoy.exists())
         self.assertEqual([r.exists() for r in runs], [True, True, False])
 
+    def test_clean_images_goes_by_build_stamp_not_folder_date(self):
+        # Moving the workspace gave old runs a new date; the newest build was then up for deletion.
+        old, middle, new = [self.bundle(stamp + "-aaaaaa", age=age).parent for stamp, age in (
+            ("20261218T032534Z", 0), ("20261224T065800Z", 200), ("20261224T082544Z", 300))]
+        odd = [self.bundle(name, age=900).parent for name in ("20261341T250000Z-aaaaaa", "20260230T010101Z-aaaaaa", "copy")]
+        result = self.run_it("clean", "images")
+        self.assertIn("delete 1 slot B run(s)", result.stdout)
+        self.assertIn(str(old), result.stdout)
+        for path in (middle, new, *odd):
+            self.assertNotIn(str(path), result.stdout)
+        self.assertEqual(self.run_it("clean", "images", "--go", answer="DELETE 1").returncode, 0)
+        self.assertEqual([p.exists() for p in (old, middle, new, *odd)], [False] + [True] * 5)
+
+    def test_clean_partial_keeps_what_someone_may_want(self):
+        builds = self.fb / "local-builds"
+        def run(letter, *files, stamp="20261218T010101Z"):
+            path = builds / f"RyuKaeru-FroggerPro-{stamp}-{letter * 6}"
+            for name in ("build.log", *files):
+                (path / name).parent.mkdir(parents=True, exist_ok=True)
+                (path / name).write_text("x")
+            return path
+        empty = run("a")
+        cut = run("b", "nethunter.partial/boot.img")
+        kept = {run("c", "RyuKaeruOS-1.0.5-FroggerPro.zip"): "holds an OTA or apps",
+                run("d", "apps/latest.json"): "holds an OTA or apps",
+                run("e", "nethunter/ryu-linux-rootfs.img"): "holds a root filesystem",
+                run("f", "nethunter.partial/ryu_linux.img"): "holds a root filesystem",
+                run("g", "nethunter.corrupt-root/boot.img"): "holds a root filesystem"}
+        bad = run("h", stamp="20261399T010101Z")
+        result = self.run_it("clean", "partial")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("delete 2 slot B run(s)", result.stdout)
+        self.assertIn("Kept: 5", result.stdout)
+        for path, why in kept.items():
+            self.assertIn(f"{path}  kept: {why}", result.stdout)
+        self.assertNotIn(str(bad), result.stdout)
+        self.assertIn("2 partial run(s)", self.run_it("status").stdout)
+        self.assertEqual(self.run_it("clean", "partial", "--go", answer="DELETE 2").returncode, 0)
+        self.assertEqual([p.exists() for p in (empty, cut, bad, *kept)], [False, False] + [True] * 6)
+        result = self.run_it("clean", "partial")
+        self.assertIn("Kept: 5", result.stdout)
+        self.assertIn("Nothing to delete", result.stdout)
+
+    def test_clean_out_names_the_tools_it_removes(self):
+        result = self.run_it("clean", "out").stdout
+        self.assertIn("avbtool and lpmake", result)
+        self.assertIn("every flash stops", result)
+
+    def test_menu_newest_label_matches_the_default_image(self):
+        # Folder dates say OLD, the checksum files say NEW, as after a move.
+        old, new = self.bundle("OLD", age=100), self.bundle("NEW", age=50)
+        os.utime(old, (1e9, 1e9))
+        os.utime(new, (1e9 - 500, 1e9 - 500))
+        def labels():
+            shown = self.run_it("menu", "--check", answer="2\n2\n0\n0").stdout
+            return [line for line in shown.splitlines() if "RyuKaeru-FroggerPro-" in line]
+        lines = labels()
+        self.assertIn("-NEW ", lines[0])
+        self.assertIn("[newest]", lines[0])
+        self.assertNotIn("[newest]", lines[1])
+        # The default pick is an old-layout image that this menu cannot offer: label nothing.
+        self.bundle("SUPER", layout="super", age=0)
+        self.assertNotIn("[newest]", "".join(labels()))
+
     def test_publish_uploads_only_what_is_built(self):
         self.release("1.0.6", "new", "1.0.5", "old")
         result = self.run_it("publish", "rom", "--go", answer="PUBLISH ROM 1.0.6")
