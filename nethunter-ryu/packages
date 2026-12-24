@@ -17,4 +17,5 @@ gir1.2-vte-3.91 man-db
 podman crun netavark aardvark-dns fuse-overlayfs
 rmtfs tqftpserv qrtr-tools modemmanager libqmi-utils hexagonrpcd libssc-bin libssc2 iio-sensor-proxy
 gnome-calls chatty alsa-ucm-conf alsa-utils pipewire-pulse wireplumber python3-dbus bluez-tools
+python3-cryptography llama.cpp-tools shared-mime-info
 android-libbase android-libcutils android-liblog libtinyalsa2
