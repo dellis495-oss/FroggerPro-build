@@ -38,6 +38,7 @@ the solo image (`solo/build-solo.py`). The password is still chosen at build tim
 
 * `KALI_NH_PRO` defaults to `kali-nethunter-pro` next to the `android` folder, wherever the drive is mounted. Used read-only for `kali-archive-keyring.gpg` and `kali-motd`.
 * `KAERU_KEYBOARD` defaults to `kaeru-keyboard/stage-arm64` next to `android`. Verified by `SHA256SUMS` and registered as `Phosh-OSK` (priority 50) in RyuKaeru builds, with `phosh-osk-stevia` (priority 30) as crash fallback and `--plain` OSK.
+* `RYU_GESTURES` defaults to `ryu-gestures/stage-arm64` next to `android`. Verified by `SHA256SUMS` and enabled for every user in RyuKaeru builds: side-edge back, bottom-bar app switch and three-finger screenshot. RyuHeart > Hardware > Gestures turns them off.
 * Needs the 55 GiB `ryu_linux` layout: the full toolset does not fit the 2,869 MiB `--layout=super` root. The build enforces at least 256 MiB free in the root.
 * mmdebstrap builds the root in `RYU_BOOTSTRAP_TMP` (default `/var/tmp`, disk-backed; it needs 16 GiB free). A tmpfs `/tmp` is too small, and the namespace's sub-UID must be able to write the directory.
 * Output lands in `frogger-build/local-builds/RyuKaeru-FroggerPro-<run>/nethunter/` so `--debian`, `--nethunter`, and `--alpine` never collide.

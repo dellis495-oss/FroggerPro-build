@@ -11,6 +11,7 @@ KAERU_KEYBOARD=${KAERU_KEYBOARD:-$(dirname "$(dirname "${TOP:-$(dirname "$(dirna
 KAERU_KB_FILES=(
     usr/bin/kaeru-keyboard
     usr/bin/kaeru-keyboard-session
+    usr/share/kaeru-keyboard/kaeru-keyboard.svg
     usr/share/kaeru-keyboard/words.tsv
     usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.desktop
     usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.service
@@ -23,6 +24,21 @@ check_kaeru_keyboard() {
         [[ -r $KAERU_KEYBOARD/$f ]] || { echo "Missing KaeruKeyboard input: $KAERU_KEYBOARD/$f" >&2; exit 1; }
     done
     (cd "$KAERU_KEYBOARD" && sha256sum -c --quiet SHA256SUMS) || { echo "SHA256SUMS mismatch in $KAERU_KEYBOARD" >&2; exit 1; }
+}
+# Prebuilt arm64 ryu-gestures stage (for RyuKaeru builds; skipped in plain builds).
+RYU_GESTURES=${RYU_GESTURES:-$(dirname "$(dirname "${TOP:-$(dirname "$(dirname "$CFG_DIR")")}")")/ryu-gestures/stage-arm64}
+RYU_GESTURES_FILES=(
+    usr/bin/ryu-gestures
+    usr/lib/systemd/user/ryu-gestures.service
+)
+check_ryu_gestures() {
+    [[ ${RYU_PLAIN:-0} == 0 ]] || return 0
+    [[ -d $RYU_GESTURES ]] || { echo "Missing ryu-gestures stage: $RYU_GESTURES" >&2; exit 1; }
+    [[ -r $RYU_GESTURES/SHA256SUMS ]] || { echo "Missing $RYU_GESTURES/SHA256SUMS" >&2; exit 1; }
+    for f in "${RYU_GESTURES_FILES[@]}"; do
+        [[ -r $RYU_GESTURES/$f ]] || { echo "Missing ryu-gestures input: $RYU_GESTURES/$f" >&2; exit 1; }
+    done
+    (cd "$RYU_GESTURES" && sha256sum -c --quiet SHA256SUMS) || { echo "SHA256SUMS mismatch in $RYU_GESTURES" >&2; exit 1; }
 }
 # Optional verified v3 ryu-voice arm64 override (overrides older slotb-hw/usr/local/bin/ryu-voice when present).
 RYU_VOICE_STAGE=${RYU_VOICE_STAGE:-$(dirname "$(dirname "${TOP:-$(dirname "$(dirname "$CFG_DIR")")}")")/ryu-voice-arm64}
@@ -64,6 +80,7 @@ fi
 case ${2:-} in
     --check)
         check_kaeru_keyboard
+        check_ryu_gestures
         check_ryu_voice_stage
         files=("${files[@]}")
         for ((i=0; i<${#files[@]}; ++i)); do
@@ -77,6 +94,7 @@ case ${2:-} in
         SLOTB_HW=$SLOTB_HW "$CFG_DIR/stage-slotb-hw.sh" --check >/dev/null ;;
     --transfer)
         check_kaeru_keyboard
+        check_ryu_gestures
         check_ryu_voice_stage
         SLOTB_HW=$SLOTB_HW "$CFG_DIR/stage-slotb-hw.sh" --check >/dev/null
         printf '%s  %s\n' "$FOSSFROG_SHA" "$CFG_DIR/fossfrog.gpg" | sha256sum -c --quiet
@@ -86,6 +104,8 @@ case ${2:-} in
         if [[ ${RYU_PLAIN:-0} == 0 ]]; then
             tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \
                 --transform='s|^|kaeru-keyboard/|' -C "$KAERU_KEYBOARD" "${KAERU_KB_FILES[@]}"
+            tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \
+                --transform='s|^|ryu-gestures/|' -C "$RYU_GESTURES" "${RYU_GESTURES_FILES[@]}"
         fi
         if [[ -d $RYU_VOICE_STAGE ]]; then
             tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \
