@@ -64,6 +64,17 @@ def remove_android_switch(root):
         L.require("not found" in run("debugfs", "-R", f"stat {path}", root), f"{path} still present")
 
 
+def refuse_encrypting(raw):
+    """Images whose root leaves room for a LUKS2 header start by encrypting the ryu_linux partition.
+
+    A solo phone keeps Linux in userdata, so that startup would never find it.
+    """
+    with raw.open("rb") as f:
+        f.seek(L.ROOT[0] * L.BLOCK + 1024 + 4)
+        blocks = int.from_bytes(f.read(4), "little")
+    L.require(blocks > L.ROOT_FS_BLOCKS, "this image encrypts itself on first start, which solo phones do not support yet")
+
+
 def product(src):
     """Name the solo bundle after what the source bundle says it is."""
     f = src / "PRODUCT.txt"
@@ -92,6 +103,7 @@ def main(argv):
         print("Plan only. Pass --build.")
         return
     L.require(raw.stat().st_size == L.DISK_BYTES, "source image has the wrong size")
+    refuse_encrypting(raw)
     old_root, old_len = L.ROOT[0] * L.BLOCK, L.ROOT_BLOCKS * L.BLOCK
     part = out.with_name(out.name + ".partial")
     L.require(not out.exists() and not part.exists(), f"{out} or its .partial exists")
