@@ -101,12 +101,27 @@ log() { :; }
 ui_show() { :; }
 ask_passphrase() { return 0; }
 first_start() { exit 99; }
+recover() { echo recover; }
 reencrypt() { echo "$1"; return 7; }
 unlock() { exit 98; }
 open_root fixture
 """
         result = self.run_shell(body)
-        self.assertEqual((result.returncode, result.stdout), (1, "--resume-only\n"))
+        self.assertEqual((result.returncode, result.stdout), (1, "recover\n--resume-only\n"))
+
+    def test_failed_recovery_stops_before_resuming(self):
+        result = self.run_shell("""
+root_state() { echo encrypting; }
+log() { :; }
+ui_show() { :; }
+ask_passphrase() { return 0; }
+first_start() { exit 99; }
+recover() { return 1; }
+reencrypt() { exit 97; }
+unlock() { exit 98; }
+open_root fixture
+""")
+        self.assertEqual(result.returncode, 1)
 
     def test_wrong_passphrase_retries_without_reenrollment(self):
         result = self.run_shell("""
