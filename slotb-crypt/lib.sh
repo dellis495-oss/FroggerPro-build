@@ -23,6 +23,8 @@ BRIGHTNESS=4000                                      # of 16383
 BACKLIGHT=/sys/class/backlight/panel0-backlight/brightness
 SUPPLIES=/sys/class/power_supply
 BOOTCONFIG=/proc/bootconfig
+CMDLINE=/proc/cmdline
+DRM_CLASS=/sys/class/drm
 P=
 UI_PID=
 WRONG=0
@@ -48,9 +50,29 @@ start_system() {
     log "system ready"
 }
 
+# insmod does not read /proc/cmdline for loadable module parameters (unlike modprobe).
+# Forward matching <module>.<param>=<value> tokens (notably msm_drm.dsi_display0=...).
 load_modules() {
+    dotted=
+    for tok in $(cat "$CMDLINE" 2>/dev/null); do
+        case "$tok" in *.*=*) dotted="$dotted $tok" ;; esac
+    done
     while read -r module; do
-        insmod "$module" || log "module failed: $module"
+        [ -n "$module" ] || continue
+        base=${module##*/}
+        base=${base%.ko}
+        case "$base" in
+            *-*) alt=$(printf '%s' "$base" | tr '-' '_') ;;
+            *)   alt=$base ;;
+        esac
+        set --
+        for tok in $dotted; do
+            case "$tok" in
+                "$base".*=*) set -- "$@" "${tok#*.}" ;;
+                "$alt".*=*)  set -- "$@" "${tok#*.}" ;;
+            esac
+        done
+        insmod "$module" "$@" || log "module failed: $module"
     done < "$1"
     log "modules loaded"
 }
@@ -62,10 +84,19 @@ start_udev() {
     log "udev ready"
 }
 
+# Qualcomm SDE registers Virtual (writeback) connectors before DSI-1 with status=connected.
+# unl0kr picks the first connected connector, so force Virtual connectors off until switch_root.
+set_virtual_connectors() {
+    for c in "$DRM_CLASS"/card*-Virtual-*/status; do
+        [ -w "$c" ] && echo "$1" > "$c" || :
+    done
+}
+
 wait_for_display() {
     n=0
     until [ -e /dev/dri/card0 ] || [ $n -ge 200 ]; do n=$((n + 1)); sleep 0.1; done
     [ -e /dev/dri/card0 ] || { log "no display after 20 s"; return 1; }
+    set_virtual_connectors off
     log "display ready"
     backlight $BRIGHTNESS
 }
@@ -409,6 +440,7 @@ map_android() {
 
 leave() {
     ui_stop
+    set_virtual_connectors detect
     udevadm settle --timeout=5 || :
     udevadm control --exit || :
     exec 7>&-

@@ -136,6 +136,44 @@ reencrypt --resume-only fixture
             self.assertEqual(result.returncode, 17, result.stderr)
 
 
+    def test_load_modules_forwards_cmdline_params_and_virtual_connectors_toggle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            cmdline = t / "cmdline"
+            cmdline.write_text(
+                "console=ttynull msm_drm.dsi_display0=qcom,mdss_dsi_rm69260_120hz_fhd_plus_dsc_vid_boe: "
+                "ufs_qcom.test=1 quiet\n"
+            )
+            mlist = t / "modules"
+            mlist.write_text("/usr/lib/modules/ufs-qcom.ko\n/usr/lib/modules/msm_drm.ko\n/usr/lib/modules/other.ko\n")
+            vdir = t / "drm/card0-Virtual-1"
+            vdir.mkdir(parents=True)
+            vstatus = vdir / "status"
+            vstatus.write_text("connected\n")
+            body = """
+CMDLINE=$1
+DRM_CLASS=$2
+log() { :; }
+insmod() { printf 'INSMOD:%s\n' "$*"; }
+load_modules "$3"
+set_virtual_connectors off
+printf 'AFTER_OFF:%s\n' "$(cat "$DRM_CLASS/card0-Virtual-1/status")"
+set_virtual_connectors detect
+printf 'AFTER_DETECT:%s\n' "$(cat "$DRM_CLASS/card0-Virtual-1/status")"
+"""
+            r = self.run_shell(body, str(cmdline), str(t / "drm"), str(mlist))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            lines = r.stdout.splitlines()
+            self.assertIn("INSMOD:/usr/lib/modules/ufs-qcom.ko test=1", lines)
+            self.assertIn(
+                "INSMOD:/usr/lib/modules/msm_drm.ko dsi_display0=qcom,mdss_dsi_rm69260_120hz_fhd_plus_dsc_vid_boe:",
+                lines,
+            )
+            self.assertIn("INSMOD:/usr/lib/modules/other.ko", lines)
+            self.assertIn("AFTER_OFF:off", lines)
+            self.assertIn("AFTER_DETECT:detect", lines)
+
+
 class Repair(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
