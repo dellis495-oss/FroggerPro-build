@@ -58,6 +58,16 @@ class CheckPublic(unittest.TestCase):
             if not dest.endswith("wigig.ini"):
                 self.assertTrue(problems({**GOOD, dest: b"x"}), dest)
 
+    def test_dictionary_skips_word_scan_only(self):
+        words_file = "usr/share/kaeru-keyboard/words.tsv"
+        self.assertEqual(problems({**GOOD, words_file: b"Ollie\t10\nreaps\t5\n"}, ["Ollie", "reaps"]), [])
+        self.assertTrue(problems({**GOOD, "etc/notes": b"Ollie\n"}, ["Ollie"]))
+        with tempfile.TemporaryDirectory() as tmp:
+            blob = b"v" * 300
+            (Path(tmp) / "secret.bin").write_bytes(blob)
+            vendor = check.digests([tmp])
+        self.assertTrue(problems({**GOOD, words_file: blob}, vendor=vendor))
+
     def test_no_slot(self):
         self.assertTrue(problems({k: v for k, v in GOOD.items() if "slot" not in k}))
 

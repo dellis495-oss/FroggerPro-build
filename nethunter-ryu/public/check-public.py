@@ -31,6 +31,9 @@ FORBIDDEN = [re.compile(p) for p in (
 )]
 # Open source files that the vendor tree or our own firmware folder also contains.
 OPEN = ("regulatory.db", "regulatory.db.p7s", "WCNSS_qcom_cfg.ini")
+# English wordlists can legitimately contain names/words from private-words.local;
+# they still undergo FORBIDDEN path and vendor SHA-256 checks.
+WORD_SCAN_SKIP = {"usr/share/kaeru-keyboard/words.tsv"}
 
 
 def digests(folders):
@@ -65,7 +68,8 @@ def problems(tar, words=(), vendor=None):
             found.append("dbus machine-id is set")
         if name == "etc/ryu-login-slot":
             slot = len(data) == 512 and data.startswith(b"RYU-LOGIN-") and member.mode & 0o777 == 0o600
-        found += [f"private text in {name}: {w.decode()}" for w in needles if w in data]
+        if name not in WORD_SCAN_SKIP:
+            found += [f"private text in {name}: {w.decode()}" for w in needles if w in data]
     if not slot:
         found.append("no usable login slot")
     if not users:
