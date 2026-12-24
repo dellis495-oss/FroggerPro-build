@@ -9,6 +9,7 @@
 #   --alpine          Latest Alpine / postmarketOS bundle under RYU_ROOT/images
 #   --ryu-dir DIR     Pin a bundle. Combine with a distro flag to require that OS.
 #   --check           Offline preflight only (default). No adb or fastboot calls.
+#   --slot-b-only     With --check, validate only the Slot B bundle (does not read Android out/).
 #   --flash           Enable device operations after preflight and require confirmation.
 #   --wipe            With --flash, erase Android userdata and metadata too.
 #   --debug           Use Android vendor_boot-debug.img.
@@ -21,8 +22,10 @@
 # Selection never falls back to another distro. Check the printed path before flashing.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT="$ROOT/out/target/product/FroggerPro"
+HOST_BIN="${RYU_HOST_BIN:-$ROOT/out/host/linux-x86/bin}"
 RYU_ROOT="${RYU_ROOT:-/run/media/reaper/FroggerPro/ryu-linux}"
 RYU_DIR=""
 DISTRO=auto
@@ -32,10 +35,10 @@ fail() { echo "PREFLIGHT FAIL: $*" >&2; exit 1; }
 ok()   { echo "  ok  $*"; }
 FB="$(command -v fastboot || echo "$ROOT/out/host/linux-x86/bin/fastboot")"
 ADB="$(command -v adb || echo "$ROOT/out/host/linux-x86/bin/adb")"
-AVB="$ROOT/out/host/linux-x86/bin/avbtool"
-LPMAKE="$ROOT/out/host/linux-x86/bin/lpmake"
+AVB="$HOST_BIN/avbtool"
+LPMAKE="$HOST_BIN/lpmake"
 
-DEBUG=0 WIPE=0 WITH_CHROOTS=0 BOOT_LINUX=0
+DEBUG=0 WIPE=0 WITH_CHROOTS=0 BOOT_LINUX=0 SLOT_B_ONLY=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --debian|--nethunter|--alpine)
@@ -48,6 +51,7 @@ while [ $# -gt 0 ]; do
         --wipe)         WIPE=1 ;;
         --with-chroots) WITH_CHROOTS=1 ;;
         --boot-linux)   BOOT_LINUX=1 ;;
+        --slot-b-only)  SLOT_B_ONLY=1 ;;
         --ryu-dir)
             [[ -z $RYU_DIR && -n ${2:-} && $2 != --* ]] || fail "Specify --ryu-dir DIR once"
             RYU_DIR=$2; shift ;;
@@ -62,9 +66,12 @@ if [[ $ACTION != flash && $WIPE == 1 ]]; then
     fail "--wipe requires --flash. Use --check alone for an offline preflight."
 fi
 (( ! (WITH_CHROOTS && BOOT_LINUX) )) || fail "--with-chroots needs Android slot A active"
-args=("$DISTRO" "$RYU_ROOT" "$ROOT/frogger-build/local-builds")
+if (( SLOT_B_ONLY )) && [[ $ACTION == flash ]]; then
+    fail "--slot-b-only is only valid with --check"
+fi
+args=("$DISTRO" "$RYU_ROOT" "$SCRIPT_DIR/local-builds")
 [[ -z $RYU_DIR ]] || args+=(--directory "$RYU_DIR")
-selection=$(python3 "$ROOT/frogger-build/dualboot_bundle.py" "${args[@]}") || exit 1
+selection=$(python3 "$SCRIPT_DIR/dualboot_bundle.py" "${args[@]}") || exit 1
 DISTRO=${selection%%$'\n'*}
 RYU_DIR=${selection#*$'\n'}
 case "$DISTRO" in
@@ -85,7 +92,7 @@ if [[ $LAYOUT == ryu_linux ]]; then
     (
         scratch=$(mktemp -d)
         trap 'rm -rf -- "$scratch"' EXIT
-        unpack=$ROOT/out/host/linux-x86/bin/unpack_bootimg
+        unpack=$HOST_BIN/unpack_bootimg
         "$unpack" --boot_img "$RYU_DIR/vendor_boot.img" --out "$scratch/vendor" >/dev/null
         "$unpack" --boot_img "$RYU_DIR/init_boot.img" --out "$scratch/init" >/dev/null
         shopt -s nullglob
@@ -102,28 +109,38 @@ if needs_password "$RYU_DIR"; then
     echo "  NOTE: no password in this image yet; --flash will refuse it until set-login.sh has run"
 fi
 
-echo "========================================================================"
-echo "  [1/3] Android Slot A Preflight (RyuKaeru)"
-echo "========================================================================"
-CHK_ARGS=(--check)
-[ "$DEBUG" -eq 1 ] && CHK_ARGS+=(--debug)
-"$ROOT/frogger-build/flash-lineage.sh" "${CHK_ARGS[@]}"
+if (( ! SLOT_B_ONLY )); then
+    echo "========================================================================"
+    echo "  [1/3] Android Slot A Preflight (RyuKaeru)"
+    echo "========================================================================"
+    CHK_ARGS=(--check)
+    [ "$DEBUG" -eq 1 ] && CHK_ARGS+=(--debug)
+    "$SCRIPT_DIR/flash-lineage.sh" "${CHK_ARGS[@]}"
+    echo
+fi
 
-echo
 echo "========================================================================"
 echo "  [2/3] $LINUX_NAME Slot B Preflight ($RYU_DIR)"
 echo "========================================================================"
-[ -x "$AVB" ]    || fail "avbtool missing ($AVB)"
-[ -x "$LPMAKE" ] || fail "lpmake missing ($LPMAKE)"
+[ -x "$AVB" ] || fail "avbtool missing ($AVB)"
+if (( ! SLOT_B_ONLY )); then
+    [ -x "$LPMAKE" ] || fail "lpmake missing ($LPMAKE)"
+fi
 
 rb_of() { "$AVB" info_image --image "$1" 2>/dev/null | sed -n 's/^ *Rollback Index: *//p' | head -n1; }
-RB_ANDROID="$(rb_of "$OUT/vbmeta.img")"
-[[ $RB_ANDROID =~ ^[1-9][0-9]*$ ]] || fail "Invalid Android rollback index"
 RB_RYU_VB="$(rb_of "$RYU_DIR/vbmeta.img")"
 RB_RYU_BOOT="$(rb_of "$RYU_DIR/boot.img")"
-[ "$RB_RYU_VB" = "$RB_ANDROID" ]   || fail "$LINUX_NAME vbmeta rollback ($RB_RYU_VB) != Android ($RB_ANDROID) — use a matching bundle"
-[ "$RB_RYU_BOOT" = "$RB_ANDROID" ] || fail "$LINUX_NAME boot rollback ($RB_RYU_BOOT) != Android ($RB_ANDROID) — use a matching bundle"
-ok "$LINUX_NAME rollback indexes match Android ROM ($RB_ANDROID)"
+[[ $RB_RYU_VB =~ ^[1-9][0-9]*$ ]] || fail "Invalid $LINUX_NAME vbmeta rollback index"
+[ "$RB_RYU_VB" = "$RB_RYU_BOOT" ] || fail "$LINUX_NAME boot rollback ($RB_RYU_BOOT) != vbmeta ($RB_RYU_VB)"
+if (( SLOT_B_ONLY )); then
+    ok "$LINUX_NAME rollback indexes consistent ($RB_RYU_VB; Slot A out/ not checked in --slot-b-only mode)"
+else
+    RB_ANDROID="$(rb_of "$OUT/vbmeta.img")"
+    [[ $RB_ANDROID =~ ^[1-9][0-9]*$ ]] || fail "Invalid Android rollback index"
+    [ "$RB_RYU_VB" = "$RB_ANDROID" ]   || fail "$LINUX_NAME vbmeta rollback ($RB_RYU_VB) != Android ($RB_ANDROID) — use a matching bundle"
+    [ "$RB_RYU_BOOT" = "$RB_ANDROID" ] || fail "$LINUX_NAME boot rollback ($RB_RYU_BOOT) != Android ($RB_ANDROID) — use a matching bundle"
+    ok "$LINUX_NAME rollback indexes match Android ROM ($RB_ANDROID)"
+fi
 
 RYU_VB_INFO="$("$AVB" info_image --image "$RYU_DIR/vbmeta.img" 2>/dev/null || true)"
 for desc in boot recovery vbmeta_system vbmeta_vendor dtbo init_boot pvmfw vendor_boot; do
@@ -133,6 +150,16 @@ done
 (cd "$RYU_DIR" && "$AVB" verify_image --image vbmeta.img --follow_chain_partitions >/dev/null 2>&1) \
     || fail "$LINUX_NAME AVB chain verification failed"
 ok "$LINUX_NAME AVB chain cryptographically verified (boot, recovery, vbmeta_system, vbmeta_vendor, dtbo, init_boot, pvmfw, vendor_boot)"
+
+if (( SLOT_B_ONLY )); then
+    if [[ $LAYOUT == ryu_linux ]]; then
+        [ "$(stat -c %s "$RYU_DIR/ryu_linux.img")" -eq "$RYU_LINUX_BYTES" ] || fail "ryu_linux.img is not $RYU_LINUX_GIB GiB"
+        [ -s "$RYU_DIR/ryu_linux.simg" ] || fail "missing ryu_linux.simg"
+    fi
+    echo
+    echo "Slot B preflight passed (read-only)."
+    exit 0
+fi
 
 echo
 echo "========================================================================"
