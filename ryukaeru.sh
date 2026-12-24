@@ -734,23 +734,74 @@ flash_both() {
     [[ $(bundle_layout) != ryu_linux ]] || { say "Next"; verify_steps; }
 }
 
+# One phone for every check here and for verify-ryu-linux.sh, which follows ANDROID_SERIAL.
+pick_phone() {
+    [[ $("$ADB" get-state 2>/dev/null) == device ]] || fail "No phone running Android over adb"
+    SERIAL=$("$ADB" get-serialno) || fail "adb could not identify the phone"
+    [[ -n $SERIAL && $SERIAL != unknown ]] || fail "adb could not identify the phone"
+    export ANDROID_SERIAL=$SERIAL
+}
+# Stop unless the phone's Linux root still starts like the image, or is blank (the bootloader has
+# dropped whole regions of a flash). The first start of Linux puts a LUKS2 header there, and so does
+# an encryption that was cut off. Reads every place where either copy of that header can be, and the
+# ext4 superblock. Only reads. There is deliberately no option to skip this.
+require_unstarted_linux() {
+    PYTHONDONTWRITEBYTECODE=1 python3 - "$FB" "$BUNDLE/ryu_linux.img" "$ADB" "$SERIAL" <<'PY' ||
+import io
+import subprocess
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import ryu_linux_layout as layout
+
+image, adb, serial = Path(sys.argv[2]), *sys.argv[3:]
+try:
+    _, (first, blocks, _) = layout.repair_probes(image)
+    size = blocks * layout.BLOCK
+    with image.open("rb") as f:
+        f.seek(first * layout.BLOCK)
+        want = f.read(size)
+    read = f"dd if=/dev/block/by-name/ryu_linux bs={layout.BLOCK} skip={first} count={blocks} 2>/dev/null"
+    phone = subprocess.run([adb, "-s", serial, "exec-out", f"su -c '{read}'"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, timeout=60)
+except (OSError, ValueError, subprocess.SubprocessError) as error:
+    sys.exit(f"Cannot compare the start of Linux: {error}")
+got = phone.stdout
+if phone.returncode or len(got) != size or len(want) != size:
+    sys.exit(f"The start of Linux on the phone could not be read ({len(got)} of {size} bytes). "
+             "Android must be running, with root allowed for Shell.")
+if layout.has_luks_header(io.BytesIO(got), 0):
+    sys.exit("Linux on the phone is already encrypted.")
+if got != want and any(got):
+    old, new = want[1024:2048], got[1024:2048]
+    if new != old and new[56:58] == b"\x53\xef":
+        sys.exit("Linux has already started, or another image is on the phone.")
+    sys.exit("The start of Linux on the phone is not from this image. It may be damaged. Do not repair it.")
+PY
+        fail "Verify stopped. Nothing on the phone was changed."
+}
 do_verify() {
     pick_bundle
     say "Plan: compare the phone's ryu_linux partition with $BUNDLE"
     echo "Needs Android running with adb and root. Run it before Linux starts for the first time:"
-    echo "Linux changes its own disk as soon as it runs, so a later check always reports differences."
+    echo "Linux encrypts its own disk the first time it runs. After that this refuses to go on."
     if (( ! REPAIR )); then
         dry_run_end
         hold_phone_lock
         require_phone_idle
+        pick_phone
+        require_unstarted_linux
         "$FB/verify-ryu-linux.sh" "$BUNDLE"
         return
     fi
-    echo "--repair REWRITES the differing chunks. If Linux has already started, that destroys it."
+    echo "--repair REWRITES the differing chunks. It refuses if Linux has already started, because that would destroy it."
     dry_run_end
     hold_phone_lock
     require_phone_idle
+    pick_phone
+    require_unstarted_linux
     confirm "REPAIR LINUX"
+    require_unstarted_linux      # the phone may have been restarted while waiting
     "$FB/verify-ryu-linux.sh" "$BUNDLE" --repair
 }
 
