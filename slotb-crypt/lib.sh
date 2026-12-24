@@ -485,13 +485,34 @@ map_android() {
     make-dynpart-mappings "$super" 0 || log "could not map $super"
 }
 
+# Any process except this one and kernel threads. The list is made before tr starts.
+others() {
+    for c in /proc/[0-9]*/cmdline; do
+        [ "$c" = /proc/1/cmdline ] || [ -z "$(tr '\0' ' ' < "$c" 2>/dev/null)" ] || return 0
+    done
+    return 1
+}
+
+# Input readers and screen helpers (which may hold a copy of the passphrase) must not live on in
+# Linux. Not killall5: it spares its own session, so all of those, and fails if nothing else runs.
+end_processes() {
+    [ $$ = 1 ] || return 1                           # -1 means every process there is
+    kill -9 -1 2>/dev/null || :                      # fails when there is nothing to kill
+    n=0
+    while others; do
+        n=$((n + 1))
+        [ $n -lt 30 ] || { log "processes would not end"; return 1; }
+        sleep 0.1
+    done
+}
+
 leave() {
     ui_stop
     set_virtual_connectors detect
     udevadm settle --timeout=5 || :
     udevadm control --exit || :
     exec 7>&-
-    killall5 -9 || return 1
+    end_processes || return 1
     cp $RUN/log /run/ryu-early.log
     rm -rf $RUN
 }
