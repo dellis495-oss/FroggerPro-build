@@ -26,6 +26,8 @@ SUPPLIES=/sys/class/power_supply
 BOOTCONFIG=/proc/bootconfig
 CMDLINE=/proc/cmdline
 DRM_CLASS=/sys/class/drm
+MDP_PM=/sys/devices/platform/soc/ae00000.qcom,mdss_mdp/power/control
+CESTA_PM=/sys/devices/platform/soc/af20000.qcom,sde_cesta/power/control
 P=
 UI_PID=
 WRONG=0
@@ -98,6 +100,14 @@ wait_for_display() {
     until [ -e /dev/dri/card0 ] || [ $n -ge 200 ]; do n=$((n + 1)); sleep 0.1; done
     [ -e /dev/dri/card0 ] || { log "no display after 20 s"; return 1; }
     set_virtual_connectors off
+    # Keep MDP/CESTA out of runtime-PM collapse between consecutive unl0kr screens and Phosh
+    # handoff (sde_cesta mode2 entry fails in initramfs and breaks the next DRM client).
+    [ ! -w "$MDP_PM" ] || echo on > "$MDP_PM" || :
+    [ ! -w "$CESTA_PM" ] || echo on > "$CESTA_PM" || :
+    if mount -t debugfs -o nodev,noexec,nosuid debugfs /sys/kernel/debug 2>/dev/null; then
+        [ ! -w /sys/kernel/debug/dri/0/debug/panic ] || echo 0 > /sys/kernel/debug/dri/0/debug/panic || :
+        umount /sys/kernel/debug 2>/dev/null || :
+    fi
     log "display ready"
     backlight $BRIGHTNESS
 }
