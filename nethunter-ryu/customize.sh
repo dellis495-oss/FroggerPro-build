@@ -198,6 +198,8 @@ done
 python3 -c 'import gi; gi.require_version("Adw","1"); from gi.repository import Adw; assert hasattr(Adw,"PreferencesDialog")'
 python3 -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM'
 update-mime-database /usr/share/mime
+# Files staged after the packages are missing from the icon cache that the packages made.
+if command -v gtk-update-icon-cache >/dev/null; then gtk-update-icon-cache -q -f /usr/share/icons/hicolor; fi
 if command -v update-desktop-database >/dev/null; then update-desktop-database /usr/share/applications; fi
 python3 -c 'import gi; gi.require_version("Gtk","3.0"); gi.require_version("Notify","0.7"); from gi.repository import Gtk, Notify'
 dpkg-query -W > /usr/share/ryu-nethunter-packages.tsv
