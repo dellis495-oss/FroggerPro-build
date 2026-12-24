@@ -1,0 +1,1124 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""KaeruFiles for Phosh: files, encryption, vaults and photo privacy. Works offline."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
+import kaeru_files_core as core
+import kaeru_ui as ui
+from kaeru_ui import Adw, Gio, GLib, Gtk
+from gi.repository import GObject
+
+APP_ID = "org.froggerpro.kaerufiles"
+VAULT = "/usr/libexec/kaeru-vault"
+ICONS = {"Images": "image-x-generic-symbolic", "Documents": "x-office-document-symbolic",
+         "Audio & video": "video-x-generic-symbolic", "Archives": "package-x-generic-symbolic",
+         "Packages": "system-software-install-symbolic"}
+
+
+def within(path, top):
+    return Path(top) == Path(path) or Path(top) in Path(path).parents
+
+
+def icon_for(entry):
+    if entry.is_dir:
+        return "folder-symbolic"
+    ext = core.extension(entry.name)
+    if ext == "kaeru":
+        return "channel-secure-symbolic"
+    return next((ICONS[name] for name, group in core.GROUPS.items() if group and ext in group), "text-x-generic-symbolic")
+
+
+class Item(GObject.Object):
+    def __init__(self, entry, note):
+        super().__init__()
+        self.entry, self.note = entry, note
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="KaeruFiles")
+        self.set_default_size(380, 760)
+        self.folder = Path.home()
+        self.hidden = self.descending = False
+        self.sort, self.kind = "Name", "All"
+        self.selected = {}
+        self.selecting = False
+        self.clip = None  # (paths, move)
+        self.job = None
+        self.query = ""
+        self.generation = 0
+        self.monitor = None
+        self._build()
+        self.open_folder(self.folder)
+
+    # ------------------------------------------------------------ layout
+
+    def _build(self):
+        self.title = Adw.WindowTitle(title="KaeruFiles")
+        header = Adw.HeaderBar(title_widget=self.title)
+        self.up = ui.icon_button("go-previous-symbolic", "Up one folder", self.go_up)
+        header.pack_start(self.up)
+        menu = Gio.Menu()
+        create = Gio.Menu()
+        create.append("New folder", "win.new-folder")
+        create.append("New text file", "win.new-file")
+        create.append("Select", "win.select")
+        menu.append_section(None, create)
+        order = Gio.Menu()
+        for name in ("Name", "Size", "Date"):
+            order.append(f"Sort by {name.lower()}", f"win.sort::{name}")
+        order.append("Reverse order", "win.reverse")
+        order.append("Show hidden files", "win.hidden")
+        menu.append_section(None, order)
+        tools = Gio.Menu()
+        tools.append("What uses space here", "win.storage")
+        tools.append("Find duplicates here", "win.duplicates")
+        tools.append("Clean photos here", "win.clean-folder")
+        tools.append("Open Terminal here", "win.terminal")
+        menu.append_section(None, tools)
+        self.menu = Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu, tooltip_text="Menu",
+                                   width_request=44, height_request=44)
+        header.pack_end(self.menu)
+        self.find = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text="Search",
+                                     width_request=44, height_request=44)
+        header.pack_end(self.find)
+
+        self.stack = Adw.ViewStack(vexpand=True)
+        self.stack.add_titled_with_icon(self._files_page(), "files", "Files", "folder-symbolic")
+        self.places = self._list_page("places", "Places", "drive-harddisk-symbolic")
+        self.vaults = self._list_page("vaults", "Vaults", "channel-secure-symbolic")
+        self.privacy = self._list_page("privacy", "Privacy", "security-high-symbolic")
+        self.stack.connect("notify::visible-child-name", lambda *_: self.switched())
+
+        self.progress = Gtk.ProgressBar(hexpand=True, valign=Gtk.Align.CENTER, show_text=True)
+        busy = Gtk.Box(spacing=8)
+        busy.add_css_class("kaeru-bar")
+        busy.append(self.progress)
+        busy.append(ui.icon_button("process-stop-symbolic", "Cancel", self.cancel_job))
+        self.busy = Gtk.Revealer(child=busy)
+
+        view = Adw.ToolbarView(content=self.stack)
+        view.add_top_bar(header)
+        view.add_bottom_bar(self.busy)
+        view.add_bottom_bar(Adw.ViewSwitcherBar(stack=self.stack, reveal=True))
+        self.toasts = Adw.ToastOverlay(child=view)
+        self.set_content(self.toasts)
+
+        for name, call in (("new-folder", self.new_folder), ("new-file", self.new_file),
+                           ("select", lambda: self.set_selecting(True)), ("storage", self.show_storage),
+                           ("duplicates", self.show_duplicates), ("clean-folder", self.clean_folder),
+                           ("terminal", self.open_terminal)):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", lambda *_, call=call: call())
+            self.add_action(action)
+        for name, attr in (("reverse", "descending"), ("hidden", "hidden")):
+            action = Gio.SimpleAction.new_stateful(name, None, GLib.Variant("b", False))
+            action.connect("change-state", self._toggle, attr)
+            self.add_action(action)
+        sort = Gio.SimpleAction.new_stateful("sort", GLib.VariantType("s"), GLib.Variant("s", "Name"))
+        sort.connect("change-state", self._toggle, "sort")
+        self.add_action(sort)
+
+    def _toggle(self, action, value, attr):
+        action.set_state(value)
+        setattr(self, attr, value.unpack())
+        self.refresh()
+
+    def _list_page(self, name, title, icon):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=12, margin_bottom=18,
+                       margin_start=12, margin_end=12)
+        self.stack.add_titled_with_icon(Gtk.ScrolledWindow(
+            child=Adw.Clamp(child=page, maximum_size=620), hscrollbar_policy=Gtk.PolicyType.NEVER), name, title, icon)
+        return page
+
+    def _files_page(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.entry = Gtk.SearchEntry(placeholder_text="Search this folder", hexpand=True, search_delay=350)
+        self.inside = Gtk.ToggleButton(label="Text inside", tooltip_text="Also search inside text files")
+        self.inside.add_css_class("kaeru-chip")
+        line = Gtk.Box(spacing=8, margin_start=10, margin_end=10, margin_top=6, margin_bottom=6)
+        line.append(self.entry)
+        line.append(self.inside)
+        bar = Gtk.Revealer(child=line)
+        self.find.bind_property("active", bar, "reveal-child", GObject.BindingFlags.DEFAULT)
+        self.find.connect("toggled", self._search_toggled)
+        self.entry.connect("search-changed", lambda *_: self.search())
+        self.entry.connect("stop-search", lambda *_: self.find.set_active(False))
+        self.inside.connect("toggled", lambda *_: self.search())
+        page.append(bar)
+
+        self.crumbs = Gtk.Box(spacing=0, margin_start=6, margin_end=6)
+        self.crumb_scroll = Gtk.ScrolledWindow(child=self.crumbs, vscrollbar_policy=Gtk.PolicyType.NEVER,
+                                               hscrollbar_policy=Gtk.PolicyType.EXTERNAL)
+        page.append(self.crumb_scroll)
+
+        def pick(name):
+            self.kind = name
+            self.refresh()
+        page.append(ui.chips(core.GROUPS, "All", pick))
+
+        self.store = Gio.ListStore(item_type=Item)
+        factory = Gtk.SignalListItemFactory()
+        factory.connect("setup", self._row_setup)
+        factory.connect("bind", self._row_bind)
+        view = Gtk.ListView(model=Gtk.NoSelection(model=self.store), factory=factory, single_click_activate=True)
+        view.add_css_class("kaeru-list")
+        view.connect("activate", lambda _, at: self.activate_entry(self.store.get_item(at).entry))
+        self.empty = Adw.StatusPage(icon_name="folder-symbolic", title="Nothing here")
+        self.pages = Gtk.Stack(vexpand=True)
+        self.pages.add_named(Gtk.ScrolledWindow(child=view, hscrollbar_policy=Gtk.PolicyType.NEVER), "list")
+        self.pages.add_named(self.empty, "empty")
+        page.append(self.pages)
+
+        self.choice = Gtk.Label(hexpand=True, xalign=0, margin_start=8)
+        chosen = Gtk.Box()
+        chosen.add_css_class("kaeru-bar")
+        chosen.append(self.choice)
+        for icon, label, call in (("edit-copy-symbolic", "Copy", lambda: self.pick_up(self.chosen(), False)),
+                                  ("edit-cut-symbolic", "Move", lambda: self.pick_up(self.chosen(), True)),
+                                  ("package-x-generic-symbolic", "Compress", lambda: self.compress(self.chosen())),
+                                  ("user-trash-symbolic", "Move to trash", lambda: self.trash(self.chosen())),
+                                  ("window-close-symbolic", "Stop selecting", lambda: self.set_selecting(False))):
+            chosen.append(ui.icon_button(icon, label, call))
+        self.chosen_bar = Gtk.Revealer(child=chosen, transition_type=Gtk.RevealerTransitionType.SLIDE_UP)
+        page.append(self.chosen_bar)
+
+        self.held = Gtk.Label(hexpand=True, xalign=0, margin_start=8, ellipsize=3)
+        paste = Gtk.Box(spacing=6)
+        paste.add_css_class("kaeru-bar")
+        paste.append(self.held)
+        self.paste = Gtk.Button(label="Paste here", height_request=44)
+        self.paste.add_css_class("suggested-action")
+        self.paste.connect("clicked", lambda *_: self.put_down())
+        paste.append(self.paste)
+        paste.append(ui.icon_button("window-close-symbolic", "Forget these files", lambda: self.set_clip(None)))
+        self.paste_bar = Gtk.Revealer(child=paste, transition_type=Gtk.RevealerTransitionType.SLIDE_UP)
+        page.append(self.paste_bar)
+        return page
+
+    def _row_setup(self, _, cell):
+        box = Gtk.Box(spacing=12, margin_top=6, margin_bottom=6, margin_start=10, margin_end=2)
+        cell.check = Gtk.CheckButton(can_target=False)
+        cell.icon = Gtk.Image(pixel_size=24, width_request=32)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, valign=Gtk.Align.CENTER)
+        cell.name = Gtk.Label(xalign=0, ellipsize=2)
+        cell.note = Gtk.Label(xalign=0, ellipsize=3)
+        cell.note.add_css_class("caption")
+        cell.note.add_css_class("dim-label")
+        text.append(cell.name)
+        text.append(cell.note)
+        cell.more = ui.icon_button("view-more-symbolic", "Actions",
+                                   lambda: self.show_actions(cell.get_item().entry), valign=Gtk.Align.CENTER)
+        for part in (cell.check, cell.icon, text, cell.more):
+            box.append(part)
+        press = Gtk.GestureLongPress()
+
+        def held(gesture, *_):
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            self.set_selecting(True)
+            self.choose(cell.get_item().entry)
+        press.connect("pressed", held)
+        box.add_controller(press)
+        cell.set_child(box)
+
+    def _row_bind(self, _, cell):
+        item = cell.get_item()
+        name = core.display_name(item.entry.name)
+        cell.name.set_text(name)
+        cell.note.set_text(item.note)
+        cell.icon.set_from_icon_name(icon_for(item.entry))
+        cell.check.set_visible(self.selecting)
+        cell.check.set_active(item.entry.path in self.selected)
+        cell.more.set_visible(not self.selecting)
+        cell.more.update_property([Gtk.AccessibleProperty.LABEL], [f"Actions for {name}"])
+
+    # ------------------------------------------------------------ messages and jobs
+
+    def say(self, text, button=None, call=None):
+        toast = Adw.Toast(title=core.display_name(str(text)), use_markup=False, timeout=4)
+        if button:
+            toast.set_button_label(button)
+            toast.connect("button-clicked", lambda *_: call())
+        self.toasts.add_toast(toast)
+
+    def fail(self, exc):
+        if isinstance(exc, core.Cancelled):
+            self.say("Cancelled")
+        elif isinstance(exc, PermissionError):
+            self.say("You don't have permission for that")
+        elif isinstance(exc, OSError):
+            self.say(exc.strerror or "The files could not be read")
+        else:
+            self.say(exc)
+
+    def run_job(self, title, work, done):
+        """work(progress) runs in the background. Cancel makes progress raise Cancelled."""
+        if self.job:
+            self.say("Something is still running. Wait for it or cancel it")
+            return
+        job = self.job = {"stop": False, "next": 0.0}
+        self.progress.set_text(title)
+        self.progress.set_fraction(0)
+        self.busy.set_reveal_child(True)
+
+        def show(done_bytes, total):
+            if total:
+                self.progress.set_fraction(min(1, done_bytes / total))
+                self.progress.set_text(f"{title} · {min(100, 100 * done_bytes // total)}%")
+            else:
+                self.progress.pulse()
+
+        def progress(done_bytes=0, total=0):
+            if job["stop"]:
+                raise core.Cancelled
+            now = time.monotonic()
+            if now >= job["next"]:
+                job["next"] = now + 0.1
+                GLib.idle_add(lambda: show(done_bytes, total) and False)
+
+        def finish(call, value):
+            self.job = None
+            self.busy.set_reveal_child(False)
+            call(value)
+            self.refresh()
+        ui.background(lambda: work(progress), lambda r: finish(done, r), lambda e: finish(self.fail, e))
+
+    def cancel_job(self):
+        if self.job:
+            self.job["stop"] = True
+
+    # ------------------------------------------------------------ browsing
+
+    def open_folder(self, folder):
+        folder = Path(os.path.abspath(folder))
+        try:
+            os.scandir(folder).close()
+        except OSError as exc:
+            self.fail(exc)
+            return False
+        self.folder = folder
+        self.set_selecting(False)
+        if self.find.get_active():
+            self.find.set_active(False)
+        self.stack.set_visible_child_name("files")
+        if self.monitor:
+            self.monitor.cancel()
+        try:
+            self.monitor = Gio.File.new_for_path(str(folder)).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+            self.monitor.set_rate_limit(1000)
+            self.monitor.connect("changed", lambda *_: self.refresh_soon())
+        except GLib.Error:
+            self.monitor = None
+        self._show_crumbs()
+        self.refresh()
+        return True
+
+    def refresh_soon(self):
+        if not getattr(self, "pending", 0):
+            def later():
+                self.pending = 0
+                self.refresh()
+                return False
+            self.pending = GLib.timeout_add(400, later)
+
+    def _show_crumbs(self):
+        while child := self.crumbs.get_first_child():
+            self.crumbs.remove(child)
+        home = Path.home()
+        inside = self.folder == home or home in self.folder.parents
+        parts = [self.folder, *self.folder.parents][::-1]
+        if inside:
+            parts = parts[len(home.parents):]
+        for path in parts:
+            if path != parts[0]:
+                self.crumbs.append(Gtk.Label(label="›"))
+            label = "Home" if path == home else core.display_name(path.name) or "Phone"
+            button = Gtk.Button(label=label, height_request=40)
+            button.add_css_class("flat")
+            button.connect("clicked", lambda _, p=path: self.open_folder(p))
+            self.crumbs.append(button)
+
+        def to_end():
+            side = self.crumb_scroll.get_hadjustment()
+            side.set_value(side.get_upper())
+            return False
+        GLib.timeout_add(80, to_end)
+
+    def go_up(self):
+        if self.selecting:
+            self.set_selecting(False)
+        elif self.find.get_active():
+            self.find.set_active(False)
+        elif self.stack.get_visible_child_name() != "files":
+            self.stack.set_visible_child_name("files")
+        elif self.folder != self.folder.parent:
+            self.open_folder(self.folder.parent)
+
+    def switched(self):
+        name = self.stack.get_visible_child_name()
+        self.find.set_sensitive(name == "files")
+        self.menu.set_sensitive(name == "files")
+        self.title.set_title({"files": "KaeruFiles"}.get(name, name.title()))
+        self.title.set_subtitle("")
+        if name == "places":
+            self.show_places()
+        elif name == "vaults":
+            self.show_vaults()
+        elif name == "privacy":
+            self.show_privacy()
+        else:
+            self.refresh()
+
+    def refresh(self):
+        if self.query:
+            return
+        self.generation += 1
+        mine = self.generation
+        options = (self.folder, self.hidden, self.sort, self.descending, self.kind)
+
+        def done(rows):
+            if mine == self.generation:
+                self.show_rows(rows, lambda e: ("" if e.is_dir else core.size_text(e.size) + " · ")
+                               + core.when_text(e.mtime) + (" · link" if e.is_link else ""), "Nothing here")
+        ui.background(lambda: core.list_dir(*options), done,
+                      lambda exc: self._folder_gone(exc) if mine == self.generation else None)
+
+    def _folder_gone(self, exc):
+        if isinstance(exc, FileNotFoundError):
+            folder = self.folder
+            while not folder.is_dir():
+                folder = folder.parent
+            self.open_folder(folder)
+        else:
+            self.fail(exc)
+
+    def show_rows(self, rows, note, empty):
+        paths = {row.path for row in rows}
+        self.selected = {p: e for p, e in self.selected.items() if p in paths}
+        self.store.splice(0, self.store.get_n_items(), [Item(row, note(row)) for row in rows])
+        self.empty.set_title(empty)
+        self.pages.set_visible_child_name("list" if rows else "empty")
+        self._show_choice()
+        if self.stack.get_visible_child_name() == "files":
+            self.title.set_subtitle(f"{len(rows)} item{'s' * (len(rows) != 1)}")
+
+    def redraw(self):
+        """Rebind rows after the selection changed without reading the folder again."""
+        self.store.items_changed(0, self.store.get_n_items(), self.store.get_n_items())
+
+    def activate_entry(self, entry):
+        if self.selecting:
+            self.choose(entry)
+        elif entry.is_dir:
+            self.open_folder(entry.path)
+        elif entry.name.lower().endswith(".kaeru"):
+            self.decrypt(entry)
+        else:
+            ui.launch_uri(entry.path, self, self.say)
+
+    def _search_toggled(self, button):
+        if button.get_active():
+            self.entry.grab_focus()
+        else:
+            self.entry.set_text("")
+            self.query = ""
+            self.refresh()
+
+    def search(self):
+        self.query = self.entry.get_text().strip()
+        self.generation += 1
+        mine = self.generation
+        if not self.query:
+            self.refresh()
+            return
+        self.title.set_subtitle("Searching…")
+        root, query, hidden, inside = self.folder, self.query, self.hidden, self.inside.get_active()
+
+        def tick(*_):
+            if mine != self.generation:
+                raise core.Cancelled
+
+        def done(rows):
+            if mine == self.generation:
+                self.show_rows(rows, lambda e: core.display_name(os.path.relpath(os.path.dirname(e.path), root)),
+                               "No matches")
+        ui.background(lambda: list(core.search(root, query, hidden, inside, tick=tick)), done,
+                      lambda exc: None if isinstance(exc, core.Cancelled) else self.fail(exc))
+
+    # ------------------------------------------------------------ selection, copy and move
+
+    def set_selecting(self, on):
+        if on == self.selecting:
+            return
+        self.selecting = on
+        self.selected = {}
+        self.chosen_bar.set_reveal_child(on)
+        self._show_choice()
+        self.redraw()
+
+    def choose(self, entry):
+        if self.selected.pop(entry.path, None) is None:
+            self.selected[entry.path] = entry
+        self._show_choice()
+        self.redraw()
+
+    def _show_choice(self):
+        self.choice.set_text(f"{len(self.selected)} selected")
+
+    def chosen(self):
+        return list(self.selected)
+
+    def pick_up(self, paths, move):
+        if paths:
+            self.set_clip((paths, move))
+            self.set_selecting(False)
+
+    def set_clip(self, clip):
+        self.clip = clip
+        self.paste_bar.set_reveal_child(bool(clip))
+        if clip:
+            paths, move = clip
+            what = core.display_name(os.path.basename(paths[0])) if len(paths) == 1 else f"{len(paths)} items"
+            self.held.set_text(f"{'Move' if move else 'Copy'} {what}")
+
+    def put_down(self):
+        if self.clip and not self.job:
+            paths, move = self.clip
+            folder = self.folder
+            self.set_clip(None)
+            self.run_job("Moving" if move else "Copying",
+                         lambda tick: core.transfer(paths, folder, move, tick),
+                         lambda made: self.say(f"{'Moved' if move else 'Copied'} {len(made)} "
+                                               f"item{'s' * (len(made) != 1)}"))
+
+    def trash(self, paths):
+        if not paths:
+            return
+        self.set_selecting(False)
+
+        def work(tick):
+            for path in paths:
+                tick()
+                Gio.File.new_for_path(path).trash(None)
+
+        def undo():
+            wanted = set(paths)
+            try:
+                for info, original, _ in core.list_trash():
+                    if original in wanted:
+                        wanted.discard(original)
+                        core.restore(info, original)
+            except OSError as exc:
+                self.fail(exc)
+            self.refresh()
+
+        def finish(_):
+            self.say(f"Moved {len(paths)} item{'s' * (len(paths) != 1)} to the trash", "Undo", undo)
+
+        def work_or_explain(tick):
+            try:
+                work(tick)
+            except GLib.Error as exc:
+                raise core.FilesError("This drive has no trash. Use Delete forever instead"
+                                      if exc.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_SUPPORTED)
+                                      else exc.message) from None
+        self.run_job("Moving to trash", work_or_explain, finish)
+
+    # ------------------------------------------------------------ actions on one file
+
+    def show_actions(self, entry):
+        name = core.display_name(entry.name)
+        dialog = None
+
+        def then(call):
+            def run():
+                dialog.close()
+                call()
+            return run
+
+        path = entry.path
+        main = [ui.row("Copy", icon="edit-copy-symbolic", activated=then(lambda: self.pick_up([path], False))),
+                ui.row("Move", icon="edit-cut-symbolic", activated=then(lambda: self.pick_up([path], True))),
+                ui.row("Rename", icon="document-edit-symbolic", activated=then(lambda: self.rename(entry)))]
+        if not entry.is_dir:
+            main.insert(0, ui.row("Open with…", icon="document-open-symbolic", activated=then(lambda: self.open_with(path))))
+        more = []
+        if entry.is_dir:
+            more.append(ui.row("Encrypt folder", "Makes one .kaeru file and keeps the folder", "channel-secure-symbolic",
+                               then(lambda: self.encrypt(entry))))
+            more.append(ui.row("Compress", icon="package-x-generic-symbolic", activated=then(lambda: self.compress([path]))))
+        else:
+            more.append(ui.row("Inspect", "File type, checksums, strings and bytes", "system-search-symbolic",
+                               then(lambda: self.inspect(entry))))
+            if core.is_archive(entry.name):
+                more.append(ui.row("Extract here", icon="package-x-generic-symbolic", activated=then(
+                    lambda: self.run_job("Extracting", lambda tick: core.extract(path, tick),
+                                         lambda out: self.open_folder(out)))))
+            else:
+                more.append(ui.row("Compress", icon="package-x-generic-symbolic",
+                                   activated=then(lambda: self.compress([path]))))
+            if core.extension(entry.name) in core.IMAGES | {"pdf"}:
+                more.append(ui.row("Hidden details", "Location, camera and author", "security-high-symbolic",
+                                   then(lambda: self.show_metadata(path))))
+            if entry.name.lower().endswith(".kaeru"):
+                more.append(ui.row("Decrypt", icon="channel-insecure-symbolic", activated=then(lambda: self.decrypt(entry))))
+            else:
+                more.append(ui.row("Encrypt", "Opens on Linux and Android", "channel-secure-symbolic",
+                                   then(lambda: self.encrypt(entry))))
+            if shutil.which("kaeru-assistant") and entry.size <= 2_000_000:
+                more.append(ui.row("Ask Kaeru Assistant", "Adds it to a draft. Nothing is sent until you tap Send",
+                                   "user-available-symbolic",
+                                   then(lambda: subprocess.Popen(["kaeru-assistant", "--attach", path]))))
+        gone = [ui.row("Move to trash", icon="user-trash-symbolic", activated=then(lambda: self.trash([path])))]
+        if entry.is_dir or entry.is_link:
+            gone.append(ui.row("Delete forever", icon="edit-delete-symbolic", red=True,
+                               activated=then(lambda: self.delete_forever([path], name))))
+        else:
+            gone.append(ui.row("Secure delete", "Overwrites it first. Can't be undone", "edit-delete-symbolic",
+                               then(lambda: self.shred(entry)), red=True))
+        dialog = ui.sheet(name, ui.group(rows=main), ui.group(rows=more), ui.group(rows=gone))
+        dialog.present(self)
+
+    def open_with(self, path):
+        launcher = Gtk.FileLauncher(file=Gio.File.new_for_path(path), always_ask=True)
+
+        def finish(source, result):
+            try:
+                source.launch_finish(result)
+            except GLib.Error as exc:
+                if not exc.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                    self.say("No app here can open this file")
+        launcher.launch(self, None, finish)
+
+    def ask_name(self, title, text, action, call):
+        entry = Gtk.Entry(text=text, activates_default=True)
+
+        def go():
+            try:
+                call(entry.get_text().strip())
+            except (core.FilesError, OSError) as exc:
+                self.fail(exc)
+            self.refresh()
+        ui.ask(self, title, "", action, go, extra=entry)
+        entry.grab_focus()
+        stem = len(text) - len(core.extension(text)) - 1 if core.extension(text) else len(text)
+        entry.select_region(0, stem)
+
+    def rename(self, entry):
+        self.ask_name("Rename", core.display_name(entry.name), "Rename", lambda name: core.rename(entry.path, name))
+
+    def new_folder(self):
+        self.ask_name("New folder", "", "Create", lambda name: core.make_folder(self.folder, name))
+
+    def new_file(self):
+        self.ask_name("New text file", "note.txt", "Create", lambda name: core.make_file(self.folder, name))
+
+    def compress(self, paths):
+        if not paths:
+            return
+        base = core.display_name(os.path.basename(paths[0])) if len(paths) == 1 else "archive"
+        folder = self.folder if len(paths) > 1 else os.path.dirname(paths[0])
+
+        def go(name):
+            if not name.endswith((".zip", ".tar.gz")):
+                name += ".zip"
+            core.check_name(name)
+            self.set_selecting(False)
+            self.run_job("Compressing", lambda tick: core.compress(paths, folder, name, tick),
+                         lambda out: self.say(f"Made {out.name}"))
+        self.ask_name("Compress", base + ".zip", "Compress", go)
+
+    def delete_forever(self, paths, name):
+        ui.ask(self, f"Delete {name}?", "This can't be undone.", "Delete",
+               lambda: self.run_job("Deleting", lambda tick: core.delete(paths, tick), lambda _: self.say("Deleted")),
+               red=True)
+
+    def shred(self, entry):
+        names = list(core.POLICIES)
+        choice = Gtk.DropDown.new_from_strings(names)
+        choice.set_selected(1)
+        ui.ask(self, f"Securely delete {core.display_name(entry.name)}?",
+               "The file is overwritten and then removed. Phone storage can keep old copies of the blocks, so for "
+               "files that must never be recovered, keep them in a vault from the start.", "Delete",
+               lambda: self.run_job("Overwriting", lambda tick: core.shred(
+                   entry.path, core.POLICIES[names[choice.get_selected()]], tick),
+                   lambda _: self.say("Securely deleted")), red=True, extra=choice)
+
+    # ------------------------------------------------------------ encryption
+
+    def ask_passphrase(self, title, body, action, call, confirm=True, option=None):
+        first = Adw.PasswordEntryRow(title="Passphrase")
+        again = Adw.PasswordEntryRow(title="Type it again")
+        rows = [first, again] if confirm else [first]
+        wipe = Adw.SwitchRow(title=option) if option else None
+        if wipe:
+            rows.append(wipe)
+        dialog = ui.ask(self, title, body, action, lambda: call(first.get_text(), bool(wipe and wipe.get_active())),
+                        extra=ui.group(rows=rows))
+
+        def check(*_):
+            good = len(first.get_text()) >= core.MIN_PASSPHRASE and first.get_text() == again.get_text() \
+                if confirm else bool(first.get_text())
+            dialog.set_response_enabled("go", good)
+        first.connect("changed", check)
+        again.connect("changed", check)
+        check()
+        first.grab_focus()
+
+    def encrypt(self, entry):
+        name = core.display_name(entry.name)
+
+        def go(passphrase, wipe):
+            if entry.is_dir:
+                work = lambda tick: core.encrypt_folder(entry.path, passphrase, tick)
+            else:
+                work = lambda tick: core.encrypt_file(entry.path, passphrase, wipe, tick)
+            self.run_job("Encrypting", work, lambda out: self.say(f"Made {out.name}"))
+        self.ask_passphrase(f"Encrypt {name}", "At least 8 characters. Without the passphrase the file can't be "
+                            "opened, and there is no recovery.", "Encrypt", go,
+                            option=None if entry.is_dir else "Securely delete the original")
+
+    def decrypt(self, entry):
+        self.ask_passphrase(f"Decrypt {core.display_name(entry.name)}", "The decrypted copy is saved next to it.", "Decrypt",
+                            lambda passphrase, _: self.run_job(
+                                "Decrypting", lambda tick: core.decrypt_file(entry.path, passphrase, tick),
+                                lambda out: self.say(f"Saved {out.name}")), confirm=False)
+
+    # ------------------------------------------------------------ inspect
+
+    def copy_row(self, title, text):
+        def copy():
+            self.get_clipboard().set(text)
+            self.say(f"Copied {title}")
+        item = ui.row(title, text, suffix=ui.icon_button("edit-copy-symbolic", f"Copy {title}", copy,
+                                                          valign=Gtk.Align.CENTER))
+        item.set_subtitle_selectable(True)
+        return item
+
+    def inspect(self, entry):
+        def work(tick):
+            with core.open_regular(entry.path) as handle:
+                head = handle.read(2**21)
+            return head, core.hashes(entry.path, tick)
+
+        def show(result):
+            head, sums = result
+            kind = core.detect(head, entry.name)
+            bits = core.entropy(head)
+            facts = [ui.row("Type", kind.label), ui.row("Size", f"{core.size_text(entry.size)} ({entry.size:,} bytes)"),
+                     ui.row("Randomness", f"{bits:.2f} of 8 bits per byte: {core.entropy_label(bits)}")]
+            if kind.mismatch:
+                facts.insert(1, ui.row("The name doesn't match", f"The contents are not a .{core.extension(entry.name)} file",
+                                       "dialog-warning-symbolic", red=True))
+            check = Adw.EntryRow(title="Paste a checksum to compare")
+
+            def compare(*_):
+                for css in ("success", "error"):
+                    check.remove_css_class(css)
+                if check.get_text().strip():
+                    match = core.matches_hash(check.get_text(), sums)
+                    check.add_css_class("success" if match else "error")
+                    check.set_title(f"Matches {match.upper()}" if match else "Does not match")
+                else:
+                    check.set_title("Paste a checksum to compare")
+            check.connect("changed", compare)
+            digests = ui.group("Checksums", [check] + [self.copy_row(n.upper(), v) for n, v in sums.items()])
+            found = core.strings(head)
+            text = "\n".join(f"{at:06x}  {value}" for at, value in found) or "No readable text found"
+            dump = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            for title, body in (("Bytes", core.hex_dump(head[:4096])), ("Readable text", text)):
+                label = Gtk.Label(label=body, xalign=0, selectable=True)
+                for css in ("monospace", "caption", "kaeru-code"):
+                    label.add_css_class(css)
+                expander = Gtk.Expander(label=title, child=Gtk.ScrolledWindow(
+                    child=label, min_content_height=260, vexpand=True))
+                dump.append(expander)
+            ui.sheet(core.display_name(entry.name), ui.group(rows=facts), digests, dump).present(self)
+        self.run_job("Inspecting", work, show)
+
+    def open_terminal(self):
+        for argv in (["kgx", f"--working-directory={self.folder}"], ["x-terminal-emulator"]):
+            if shutil.which(argv[0]):
+                subprocess.Popen(argv, cwd=self.folder)
+                return
+        self.say("No terminal app is installed")
+
+    # ------------------------------------------------------------ storage tools
+
+    def show_storage(self):
+        folder = self.folder
+
+        def show(result):
+            children, biggest = result
+            total = sum(size for size, _, _ in children) or 1
+            dialog = None
+
+            def go(path):
+                dialog.close()
+                self.open_folder(path)
+
+            def line(size, path, target):
+                item = ui.row(core.display_name(os.path.relpath(path, folder)), core.size_text(size),
+                              activated=lambda: go(target))
+                level = Gtk.LevelBar(value=size / total, width_request=70, valign=Gtk.Align.CENTER)
+                item.add_suffix(level)
+                return item
+            groups = [ui.group("Largest here", [line(s, p, p if is_dir else folder) for s, p, is_dir in children[:15]]),
+                      ui.group("Largest files", [line(s, p, os.path.dirname(p)) for s, p in biggest[:15]])]
+            dialog = ui.sheet(f"{core.size_text(total)} used", *groups)
+            dialog.present(self)
+        self.run_job("Measuring", lambda tick: core.storage(folder, tick), show)
+
+    def show_duplicates(self):
+        folder = self.folder
+
+        def show(groups):
+            if not groups:
+                self.say("No duplicate files here")
+                return
+            dialog = None
+            boxes = []
+            for size, paths in groups[:40]:
+                rows = []
+                for path in paths:
+                    item = ui.row(core.display_name(os.path.basename(path)),
+                                  core.display_name(os.path.relpath(os.path.dirname(path), folder)))
+
+                    def drop(path=path, item=item, rows=rows, paths=paths):
+                        if sum(row.get_sensitive() for row in rows) < 2:
+                            self.say("Keep at least one copy")
+                            return
+                        item.set_sensitive(False)
+                        self.trash([path])
+                    item.add_suffix(ui.icon_button("user-trash-symbolic", "Move this copy to the trash", drop,
+                                                   valign=Gtk.Align.CENTER))
+                    rows.append(item)
+                boxes.append(ui.group(f"{len(paths)} copies of {core.size_text(size)}", rows))
+            wasted = sum(size * (len(paths) - 1) for size, paths in groups)
+            dialog = ui.sheet(f"{core.size_text(wasted)} in duplicates", *boxes)
+            dialog.present(self)
+        self.run_job("Comparing files", lambda tick: core.duplicates(folder, tick), show)
+
+    # ------------------------------------------------------------ places
+
+    @staticmethod
+    def clear(box):
+        while child := box.get_first_child():
+            box.remove(child)
+
+    def show_places(self):
+        self.clear(self.places)
+        home = Path.home()
+        rows = [ui.row("Home", icon="user-home-symbolic", activated=lambda: self.open_folder(home))]
+        for key, icon in (("DOWNLOAD", "folder-download-symbolic"), ("DOCUMENTS", "folder-documents-symbolic"),
+                          ("PICTURES", "folder-pictures-symbolic"), ("MUSIC", "folder-music-symbolic"),
+                          ("VIDEOS", "folder-videos-symbolic")):
+            path = GLib.get_user_special_dir(getattr(GLib.UserDirectory, f"DIRECTORY_{key}"))
+            if path and os.path.isdir(path) and Path(path) != home:
+                rows.append(ui.row(core.display_name(os.path.basename(path)), icon=icon,
+                                   activated=lambda p=path: self.open_folder(p)))
+        count = len(core.list_trash())
+        rows.append(ui.row("Trash", f"{count} item{'s' * (count != 1)}" if count else "Empty",
+                           "user-trash-symbolic", self.show_trash))
+        self.places.append(ui.group("Folders", rows))
+        self.places.append(ui.group("Storage", [self._drive("Phone", "/", "phone-symbolic")] + self._drives()))
+
+    def _drive(self, name, path, icon, suffix=None):
+        try:
+            usage = shutil.disk_usage(path)
+            note = f"{core.size_text(usage.free)} free of {core.size_text(usage.total)}"
+        except OSError:
+            note = "Not readable"
+        return ui.row(name, note, icon, lambda: self.open_folder(path), suffix)
+
+    def _drives(self):
+        rows = []
+        self.volumes = Gio.VolumeMonitor.get()  # kept, or its mounts go stale
+        for mount in self.volumes.get_mounts():
+            path = mount.get_root().get_path()
+            if path and not mount.is_shadowed() and not path.startswith("/run/kaeru-vaults/"):
+                eject = ui.icon_button("media-eject-symbolic", "Unmount",
+                                       lambda m=mount: self._unmount(m), valign=Gtk.Align.CENTER)
+                rows.append(self._drive(mount.get_name(), path, "drive-removable-media-symbolic", eject))
+        for volume in self.volumes.get_volumes():
+            if not volume.get_mount() and volume.can_mount():
+                rows.append(ui.row(volume.get_name(), "Tap to connect", "drive-removable-media-symbolic",
+                                   lambda v=volume: self._mount(v)))
+        return rows
+
+    def _mount(self, volume):
+        def done(source, result):
+            try:
+                source.mount_finish(result)
+            except GLib.Error as exc:
+                self.say(exc.message)
+            self.show_places()
+        volume.mount(Gio.MountMountFlags.NONE, Gtk.MountOperation(parent=self), None, done)
+
+    def _unmount(self, mount):
+        path = mount.get_root().get_path()
+        if within(self.folder, path):
+            self.open_folder(Path.home())
+            self.stack.set_visible_child_name("places")
+
+        def done(source, result):
+            try:
+                source.unmount_with_operation_finish(result)
+                self.say("Safe to unplug")
+            except GLib.Error as exc:
+                self.say(exc.message)
+            self.show_places()
+        mount.unmount_with_operation(Gio.MountUnmountFlags.NONE, Gtk.MountOperation(parent=self), None, done)
+
+    def show_trash(self):
+        items = core.list_trash()
+        if not items:
+            self.say("The trash is empty")
+            return
+        dialog = None
+
+        def put_back(info, original, item):
+            try:
+                self.say(f"Restored {core.restore(info, original).name}")
+                item.set_sensitive(False)
+            except OSError as exc:
+                self.fail(exc)
+            self.show_places()
+
+        def empty():
+            def erase(tick):
+                for info, _, _ in items:
+                    tick()
+                    if info.exists():
+                        core.erase_trashed(info)
+
+            def go():
+                dialog.close()
+                self.run_job("Emptying", erase, lambda _: (self.say("Trash emptied"), self.show_places()))
+            ui.ask(self, "Empty the trash?", f"{len(items)} items are deleted forever.", "Empty", go, red=True)
+        rows = []
+        for info, original, when in items[:200]:
+            item = ui.row(core.display_name(os.path.basename(original)),
+                          f"{core.display_name(os.path.dirname(original))} · {when.replace('T', ' ')[:16]}")
+            item.add_suffix(ui.icon_button("edit-undo-symbolic", "Restore",
+                                           lambda i=info, o=original, w=item: put_back(i, o, w), valign=Gtk.Align.CENTER))
+            rows.append(item)
+        button = Gtk.Button(label="Empty trash", height_request=48)
+        button.add_css_class("destructive-action")
+        button.connect("clicked", lambda *_: empty())
+        dialog = ui.sheet("Trash", ui.group(rows=rows), button)
+        dialog.present(self)
+
+    # ------------------------------------------------------------ vaults
+
+    def show_vaults(self):
+        def show(result):
+            self.clear(self.vaults)
+            vaults = core.parse_vaults(result.stdout)
+            intro = "A vault is an encrypted container for files that should never sit on the phone unprotected. " \
+                    "It locks again when the phone restarts. Creating, opening and locking one asks for your password."
+            rows = []
+            for vault in vaults:
+                is_open = vault.state == "open"
+                item = ui.row(vault.name, f"{core.size_text(vault.size)} · {'open' if is_open else 'locked'}",
+                              "channel-insecure-symbolic" if is_open else "channel-secure-symbolic",
+                              (lambda v=vault: self.open_folder(v.mount)) if is_open
+                              else (lambda v=vault: self.unlock_vault(v.name)))
+                if is_open:
+                    item.add_suffix(ui.icon_button("system-lock-screen-symbolic", f"Lock {vault.name}",
+                                                   lambda v=vault: self.lock_vault(v), valign=Gtk.Align.CENTER))
+                else:
+                    item.add_suffix(ui.icon_button("edit-delete-symbolic", f"Erase {vault.name}",
+                                                   lambda v=vault: self.erase_vault(v.name), valign=Gtk.Align.CENTER))
+                rows.append(item)
+            self.vaults.append(ui.group("Vaults", rows or [ui.row("No vaults yet")], intro))
+            button = Gtk.Button(label="Create vault", height_request=48)
+            button.add_css_class("suggested-action")
+            button.connect("clicked", lambda *_: self.create_vault())
+            self.vaults.append(button)
+        if os.access(VAULT, os.X_OK):
+            ui.background(lambda: subprocess.run([VAULT, "list"], capture_output=True, text=True, timeout=20), show, self.fail)
+        else:
+            self.clear(self.vaults)
+            self.vaults.append(ui.group("Vaults", [ui.row("Not available",
+                "Vaults need the version of KaeruFiles that comes with the system image")]))
+
+    def vault_command(self, title, args, message, passphrase=None, after=None):
+        def work(_):
+            # The passphrase goes over stdin, never on a command line.
+            result = subprocess.run(["pkexec", VAULT, *args], text=True, capture_output=True,
+                                    input="" if passphrase is None else passphrase + "\n")
+            if result.returncode in (126, 127) and "Error" in result.stderr:
+                raise core.FilesError("Not allowed without your password")
+            if result.returncode:
+                lines = result.stderr.strip().splitlines()
+                raise core.FilesError(lines[-1] if lines else "The vault command was cancelled")
+
+        def done(_):
+            self.say(message)
+            self.show_vaults()
+            if after:
+                after()
+        self.run_job(title, work, done)
+
+    def create_vault(self):
+        name = Adw.EntryRow(title="Name")
+        size = Adw.SpinRow.new_with_range(32, max(64, shutil.disk_usage("/").free // 2**20 - 1024), 64)
+        size.set_title("Size in MB")
+        size.set_value(512)
+        first = Adw.PasswordEntryRow(title="Passphrase")
+        again = Adw.PasswordEntryRow(title="Type it again")
+        dialog = ui.ask(self, "Create vault", "The space is reserved right away. At least 8 characters. Without the "
+                        "passphrase the vault can't be opened, and there is no recovery.", "Create",
+                        lambda: self.vault_command("Creating the vault",
+                                                   ["create", name.get_text(), str(int(size.get_value()))],
+                                                   "Vault created and open", first.get_text()),
+                        extra=ui.group(rows=[name, size, first, again]))
+
+        def check(*_):
+            dialog.set_response_enabled("go", bool(core.VAULT_NAME.match(name.get_text()))
+                                        and len(first.get_text()) >= core.MIN_PASSPHRASE
+                                        and first.get_text() == again.get_text())
+        for entry in (name, first, again):
+            entry.connect("changed", check)
+        check()
+
+    def unlock_vault(self, name):
+        self.ask_passphrase(f"Open {name}", "", "Open", lambda passphrase, _: self.vault_command(
+            "Opening the vault", ["open", name], f"{name} is open", passphrase), confirm=False)
+
+    def lock_vault(self, vault):
+        if within(self.folder, vault.mount):
+            self.folder = Path.home()
+            self.open_folder(self.folder)
+            self.stack.set_visible_child_name("vaults")
+        self.vault_command("Locking", ["close", vault.name], f"{vault.name} is locked")
+
+    def erase_vault(self, name):
+        ui.ask(self, f"Erase {name}?", "Its keys are destroyed and everything inside is lost, even with the "
+               "passphrase.", "Erase", lambda: self.vault_command("Erasing", ["erase", name], f"{name} is gone"), red=True)
+
+    # ------------------------------------------------------------ privacy
+
+    def show_privacy(self):
+        self.clear(self.privacy)
+        self.privacy.append(ui.group("Photos", [
+            ui.row("Check a photo or PDF", "Shows location, camera and author details", "image-x-generic-symbolic",
+                   self.pick_photo),
+            ui.row("Clean photos in a folder", f"Now: {core.display_name(self.folder.name) or 'Phone'}",
+                   "security-high-symbolic", self.clean_folder)],
+            "Cleaning keeps the picture exactly as it is. Only the hidden details are removed."))
+        self.privacy.append(ui.group("Everyday safety", [
+            ui.row("Encrypted files", "Files ending in .kaeru open with the same passphrase in KaeruFiles on Android"),
+            ui.row("Offline", "KaeruFiles never goes online")]))
+
+    def pick_photo(self):
+        kinds = Gtk.FileFilter(name="Photos and PDFs")
+        for mime in ("image/jpeg", "image/png", "image/webp", "application/pdf"):
+            kinds.add_mime_type(mime)
+
+        def picked(source, result):
+            try:
+                path = source.open_finish(result).get_path()
+            except GLib.Error:
+                return
+            if path:
+                self.show_metadata(path)
+        Gtk.FileDialog(title="Check a photo or PDF", default_filter=kinds).open(self, None, picked)
+
+    def show_metadata(self, path):
+        def show(found):
+            rows = []
+            if found.gps:
+                rows.append(ui.row("Location", found.gps, "mark-location-symbolic", red=True))
+            rows += [ui.row(core.display_name(k), v) for k, v in found.tags.items()]
+            box = ui.group(rows=rows or [ui.row("Clean", "No hidden details found", "emblem-ok-symbolic")])
+            dialog = None
+
+            def clean(in_place):
+                dialog.close()
+                self.run_job("Cleaning", lambda _: core.strip_metadata(path, in_place),
+                             lambda out: self.say(f"Cleaned {out.name}" if in_place else f"Saved {out.name}"))
+            groups = [box]
+            if found.removable:
+                groups.append(ui.group(rows=[
+                    ui.row("Save a clean copy", icon="document-save-as-symbolic", activated=lambda: clean(False)),
+                    ui.row("Clean the original", "Replaces the file", "security-high-symbolic", lambda: clean(True))]))
+            elif found.tags:
+                groups.append(ui.group(description="KaeruFiles can show these details in a PDF but can't remove them."))
+            dialog = ui.sheet(core.display_name(os.path.basename(path)), *groups)
+            dialog.present(self)
+        ui.background(lambda: core.metadata(path), show, self.fail)
+
+    def clean_folder(self):
+        folder = self.folder
+
+        def scan(tick):
+            dirty, places = [], 0
+            for row in core.list_dir(folder, hidden=False):
+                tick()
+                if not row.is_dir and not row.is_link and core.extension(row.name) in core.IMAGES:
+                    try:
+                        found = core.metadata(row.path)
+                    except core.FilesError:
+                        continue
+                    if found.removable:
+                        dirty.append(row.path)
+                        places += bool(found.gps)
+            return dirty, places
+
+        def clean(paths, tick):
+            for at, path in enumerate(paths):
+                tick(at, len(paths))
+                core.strip_metadata(path, in_place=True)
+
+        def show(result):
+            dirty, places = result
+            if not dirty:
+                self.say("No photos here have hidden details")
+                return
+            count = f"{len(dirty)} photo{'s' * (len(dirty) != 1)}"
+            ui.ask(self, f"Clean {count}?", f"{places} of them show{'s' * (places == 1)} where the photo was taken. "
+                   "The hidden details are removed from the originals and the pictures stay the same.", "Clean",
+                   lambda: self.run_job("Cleaning", lambda tick: clean(dirty, tick), lambda _: self.say(f"Cleaned {count}")))
+        self.run_job("Checking photos", scan, show)
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        ui.style()
+
+    def window(self):
+        return self.get_active_window() or Window(self)
+
+    def do_activate(self):
+        self.window().present()
+
+    def do_open(self, files, _count, _hint):
+        window = self.window()
+        path = files[0].get_path()
+        if path and os.path.isdir(path):
+            window.open_folder(path)
+        elif path and os.path.exists(path):
+            window.open_folder(os.path.dirname(path))
+            if path.lower().endswith(".kaeru"):
+                info = os.stat(path)
+                window.decrypt(core.Entry(path, os.path.basename(path), False, False, info.st_size, info.st_mtime))
+        else:
+            window.say("That file can't be opened here")
+        window.present()
+
+
+if __name__ == "__main__":
+    sys.exit(App().run(sys.argv))
