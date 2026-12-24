@@ -425,7 +425,7 @@ sleep 3
 wait_fastboot
 
 echo "== Bootloader: wipe and flash super"
-fb erase super
+fb erase super || echo "  note: bootloader declined erase super; overwriting via flash super"
 fb flash super "$SUPER"
 fb set_active "$SLOT"
 # No automatic reboot: the phone stays in fastboot on slot $SLOT so it can be checked first.
