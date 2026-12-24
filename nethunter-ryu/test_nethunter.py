@@ -667,21 +667,21 @@ class NetHunterTests(unittest.TestCase):
             # An older ipa_ok marker must not skip registering mux 2 (rmnet_data1) or mux 1 (rmnet_data0).
             (state / "ipa_ok").write_text("")
             out = run("ipa", ims)
-            self.assertIn('python3 - 5 struct.pack("<I16s",2,b"rmnet_data1") 1', out)
-            self.assertNotIn("python3 - 6", out)
-            self.assertNotIn("python3 - 7", out)
+            self.assertIn('python3 - 5 1 2 rmnet_data1', out)
+            self.assertNotIn("python3 - 6 ", out)
+            self.assertNotIn("python3 - 7 ", out)
             self.assertTrue((state / "ipa_mux_2").exists())
             self.assertEqual(run("ipa", ims), "")
             out = run("ipa", env)
-            self.assertIn('python3 - 5 struct.pack("<I16s",1,b"rmnet_data0") 1', out)
+            self.assertIn('python3 - 5 1 1 rmnet_data0', out)
             self.assertTrue((state / "ipa_mux_1").exists())
             self.assertEqual(run("ipa", env), "")
             for marker in ("ipa_ok", "ipa_mux_1", "ipa_mux_2"):
                 (state / marker).unlink()
             out = run("ipa", ims)
-            self.assertIn("python3 - 6", out)
-            self.assertIn("python3 - 7", out)
-            self.assertIn('python3 - 5 struct.pack("<I16s",2,b"rmnet_data1") 1', out)
+            self.assertIn("python3 - 6 1", out)
+            self.assertIn("python3 - 7 1", out)
+            self.assertIn('python3 - 5 1 2 rmnet_data1', out)
             self.assertTrue((state / "ipa_ok").exists())
 
             (state / "ims/settings6").write_text("IPv6 address: 2001:db8::5/64\n MTU: 1428\n")
@@ -979,6 +979,123 @@ class NetHunterTests(unittest.TestCase):
         self.assertIn("verify_phosh_osk", kft)
         self.assertIn("/usr/lib/systemd/user/mobi.phosh.OSK.service", kft)
         self.assertIn("/usr/share/kaeru-keyboard/org.froggerpro.kaerukeyboard.desktop 50", kft)
+
+
+    def test_runtime_daemon_and_staging_hardening(self):
+        """Safe ipa_ext, threaded mobile-data-watch, call-audio D-Bus/SIGUSR guards, staging & unit hygiene."""
+        import importlib.util
+        from importlib.machinery import SourceFileLoader
+
+        md_text = (FB / "nethunter-ryu/hw/rootfs/usr/local/sbin/ryu-mobile-data").read_text()
+        self.assertNotIn("eval(", md_text)
+
+        # Unit hygiene
+        hex_conf = (FB / "nethunter-ryu/hw/rootfs/etc/systemd/system/hexagonrpcd.service.d/froggerpro.conf").read_text()
+        self.assertEqual(hex_conf.count("[Unit]"), 1)
+        self.assertEqual(hex_conf.count("[Service]"), 1)
+        self.assertIn("ryu-agm.service", (FB / "nethunter-ryu/hw/rootfs/etc/alsa/conf.d/60-ryu-agm.conf").read_text())
+        self.assertIn("RyuKaeru NetHunter Pro",
+                      (FB / "nethunter-ryu/hw/rootfs/etc/systemd/system/ryu-mark-boot-successful.service").read_text())
+
+        # LINUX_USER substitution on 90-ryu-modemmanager.conf + RYU_VOICE_STAGE wiring
+        hook = (FB / "nethunter-ryu/customize.sh").read_text()
+        self.assertIn("90-ryu-modemmanager.conf", hook)
+        self.assertIn("ryu-voice-stage/usr/local/bin/ryu-voice", hook)
+        inputs = (FB / "nethunter-ryu/inputs.sh").read_text()
+        self.assertIn("RYU_VOICE_STAGE", inputs)
+        self.assertIn("check_ryu_voice_stage", inputs)
+        build = (FB / "combined-build-only.sh").read_text()
+        self.assertIn("RYU_VOICE_STAGE", build)
+
+        # ryu-mobile-data-watch: threaded worker, timeout=120, and >15s unregistered teardown
+        mdw_src = FB / "nethunter-ryu/hw/rootfs/usr/local/libexec/ryu-mobile-data-watch"
+        gi_m, repo_m = types.ModuleType("gi"), types.ModuleType("gi.repository")
+        scheduled = []
+        repo_m.GLib = types.SimpleNamespace(
+            timeout_add=lambda ms, fn: (scheduled.append(ms), len(scheduled))[1],
+            source_remove=lambda _id: True,
+            idle_add=lambda fn, *a: fn(*a),
+            Variant=lambda *a: a,
+            VariantType=lambda s: s,
+        )
+        repo_m.Gio = types.SimpleNamespace(DBusCallFlags=types.SimpleNamespace(NONE=0))
+        with patch.dict(sys.modules, {"gi": gi_m, "gi.repository": repo_m}),                 patch.object(sys, "dont_write_bytecode", True):
+            loader = SourceFileLoader("ryu_mdw_hardening", str(mdw_src))
+            mdw = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+            loader.exec_module(mdw)
+        self.assertEqual(mdw.HELPER_TIMEOUT, 120)
+        self.assertEqual(mdw.UNREGISTERED_TEARDOWN_SEC, 15.0)
+        bridge = object.__new__(mdw.MobileDataBridge)
+        bridge.pending_id = 0
+        bridge.active_apn = "vzwinternet"
+        bridge.last_failed_key = None
+        bridge.unregistered_since = None
+        bridge._lock = __import__("threading").Lock()
+        bridge._worker_busy = False
+        bridge._reconcile_again = False
+        bridge._stop_nm_autoconnect = lambda: None
+        bridge._desired_gsm_apn = lambda: (True, "vzwinternet")
+        bridge._modem_registered = lambda: (False, "")
+        bridge._link_up = lambda: True
+        actions = []
+        bridge._run_helper = lambda action, env=None: actions.append(action)
+        bridge._start_worker = lambda fn: fn()
+        bridge.reconcile()
+        self.assertEqual(actions, [])
+        self.assertIsNotNone(bridge.unregistered_since)
+        bridge.unregistered_since -= 16.0
+        bridge.reconcile()
+        self.assertEqual(actions, ["down"])
+        self.assertIsNone(bridge.active_apn)
+
+        # ryu-call-audio: Get() raises DBusException InvalidArgs; early EnableSpeaker defers SIGUSR
+        ca_src = FB / "nethunter-ryu/hw/rootfs/usr/local/libexec/ryu-call-audio"
+        class FakeDBusError(Exception):
+            def __init__(self, msg, name=None):
+                super().__init__(msg)
+                self.name = name
+        dbus_m = types.ModuleType("dbus")
+        dbus_svc = types.ModuleType("dbus.service")
+        dbus_exc = types.ModuleType("dbus.exceptions")
+        dbus_exc.DBusException = FakeDBusError
+        dbus_svc.Object = type("Object", (), {"__init__": lambda self, *_a, **_kw: None})
+        dbus_svc.method = lambda *_a, **_kw: (lambda fn: fn)
+        dbus_svc.signal = lambda *_a, **_kw: (lambda fn: fn)
+        dbus_m.service = dbus_svc
+        dbus_m.exceptions = dbus_exc
+        dbus_m.PROPERTIES_IFACE = "org.freedesktop.DBus.Properties"
+        dbus_m.UInt32 = int
+        dbus_ml = types.ModuleType("dbus.mainloop")
+        dbus_ml_glib = types.ModuleType("dbus.mainloop.glib")
+        dbus_ml_glib.DBusGMainLoop = lambda **_kw: None
+        timers = []
+        repo_ca = types.ModuleType("gi.repository")
+        repo_ca.GLib = types.SimpleNamespace(
+            timeout_add_seconds=lambda *_a: 0,
+            timeout_add=lambda ms, fn: (timers.append((ms, fn)), len(timers))[1],
+            source_remove=lambda _id: True,
+        )
+        with patch.dict(sys.modules, {
+            "dbus": dbus_m, "dbus.service": dbus_svc, "dbus.exceptions": dbus_exc,
+            "dbus.mainloop": dbus_ml, "dbus.mainloop.glib": dbus_ml_glib,
+            "gi": gi_m, "gi.repository": repo_ca,
+        }), patch.object(sys, "dont_write_bytecode", True):
+            loader = SourceFileLoader("ryu_ca_hardening", str(ca_src))
+            ca = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+            loader.exec_module(ca)
+        svc = ca.CallAudio(None, None)
+        svc.PropertiesChanged = lambda *_a: None
+        with self.assertRaises(FakeDBusError) as ctx:
+            svc.Get(ca.IFACE, "NoSuchProp")
+        self.assertEqual(ctx.exception.name, "org.freedesktop.DBus.Error.InvalidArgs")
+        sent_sigs = []
+        svc.proc = types.SimpleNamespace(poll=lambda: None, send_signal=sent_sigs.append)
+        svc.voice_started_at = ca.time.monotonic()
+        svc.EnableSpeaker(True)
+        self.assertEqual(sent_sigs, [])
+        self.assertEqual(len(timers), 1)
+        timers[0][1]()
+        self.assertEqual(sent_sigs, [__import__("signal").SIGUSR2])
 
 
 if __name__ == "__main__":

@@ -85,8 +85,13 @@ copy_tree() {
 }
 copy_tree "$WORK/hw/rootfs" "$r"
 copy_tree "$WORK/slotb-hw" "$r"
+if [[ -x $WORK/ryu-voice-stage/usr/local/bin/ryu-voice ]]; then
+    install -m 755 "$WORK/ryu-voice-stage/usr/local/bin/ryu-voice" "$r/usr/local/bin/ryu-voice"
+fi
 sed -i "s/<policy user=\"ryu\">/<policy user=\"$LINUX_USER\">/;s/ryu by name too/$LINUX_USER by name too/" \
     "$r/etc/dbus-1/system.d/org.Qti.AgmService.conf"
+sed -i "s/<policy user=\"ryu\">/<policy user=\"$LINUX_USER\">/" \
+    "$r/etc/dbus-1/system.d/90-ryu-modemmanager.conf"
 # MCFG for the modem (tqftpserv) and the ADSP dynamic modules (audio PD) come from the
 # slot b firmware partitions that msm-firmware-loader mounts at boot.
 ln -sfn /run/msm-firmware-loader/mnt/modem_b/image/modem_pr "$r/usr/lib/firmware/modem_pr"

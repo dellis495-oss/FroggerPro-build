@@ -24,6 +24,14 @@ check_kaeru_keyboard() {
     done
     (cd "$KAERU_KEYBOARD" && sha256sum -c --quiet SHA256SUMS) || { echo "SHA256SUMS mismatch in $KAERU_KEYBOARD" >&2; exit 1; }
 }
+# Optional verified v3 ryu-voice arm64 override (overrides older slotb-hw/usr/local/bin/ryu-voice when present).
+RYU_VOICE_STAGE=${RYU_VOICE_STAGE:-$(dirname "$(dirname "${TOP:-$(dirname "$(dirname "$CFG_DIR")")}")")/ryu-voice-arm64}
+check_ryu_voice_stage() {
+    [[ -d $RYU_VOICE_STAGE ]] || return 0
+    [[ -r $RYU_VOICE_STAGE/SHA256SUMS ]] || { echo "Missing $RYU_VOICE_STAGE/SHA256SUMS" >&2; exit 1; }
+    [[ -x $RYU_VOICE_STAGE/ryu-voice ]] || { echo "Missing executable $RYU_VOICE_STAGE/ryu-voice" >&2; exit 1; }
+    (cd "$RYU_VOICE_STAGE" && sha256sum -c --quiet SHA256SUMS) || { echo "SHA256SUMS mismatch in $RYU_VOICE_STAGE" >&2; exit 1; }
+}
 files=(
     -C "$CFG_DIR" brand.py customize.sh fossfrog.gpg logind-session.conf mobile hw tools public apps
     -C "$(dirname "$SLOTB_HW")" "$(basename "$SLOTB_HW")"
@@ -56,6 +64,7 @@ fi
 case ${2:-} in
     --check)
         check_kaeru_keyboard
+        check_ryu_voice_stage
         files=("${files[@]}")
         for ((i=0; i<${#files[@]}; ++i)); do
             if [[ ${files[i]} == -C ]]; then
@@ -68,6 +77,7 @@ case ${2:-} in
         SLOTB_HW=$SLOTB_HW "$CFG_DIR/stage-slotb-hw.sh" --check >/dev/null ;;
     --transfer)
         check_kaeru_keyboard
+        check_ryu_voice_stage
         SLOTB_HW=$SLOTB_HW "$CFG_DIR/stage-slotb-hw.sh" --check >/dev/null
         printf '%s  %s\n' "$FOSSFROG_SHA" "$CFG_DIR/fossfrog.gpg" | sha256sum -c --quiet
         umask 077
@@ -76,6 +86,10 @@ case ${2:-} in
         if [[ ${RYU_PLAIN:-0} == 0 ]]; then
             tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \
                 --transform='s|^|kaeru-keyboard/|' -C "$KAERU_KEYBOARD" "${KAERU_KB_FILES[@]}"
+        fi
+        if [[ -d $RYU_VOICE_STAGE ]]; then
+            tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \
+                --transform='s|^|ryu-voice-stage/usr/local/bin/|' -C "$RYU_VOICE_STAGE" ryu-voice
         fi ;;
     *) exit 2 ;;
 esac

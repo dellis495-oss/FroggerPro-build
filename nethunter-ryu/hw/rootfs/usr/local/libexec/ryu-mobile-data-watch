@@ -15,6 +15,8 @@ import os
 import signal
 import subprocess
 import sys
+import threading
+import time
 
 from gi.repository import Gio, GLib
 
@@ -26,6 +28,8 @@ MM_BUS = "org.freedesktop.ModemManager1"
 MM_PATH = "/org/freedesktop/ModemManager1"
 HELPER = os.environ.get("RYU_MOBILE_DATA_BIN", "/usr/local/sbin/ryu-mobile-data")
 STATE_DIR = os.environ.get("RYU_STATE", "/run/ryu-mobile-data")
+HELPER_TIMEOUT = 120
+UNREGISTERED_TEARDOWN_SEC = 15.0
 
 
 def log(msg: str) -> None:
@@ -38,6 +42,10 @@ class MobileDataBridge:
         self.pending_id = 0
         self.active_apn: str | None = None
         self.last_failed_key: tuple[str, str] | None = None
+        self.unregistered_since: float | None = None
+        self._lock = threading.Lock()
+        self._worker_busy = False
+        self._reconcile_again = False
 
         # Subscribe to NetworkManager property/settings changes
         self.bus.signal_subscribe(
@@ -239,7 +247,56 @@ class MobileDataBridge:
             except Exception as exc:
                 log(f"could not turn off NetworkManager autoconnect: {exc}")
 
+    def _run_helper(self, action: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess | None:
+        try:
+            return subprocess.run(
+                [HELPER, action],
+                env=env,
+                capture_output=(action == "up"),
+                text=True,
+                check=False,
+                timeout=HELPER_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired:
+            log(f"helper {action} timed out after {HELPER_TIMEOUT}s")
+            return None
+        except OSError as exc:
+            log(f"helper {action} failed: {exc}")
+            return None
+
+    def _start_worker(self, fn) -> None:
+        with self._lock:
+            if self._worker_busy:
+                self._reconcile_again = True
+                return
+            self._worker_busy = True
+            self._reconcile_again = False
+
+        def runner() -> None:
+            try:
+                fn()
+            except Exception as exc:
+                log(f"worker error: {exc}")
+            finally:
+                rerun = False
+                with self._lock:
+                    self._worker_busy = False
+                    rerun = self._reconcile_again
+                    self._reconcile_again = False
+                if rerun:
+                    GLib.idle_add(self._trigger_reconcile)
+
+        threading.Thread(target=runner, daemon=True).start()
+
+    def _trigger_reconcile(self) -> bool:
+        self.schedule_reconcile(50)
+        return False
+
     def reconcile(self) -> None:
+        with self._lock:
+            if self._worker_busy:
+                self._reconcile_again = True
+                return
         try:
             self._stop_nm_autoconnect()
         except Exception as exc:
@@ -248,15 +305,37 @@ class MobileDataBridge:
         registered, modem_path = self._modem_registered()
 
         if not want:
+            self.unregistered_since = None
             if self.active_apn is not None or self._link_up():
-                log("Mobile Data off -> bringing down rmnet_data0")
-                subprocess.run([HELPER, "down"], check=False)
-                self.active_apn = None
-                self.last_failed_key = None
+                def do_down() -> None:
+                    log("Mobile Data off -> bringing down rmnet_data0")
+                    self._run_helper("down")
+                    self.active_apn = None
+                    self.last_failed_key = None
+                self._start_worker(do_down)
             return
 
         if not registered:
+            if self.active_apn is not None or self._link_up():
+                now = time.monotonic()
+                if self.unregistered_since is None:
+                    self.unregistered_since = now
+                    self.schedule_reconcile(int(UNREGISTERED_TEARDOWN_SEC * 1000) + 250)
+                    return
+                elapsed = now - self.unregistered_since
+                if elapsed < UNREGISTERED_TEARDOWN_SEC:
+                    remain_ms = max(250, int((UNREGISTERED_TEARDOWN_SEC - elapsed) * 1000) + 100)
+                    self.schedule_reconcile(remain_ms)
+                    return
+                self.unregistered_since = None
+                def do_stale_down() -> None:
+                    log("modem unregistered >15s -> tearing down stale rmnet_data0")
+                    self._run_helper("down")
+                    self.active_apn = None
+                self._start_worker(do_stale_down)
             return
+
+        self.unregistered_since = None
 
         if self.active_apn == apn and self._link_up():
             return
@@ -265,28 +344,36 @@ class MobileDataBridge:
         if self.last_failed_key == fail_key:
             return
 
-        if self.active_apn is not None or self._link_up():
-            log(f"APN changed ({self.active_apn!r} -> {apn!r}) -> restarting")
-            subprocess.run([HELPER, "down"], check=False)
-            self.active_apn = None
-
+        need_restart = self.active_apn is not None or self._link_up()
+        prev_apn = self.active_apn
         env = os.environ.copy()
         if apn:
             env["RYU_APN"] = apn
         else:
             env.pop("RYU_APN", None)
-        log(f"Mobile Data on (APN={apn or 'auto'}) -> running {HELPER} up")
-        res = subprocess.run([HELPER, "up"], env=env, capture_output=True, text=True)
-        if res.returncode == 0:
-            self.active_apn = apn
-            self.last_failed_key = None
-            log(f"Mobile Data connected (APN={apn or 'auto'})")
-        else:
-            self.last_failed_key = fail_key
-            err = (res.stderr or res.stdout).strip().splitlines()
-            tail = err[-1] if err else f"exit {res.returncode}"
-            log(f"Mobile Data up failed (APN={apn or 'auto'}): {tail}")
-            subprocess.run([HELPER, "down"], check=False)
+
+        def do_up() -> None:
+            if need_restart:
+                log(f"APN changed ({prev_apn!r} -> {apn!r}) -> restarting")
+                self._run_helper("down")
+                self.active_apn = None
+            log(f"Mobile Data on (APN={apn or 'auto'}) -> running {HELPER} up")
+            res = self._run_helper("up", env=env)
+            if res is not None and res.returncode == 0:
+                self.active_apn = apn
+                self.last_failed_key = None
+                log(f"Mobile Data connected (APN={apn or 'auto'})")
+            else:
+                self.last_failed_key = fail_key
+                if res is not None:
+                    err = (res.stderr or res.stdout or "").strip().splitlines()
+                    tail = err[-1] if err else f"exit {res.returncode}"
+                else:
+                    tail = "timeout or exec error"
+                log(f"Mobile Data up failed (APN={apn or 'auto'}): {tail}")
+                self._run_helper("down")
+
+        self._start_worker(do_up)
 
 
 def main() -> int:

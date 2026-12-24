@@ -48,10 +48,22 @@ need_apn() {
     esac
 }
 
-ipa_ext() { # sub-cmd, packed-args (python struct expression), optional ignore_einval
-python3 - "$1" "$2" "${3:-0}" <<'P'
+ipa_ext() { # sub-cmd, ignore_err, [arg1], [arg2]
+python3 - "$1" "${2:-0}" "${3:-}" "${4:-}" <<'P'
 import errno,fcntl,socket,struct,ctypes,sys
-sub=int(sys.argv[1]); data=eval(sys.argv[2]) if sys.argv[2] else b""; ignore=int(sys.argv[3])
+sub=int(sys.argv[1]); ignore=int(sys.argv[2]); a1,a2=sys.argv[3],sys.argv[4]
+if sub == 16:
+    data = b""
+elif sub == 6:
+    data = struct.pack("<I", 1 << 1)
+elif sub == 7:
+    data = struct.pack("<III", (1 << 1) | (1 << 5), 16384, 32)
+elif sub == 5:
+    data = struct.pack("<I16s", int(a1), a2.encode("ascii"))
+elif sub == 20:
+    data = struct.pack("<I", int(a1))
+else:
+    raise ValueError(f"unsupported ipa_ext sub-command: {sub}")
 s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
 buf=ctypes.create_string_buffer(struct.pack("<I",sub)+data.ljust(60,b"\0"),64)
 try:
@@ -111,7 +123,7 @@ stage() {
 case "$1" in
 check)
     ip link show rmnet_ipa0 >/dev/null && echo "rmnet_ipa0 present"
-    echo "ep pair: $(ipa_ext 16 '')"
+    echo "ep pair: $(ipa_ext 16 0)"
     $Q --dms-get-operating-mode | grep Mode
     $Q --wda-get-data-format=ep-type=embedded,ep-iface-number=1 2>&1 | grep -i -E "protocol|error" || true ;;
 port)
@@ -119,7 +131,7 @@ port)
         echo "port already open"
         return 0
     fi
-    P=$(ipa_ext 16 ''); RX=$((0x$(echo "$P" | cut -c1-2))); TX=$((0x$(echo "$P" | cut -c9-10)))
+    P=$(ipa_ext 16 0); RX=$((0x$(echo "$P" | cut -c1-2))); TX=$((0x$(echo "$P" | cut -c9-10)))
     $Q --dpm-open-port="hw-data-ep-type=embedded,hw-data-ep-iface-number=1,hw-data-rx-id=$RX,hw-data-tx-id=$TX"
     : > "$STATE/port_ok" ;;
 format)
@@ -134,8 +146,8 @@ ipa)
         # Ingress needs INGRESS_FORMAT_AGG_DATA (1<<5): without it the WAN_CONS handler
         # parses every buffer as an IPA status packet and BUG()s in skb_pull on the
         # first downlink QMAP frame. With it, aggregated QMAP goes straight to rmnet_core.
-        ipa_ext 6 'struct.pack("<I",1<<1)' 1
-        ipa_ext 7 'struct.pack("<III",(1<<1)|(1<<5),16384,32)' 1
+        ipa_ext 6 1
+        ipa_ext 7 1
         : > "$STATE/ipa_ok"
     fi
     if [ -f "$STATE/ipa_mux_$MUX" ]; then
@@ -144,7 +156,7 @@ ipa)
     fi
     # Register this link's mux channel independently of ipa_ok so mux 2 (rmnet_data1)
     # is never skipped when an older ipa_ok marker already exists.
-    ipa_ext 5 "struct.pack(\"<I16s\",$MUX,b\"$DEV\")" 1
+    ipa_ext 5 1 "$MUX" "$DEV"
     : > "$STATE/ipa_mux_$MUX" ;;
 link)
     modprobe rmnet_core
@@ -170,7 +182,7 @@ addr)
         # No kernel-made address either: it would answer the modem's traffic.
         sysctl -qw net.ipv6.conf.$DEV.accept_ra=0 net.ipv6.conf.$DEV.autoconf=0 net.ipv6.conf.$DEV.addr_gen_mode=1
         ip link set $DEV mtu "${MTU:-1400}" up
-        ipa_ext 20 'struct.pack("<I",0)' >/dev/null
+        ipa_ext 20 0 0 >/dev/null
         return 0
     fi
     ip link set rmnet_data0 mtu "${MTU:-1400}" up
@@ -211,7 +223,7 @@ addr)
         echo "warning: the carrier sent no DNS servers" >&2
     fi
     # keep the IPA clock voted while data is up (netmgrd does the same)
-    ipa_ext 20 'struct.pack("<I",0)' >/dev/null ;;
+    ipa_ext 20 0 0 >/dev/null ;;
 down)
     for f in 4 6; do if wants $f; then stop_family $f; fi; done
     if [ -s "$LS/handle" ] || [ -s "$LS/handle6" ]; then return 0; fi
@@ -219,7 +231,7 @@ down)
     if [ "$DEV" = rmnet_data1 ]; then
         ip link del $DEV 2>/dev/null || true
         [ -s "$STATE/handle" ] || [ -s "$STATE/handle6" ] ||
-            ipa_ext 20 'struct.pack("<I",1)' >/dev/null 2>&1 || true
+            ipa_ext 20 0 1 >/dev/null 2>&1 || true
         return 0
     fi
     ip rule del pref 700 2>/dev/null || true
@@ -229,7 +241,7 @@ down)
     ip link del rmnet_data0 2>/dev/null || true
     # The calls connection needs the clock too.
     [ -s "$STATE/ims/handle" ] || [ -s "$STATE/ims/handle6" ] ||
-        ipa_ext 20 'struct.pack("<I",1)' >/dev/null 2>&1 || true ;;
+        ipa_ext 20 0 1 >/dev/null 2>&1 || true ;;
 *) echo "usage: $0 [check|port|format|ipa|link|call|addr|down|up]"; exit 2 ;;
 esac
 }
