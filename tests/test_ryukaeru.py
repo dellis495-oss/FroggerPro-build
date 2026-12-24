@@ -56,7 +56,7 @@ class Ryukaeru(unittest.TestCase):
         self.script(self.fake / "bin/adb", "#!/bin/sh\nexit 1\n")
         self.script(self.fake / "bin/sleep", "#!/bin/sh\n")
         # Other jobs on the test machine must not decide the result.
-        self.script(self.fake / "bin/pgrep", '#!/bin/sh\ncat "$FAKE/busy" 2>/dev/null\n')
+        self.script(self.fake / "bin/pgrep", '#!/bin/sh\n[ -f "$FAKE/busy" ] || exit 1\ngrep -E -- "$2" "$FAKE/busy"\n')
         self.script(self.fake / "bin/curl", '#!/bin/sh\nfor a; do case $a in\n'
                     '*FroggerPro.json*) cat "$FAKE/rom.json";; *apps/latest.json*) cat "$FAKE/apps.json";;\n'
                     'esac; done\n')
@@ -191,7 +191,7 @@ class Ryukaeru(unittest.TestCase):
         result = self.run_it(answer="2\n2\n2\nRUN\nno\n0")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("Not confirmed", result.stdout)
-        self.assertEqual(self.calls(), [f"flash-dualboot-clean.sh --nethunter --ryu-dir {first} --check"] * 2)
+        self.assertEqual(self.calls(), [f"flash-dualboot-clean.sh --nethunter --ryu-dir {first} --slot-b-only --check"] * 2)
         self.assertEqual(self.writes(), [])
 
     def test_shared_android_environment(self):
@@ -247,7 +247,7 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("RyuKaeru-FroggerPro-20261224T010000Z-BBBBBB", result.stdout)
         self.assertIn("[newest]", result.stdout)
-        self.assertEqual(self.calls(), [f"flash-dualboot-clean.sh --nethunter --ryu-dir {newer} --check"])
+        self.assertEqual(self.calls(), [f"flash-dualboot-clean.sh --nethunter --ryu-dir {newer} --slot-b-only --check"])
         self.assertNotIn(str(older), self.calls()[0])
 
     def test_status_reports_resources_partials_and_latest_log(self):
@@ -332,7 +332,7 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         new, _ = self.bundle("NEW"), self.bundle("OLD", age=100)
         result = self.run_it("flash", "linux", "--go", answer="FLASH LINUX")
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn(f"flash-dualboot-clean.sh --nethunter --ryu-dir {new} --check", self.calls())
+        self.assertIn(f"flash-dualboot-clean.sh --nethunter --ryu-dir {new} --slot-b-only --check", self.calls())
         self.assertEqual(self.writes(), ["fastboot set_active a"] * 2 +
                          [f"fastboot flash {p}_b {new}/{p}.img" for p in SLOT_B] +
                          [f"fastboot flash ryu_linux {new}/ryu_linux.simg"])
@@ -379,6 +379,29 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         self.assertEqual(result.returncode, 0, result.stdout)
         base = f"flash-dualboot-clean.sh --nethunter --ryu-dir {path}"
         self.assertEqual(self.calls(), [base + " --check", base + " --wipe --flash"])
+
+    def test_flash_b_and_verify_allowed_during_build_but_blocked_by_flash(self):
+        path = self.bundle("A")
+        self.state(busy="42 /mnt/data/out/soong_ui --build-mode\n43 bash /x/combined-build-only.sh --nethunter --build\n")
+        # Slot B flash and verify read only finished bundles, so a running build must not block them.
+        fb_res = self.run_it("flash", "B", "--go", answer="FLASH LINUX")
+        self.assertEqual(fb_res.returncode, 0, fb_res.stdout)
+        self.assertIn(f"fastboot flash ryu_linux {path}/ryu_linux.simg", self.writes())
+        v_res = self.run_it("verify", "--go")
+        self.assertEqual(v_res.returncode, 0, v_res.stdout)
+        self.assertIn(f"verify-ryu-linux.sh {path}", self.calls())
+        # Slot A and both still refuse to read a mutating out/ during an Android build.
+        fa_res = self.run_it("flash", "A", "--go", answer="FLASH ANDROID")
+        self.assertNotEqual(fa_res.returncode, 0)
+        self.assertIn("is running", fa_res.stdout)
+        both_res = self.run_it("flash", "both", "--go", answer="FLASH BOTH")
+        self.assertNotEqual(both_res.returncode, 0)
+        self.assertIn("is running", both_res.stdout)
+        # Another phone flash MUST still block Slot B flash.
+        self.state(busy="99 /init fastboot.exe -s SER1 flash super current.img\n")
+        blocked = self.run_it("flash", "B", "--go", answer="FLASH LINUX")
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn("using the phone", blocked.stdout)
 
     def test_busy_machine_stops_the_job(self):
         self.bundle("A")

@@ -303,7 +303,7 @@ fi
 #   here   this checkout only
 case "$JOB" in
     "build release"|"clean staging"|"clean out"|publish*) AREA=layer ;;
-    image|"build android"|"build all"|flash*) AREA=both ;;
+    image|"build android"|"build all"|"flash android"|"flash both") AREA=both ;;
     *) AREA=here ;;
 esac
 [[ -n $ROM_LOWER ]] || AREA=here
@@ -327,7 +327,7 @@ if [[ $EUID == 0 ]]; then
     mkdir -p "$ROM_MOUNT"
     install -d -o "$OWNER" -g "$(id -gn "$OWNER")" "$ROM_WORK" "$ROM_WORK/upper" "$ROM_WORK/work"
     exec 9>"$ROM_WORK/lock"
-    flock -n 9 || fail "Another job is using the Android build area ($ROM_WORK)"
+    flock -n 9 || fail "An Android build is currently using $ROM_WORK (flashing Slot A/both cannot read a mutating out/; Slot B flash and verify still work while a build runs)"
     mount -t overlay overlay \
         -o "redirect_dir=on,lowerdir=$ROM_LOWER,upperdir=$ROM_WORK/upper,workdir=$ROM_WORK/work" "$ROM_MOUNT"
     [[ $AREA != both ]] || mount --bind "$TOOLS" "$ROM_MOUNT/$ROM_TREE/frogger-build"
@@ -360,17 +360,39 @@ RELEASES=$FB/releases
 export PATH="$PATH:/usr/sbin:/sbin"
 FASTBOOT=$(command -v fastboot || echo "$ROOT/out/host/linux-x86/bin/fastboot")
 ADB=$(command -v adb || echo "$ROOT/out/host/linux-x86/bin/adb")
-AVB=$ROOT/out/host/linux-x86/bin/avbtool
+HOST_BIN=$ROOT/out/host/linux-x86/bin
+if [[ ! -x $HOST_BIN/avbtool ]]; then
+    for cand in "${ROM_LOWER:+$ROM_LOWER/$ROM_TREE/out/host/linux-x86/bin}" "$HOME/ryu/$ROM_TREE/out/host/linux-x86/bin"; do
+        [[ -n $cand && -x $cand/avbtool ]] || continue
+        HOST_BIN=$cand
+        break
+    done
+fi
+AVB=$HOST_BIN/avbtool
 HALF=$(( ($(nproc) + 1) / 2 ))
 
 # ---------------------------------------------------------------- shared helpers
+busy_phone_jobs() {
+    pgrep -af 'fastboot(\.exe)? .*flash |/(flash-dualboot-clean|flash-lineage|sideload-ota|verify-ryu-linux)\.sh' || true
+}
 busy_jobs() {
     pgrep -af 'soong_ui --build-mode|mmdebstrap|fastboot(\.exe)? .*flash |/(combined-build|combined-build-only|build-and-publish|build-standalone-apps|release|package-dualboot-release|flash-dualboot-clean|flash-lineage|sideload-ota|verify-ryu-linux|upload-r2-release|publish-fdroid-r2)\.sh' || true
+}
+require_phone_idle() {
+    local busy
+    busy=$(busy_phone_jobs)
+    [[ -z $busy ]] || { printf '%s\n' "$busy" >&2; fail "Another flash or verify is already using the phone (above)"; }
 }
 require_idle() {
     local busy
     busy=$(busy_jobs)
     [[ -z $busy ]] || { printf '%s\n' "$busy" >&2; fail "Another build, flash or upload is running (above)"; }
+}
+hold_phone_lock() {   # serializes phone flashes/verifies without blocking on builds
+    [[ ! -L $BUILDS && ! -L $BUILDS/.phone-lock ]] || fail "Refusing symlinked build directory or phone lock"
+    mkdir -p "$BUILDS"
+    exec 7>"$BUILDS/.phone-lock"
+    flock -n 7 || fail "Another flash or verify is using the phone"
 }
 hold_lock() {   # the lock combined-build-only.sh takes, so no image changes under us
     [[ ! -L $BUILDS && ! -L $BUILDS/.lock ]] || fail "Refusing symlinked build directory or lock"
@@ -596,9 +618,15 @@ slot_b_incomplete() {
     fail "Slot B is incomplete. Android (slot A) is active and was not written. Run the same command again."
 }
 prepare_linux_flash() {
+    local mode=${1:-both}
     if (( GO )); then
-        require_idle
-        hold_lock
+        hold_phone_lock
+        if [[ $mode == slotb ]]; then
+            require_phone_idle
+        else
+            require_idle
+            hold_lock
+        fi
     fi
     pick_bundle
     [[ $(bundle_layout) == ryu_linux ]] || fail "Refusing legacy Linux inside super. Use a 55 GiB ryu_linux bundle."
@@ -632,6 +660,7 @@ flash_android() {
         echo "NOT checked: no slot B image here to compare the rollback index with."
     fi
     if (( ! GO )); then "$FB/flash-lineage.sh" --check; dry_run_end; fi
+    hold_phone_lock
     require_idle
     "$FB/flash-lineage.sh" --check
     echo
@@ -649,17 +678,16 @@ flash_android() {
 
 flash_linux() {
     local bytes part
-    prepare_linux_flash
+    prepare_linux_flash slotb
     bytes=$(linux_bytes)
     say "Plan: flash slot B only"
     echo "Slot B:    $BUNDLE"
     echo "Writes:    ${SLOT_B[*]/%/_b}"
     echo "Linux:     ryu_linux ($(gib "$bytes")). ERASES every file in Linux, home folder included"
     echo "Slot A:    not written; Android, its data and super are left alone"
+    echo "Safe while a build runs: reads only this finished bundle and never touches Android out/."
     echo "Afterwards slot A is active, so you can run '$(basename "$SELF") verify' before Linux first starts."
-    "$FB/flash-dualboot-clean.sh" --nethunter --ryu-dir "$BUNDLE" --check
-    echo
-    echo "The preflight above covers both slots. This command writes slot B only."
+    RYU_HOST_BIN="$HOST_BIN" "$FB/flash-dualboot-clean.sh" --nethunter --ryu-dir "$BUNDLE" --slot-b-only --check
     dry_run_end
     echo "This restarts the phone into the bootloader if Android is running."
     confirm "FLASH LINUX"
@@ -701,15 +729,15 @@ do_verify() {
     echo "Linux changes its own disk as soon as it runs, so a later check always reports differences."
     if (( ! REPAIR )); then
         dry_run_end
-        require_idle
-        hold_lock
+        hold_phone_lock
+        require_phone_idle
         "$FB/verify-ryu-linux.sh" "$BUNDLE"
         return
     fi
     echo "--repair REWRITES the differing chunks. If Linux has already started, that damages it."
     dry_run_end
-    require_idle
-    hold_lock
+    hold_phone_lock
+    require_phone_idle
     confirm "REPAIR LINUX"
     "$FB/verify-ryu-linux.sh" "$BUNDLE" --repair
 }
@@ -747,7 +775,7 @@ do_clean() {
                 gently m "$goal"
             ) || fail "m $goal failed" ;;
         partial|images)
-            if (( GO )); then hold_lock; fi
+            if (( GO )); then hold_lock; hold_phone_lock; fi
             if [[ $WHAT == partial ]]; then mapfile -d "" -t targets < <(runs partial)
             else mapfile -d "" -t targets < <(runs finished | tail -z -n +$(( ${KEEP:-2} + 1 ))); fi
             say "Plan: delete ${#targets[@]} slot B run(s) from $BUILDS"
