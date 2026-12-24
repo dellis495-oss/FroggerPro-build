@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kaeru Assistant
+Comment=Private chat on this phone, or with Claude
+Keywords=AI;Chat;Claude;Offline;Help;
+Exec=kaeru-assistant
+Icon=org.froggerpro.kaeruassistant
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

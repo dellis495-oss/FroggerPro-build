@@ -1,0 +1,101 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# LUKS2 vaults for KaeruFiles on Linux. Same container settings as Android's kaeru-vault.
+#
+#   kaeru-vault list                      no privileges needed
+#   pkexec kaeru-vault create NAME MB     passphrase: first line of stdin
+#   pkexec kaeru-vault open NAME          passphrase: first line of stdin
+#   pkexec kaeru-vault close|erase NAME
+#
+# Containers live in a root-owned directory, so the calling user can't swap a path under root.
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C.UTF-8
+umask 022
+die() { echo "$*" >&2; exit 1; }
+
+action=${1:-}
+name=${2:-}
+if [[ $EUID == 0 ]]; then uid=${PKEXEC_UID:-${SUDO_UID:-}}; else uid=$EUID; fi
+[[ $uid =~ ^[1-9][0-9]{0,9}$ ]] || die "Run this from your own account"
+base=${KAERU_VAULT_TEST_ROOT:-}
+[[ -z $base || $EUID != 0 ]] || die "The test root is not allowed as root"
+store=$base/var/lib/kaeru-vaults/$uid
+mounts=$base/run/kaeru-vaults/$uid
+
+if [[ $action == list ]]; then
+    shopt -s nullglob
+    for img in "$store"/*.luks; do
+        n=${img##*/}; n=${n%.luks}
+        if mountpoint -q "$mounts/$n"; then state=open; else state=locked; fi
+        printf '%s\t%s\t%s\t%s\n' "$n" "$(stat -c %s "$img")" "$state" "$mounts/$n"
+    done
+    exit 0
+fi
+
+[[ $name =~ ^[A-Za-z0-9_-]{1,32}$ ]] || die "Use 1 to 32 letters, digits, - or _"
+img=$store/$name.luks
+mnt=$mounts/$name
+map=kaeru_vault_${uid}_$name
+
+read_pass() {
+    IFS= read -r pass || [[ -n $pass ]] || die "No passphrase given"
+    [[ ${#pass} -ge 8 ]] || die "Use a passphrase of at least 8 characters"
+}
+# The exact bytes on stdin, never on a command line.
+unlock() { printf '%s' "$pass" | cryptsetup open --type luks2 --key-file=- "$img" "$map"; }
+lock() {
+    if mountpoint -q "$mnt"; then umount "$mnt" 2>/dev/null || die "The vault is in use. Close its files first"; fi
+    if [[ -e /dev/mapper/$map ]]; then cryptsetup close "$map" || die "Could not lock the vault"; fi
+    rmdir "$mnt" 2>/dev/null || true
+}
+
+case $action in
+    create|open|close|erase) [[ $EUID == 0 ]] || die "This needs administrator rights" ;;
+    *) die "usage: kaeru-vault list | create NAME MB | open NAME | close NAME | erase NAME" ;;
+esac
+[[ $action == create || -f $img ]] || die "There is no vault called $name"
+
+case $action in
+    create)
+        size=${3:-}
+        [[ $size =~ ^[1-9][0-9]{1,6}$ && $size -ge 32 ]] || die "The smallest vault is 32 MB"
+        [[ ! -e $img ]] || die "A vault called $name already exists"
+        read_pass
+        install -d -m 755 "${store%/*}" "$store"
+        free=$(df --output=avail -B1M "$store" | tail -1)
+        (( size + 512 < free )) || die "Not enough free space (${free} MB left)"
+        made=
+        cleanup() { [[ -n $made ]] || { (lock) || true; rm -f -- "$img"; }; }
+        trap cleanup EXIT
+        (umask 077; set -o noclobber; : > "$img")
+        fallocate -l "${size}M" "$img" || die "Could not reserve the space"
+        printf '%s' "$pass" | cryptsetup luksFormat --batch-mode --type luks2 \
+            --cipher aes-xts-plain64 --key-size 512 --hash sha256 \
+            --pbkdf argon2id --pbkdf-memory 262144 --pbkdf-parallel 4 --key-file=- "$img" \
+            || die "Could not create the encrypted container"
+        unlock || die "Could not open the new vault"
+        mkfs.ext4 -q -m 0 -L "$(printf 'vault_%s' "$name" | cut -c1-16)" "/dev/mapper/$map" \
+            || die "Could not format the new vault"
+        install -d -m 755 "${mounts%/*}" "$mounts"
+        install -d -m 700 "$mnt"
+        mount -t ext4 -o noatime,nosuid,nodev "/dev/mapper/$map" "$mnt" || die "Could not mount the new vault"
+        chown "$uid:$(id -g "$uid")" "$mnt"
+        chmod 700 "$mnt"
+        made=1 ;;
+    open)
+        mountpoint -q "$mnt" && exit 0
+        read_pass
+        [[ -e /dev/mapper/$map ]] || unlock || die "Wrong passphrase, or the vault is damaged"
+        install -d -m 755 "${mounts%/*}" "$mounts"
+        install -d -m 700 "$mnt"
+        mount -t ext4 -o noatime,nosuid,nodev "/dev/mapper/$map" "$mnt" || { lock; die "Could not mount the vault"; }
+        chown "$uid:$(id -g "$uid")" "$mnt" ;;
+    close) lock ;;
+    erase)
+        lock
+        # Without the header and key slots the contents can't be decrypted.
+        dd if=/dev/urandom of="$img" bs=1M count=16 conv=notrunc,fsync status=none || die "Could not erase the key slots"
+        rm -f -- "$img" ;;
+esac
