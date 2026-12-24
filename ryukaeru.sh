@@ -10,7 +10,8 @@
 #   ryukaeru.sh build android|all|release   Android OTA | OTA + apps + 55 GiB image | versioned release
 #   ryukaeru.sh image                       55 GiB NetHunter Pro image for slot B, reusing built Android
 #   ryukaeru.sh flash A|B|both              android (A), linux (B) or both slots
-#   ryukaeru.sh verify --go                 compare the flashed 55 GiB partition with its image
+#   ryukaeru.sh verify --go                 compare the flashed 55 GiB partition with its image;
+#                                           only between a flash and the first Linux start
 #   ryukaeru.sh clean staging|out|partial|images   see "Clean" below
 #   ryukaeru.sh publish rom|apps            upload an already built release (rom also uploads the apps)
 #
@@ -27,6 +28,7 @@
 #   --replace-linux   flash android: go on even if Linux lives inside super and will be erased.
 #   --repair          verify: rewrite only the chunks that differ.
 #   --keep N          clean images: how many finished images to keep (default 2, minimum 1).
+#   --again           publish: repeat it although these files are public, to finish a failed run.
 #   --verify          image: do not build; check the GPT, filesystems and checksums of an image.
 #   BUILD_NUMBER=...  optional env override for Android builds (default: kaeru.<UTC timestamp>).
 #
@@ -211,7 +213,7 @@ elif [[ $1 == menu ]]; then
     exit 0
 fi
 
-CHECK=0 GO=0 CLEAN=0 WIPE=0 REPLACE_LINUX=0 REPAIR=0 VERIFY=0 KEEP="" JOBS="" BUNDLE=""
+CHECK=0 GO=0 CLEAN=0 WIPE=0 REPLACE_LINUX=0 REPAIR=0 VERIFY=0 AGAIN=0 KEEP="" JOBS="" BUNDLE=""
 words=()
 while (( $# )); do
     case "$1" in
@@ -222,6 +224,7 @@ while (( $# )); do
         --replace-linux) REPLACE_LINUX=1 ;;
         --repair)        REPAIR=1 ;;
         --verify)        VERIFY=1 ;;
+        --again)         AGAIN=1 ;;
         --keep)          KEEP=${2:-}; [[ $KEEP =~ ^[1-9][0-9]{0,8}$ ]] || fail "--keep must be between 1 and 999999999"; shift ;;
         -j)              JOBS=${2:-}; [[ $JOBS =~ ^[1-9][0-9]*$ ]] || fail "-j needs a number"; shift ;;
         --bundle)        [[ -n ${2:-} && $2 != -* ]] || fail "--bundle needs a directory"; BUNDLE=$2; shift ;;
@@ -268,6 +271,7 @@ only_for --wipe "$WIPE" "flash android" "flash both"
 only_for --replace-linux "$REPLACE_LINUX" "flash android"
 only_for --repair "$REPAIR" verify
 only_for --verify "$VERIFY" image
+only_for --again "$AGAIN" "publish rom" "publish apps"
 only_for --keep "$KEEP" "clean images"
 [[ $JOB != status ]] || (( ! GO )) || fail "status never changes anything; drop --go"
 (( ! (VERIFY && GO) )) || fail "image --verify only reads; drop --go"
@@ -734,7 +738,7 @@ do_verify() {
         "$FB/verify-ryu-linux.sh" "$BUNDLE"
         return
     fi
-    echo "--repair REWRITES the differing chunks. If Linux has already started, that damages it."
+    echo "--repair REWRITES the differing chunks. If Linux has already started, that destroys it."
     dry_run_end
     hold_phone_lock
     require_phone_idle
@@ -793,10 +797,11 @@ do_clean() {
 }
 
 # Compare a local feed with the public one. A version number is never used for two builds.
+FRESH=0   # feeds that differ from the public ones
 check_public() {   # KIND LOCAL_FEED PUBLIC_URL
-    local live
+    local live state=0
     live=$(curl -fsS --max-time 30 "$3?c=$(date +%s)") || fail "Could not read $3, so a reused version cannot be ruled out"
-    python3 -I - "$1" "$2" "$live" <<'PY' || fail "The public $1 feed rules this upload out"
+    python3 -I - "$1" "$2" "$live" <<'PY' || state=$?
 import json, re, sys
 kind, path, live = sys.argv[1:]
 def read(text):
@@ -817,7 +822,13 @@ if ours == public and our_sums != public_sums:
     sys.exit(f"{ours} is already public with different files; build a new version")
 if ours == public:
     print(f"{kind}: these exact files are already public")
+    sys.exit(3)
 PY
+    case $state in
+        0) FRESH=$((FRESH + 1)) ;;
+        3) ;;
+        *) fail "The public $1 feed rules this upload out" ;;
+    esac
 }
 do_publish() {
     local feed rel="" apps version args=(--no-dualboot)
@@ -848,6 +859,10 @@ do_publish() {
     echo "Apps: $apps"
     check_public apps "$apps/latest.json" "$OTA_URL/apps/latest.json"
     (cd "$apps" && sha256sum -c --quiet SHA256SUMS) || fail "App checksums do not match"
+    if (( ! FRESH && ! AGAIN )); then
+        say "Nothing new to publish. If an earlier run stopped part way, add --again to repeat it."
+        exit 0
+    fi
     echo "Goes to: R2 buckets ryukaeruos-ota and ryukaeruos-fdroid, then reapingonline.org"
     echo "Phones running RyuKaeruOS will be offered $( [[ $WHAT == rom ]] && echo 'the ROM and the apps' || echo 'the apps')."
     echo "Old releases stay online. Slot B images are never uploaded: they hold your login hash."

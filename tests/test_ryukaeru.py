@@ -472,6 +472,19 @@ esac
         self.state(**{"rom.json": ""})
         self.assertNotEqual(self.run_it("publish", "rom").returncode, 0)
 
+    def test_publish_repeats_public_files_only_when_asked(self):
+        self.release("1.0.6", "same", "1.0.6", "same")
+        apps = self.fb / "releases/standalone-1.0.9/latest.json"
+        self.state(**{"apps.json": apps.read_text()})
+        first = self.run_it("publish", "rom", "--go", answer="PUBLISH ROM 1.0.6")
+        self.assertEqual(first.returncode, 0, first.stdout)
+        self.assertIn("Nothing new to publish", first.stdout)
+        self.assertEqual(self.calls(), [])
+        again = self.run_it("publish", "rom", "--again", "--go", answer="PUBLISH ROM 1.0.6")
+        self.assertEqual(again.returncode, 0, again.stdout)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertNotEqual(self.run_it("image", "--again").returncode, 0)
+
     def test_misplaced_options_stop(self):
         for args in (["flash"], ["flash", "linux", "--wipe"], ["publish", "rom", "--clean"], ["status", "--go"],
                      ["clean", "images", "--keep", "0"], ["build", "all", "extra"], ["nonsense"]):
