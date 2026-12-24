@@ -5,12 +5,18 @@ import json
 import os
 import pty
 import shutil
+import struct
 import subprocess
+import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 
 FB = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(FB))
+import ryu_linux_layout as layout
+
 CHILDREN = ("combined-build.sh", "combined-build-only.sh", "build-and-publish.sh", "release.sh",
             "flash-dualboot-clean.sh", "flash-lineage.sh", "verify-ryu-linux.sh")
 SLOT_B = ("boot", "init_boot", "dtbo", "vendor_boot", "pvmfw", "vbmeta", "recovery",
@@ -34,6 +40,18 @@ case "$1 ${2:-}" in
         echo a > "$FAKE/slot" ;;
 esac
 [[ "$*" != *"$(cat "$FAKE/break" 2>/dev/null || echo NEVER)"* ]] || exit 1
+"""
+# Answers a read of the root with $FAKE/root, or $FAKE/root.2 the second time and so on.
+ADB = """#!/usr/bin/env bash
+case "$*" in
+    get-state) echo device; exit ;;
+    get-serialno) echo SER1; exit ;;
+esac
+echo "adb $*" >> "$FAKE/calls"
+[[ "$1 $2 $3" == "-s SER1 exec-out" ]] || exit 1
+file=$FAKE/root.$(grep -c '^adb' "$FAKE/calls")
+[[ -f $file ]] || file=$FAKE/root
+cat "$file"
 """
 
 
@@ -387,6 +405,7 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         fb_res = self.run_it("flash", "B", "--go", answer="FLASH LINUX")
         self.assertEqual(fb_res.returncode, 0, fb_res.stdout)
         self.assertIn(f"fastboot flash ryu_linux {path}/ryu_linux.simg", self.writes())
+        self.flashed(path)
         v_res = self.run_it("verify", "--go")
         self.assertEqual(v_res.returncode, 0, v_res.stdout)
         self.assertIn(f"verify-ryu-linux.sh {path}", self.calls())
@@ -402,6 +421,110 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         blocked = self.run_it("flash", "B", "--go", answer="FLASH LINUX")
         self.assertNotEqual(blocked.returncode, 0)
         self.assertIn("using the phone", blocked.stdout)
+
+    def flashed(self, bundle):
+        """Give the bundle a real 55 GiB (sparse) image and put it on the stand-in phone."""
+        start, _ = layout.gpt_tables(layout.DISK_GUID)
+        block = bytearray(1024)
+        struct.pack_into("<I", block, 4, layout.ROOT_FS_BLOCKS)
+        struct.pack_into("<I", block, 24, 2)
+        block[56:58] = b"\x53\xef"
+        block[104:120] = uuid.UUID(layout.ROOT_ID).bytes
+        block[120:129] = b"pmOS_root"
+        with (bundle / "ryu_linux.img").open("wb") as f:
+            f.truncate(BYTES)
+            f.write(start)
+            f.seek(layout.ROOT[0] * layout.BLOCK + 1024)
+            f.write(block)
+        self.script(self.fake / "bin/adb", ADB)
+        root = bytearray(2**22 + 4096)
+        root[1024:2048] = block
+        (self.fake / "root").write_bytes(root)
+        return root
+
+    def verify_calls(self):
+        return [c for c in self.calls() if c.startswith("verify-ryu-linux.sh")]
+
+    def test_verify_runs_on_a_fresh_flash(self):
+        path = self.bundle("20261224T010101Z-AAAAAA")
+        root = self.flashed(path)
+        # Blank is allowed: this bootloader has dropped whole regions of a flash.
+        for content in (root, bytes(len(root))):
+            (self.fake / "root").write_bytes(content)
+            for args, answer, reads in ((("verify", "--go"), None, 1),
+                                        (("verify", "--repair", "--go"), "REPAIR LINUX", 2)):
+                (self.fake / "calls").unlink(missing_ok=True)
+                result = self.run_it(*args, answer=answer)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                want = f"verify-ryu-linux.sh {path}" + (" --repair" if "--repair" in args else "")
+                self.assertEqual(self.verify_calls(), [want])
+                asked = [c for c in self.calls() if c.startswith("adb")]
+                self.assertEqual(len(asked), reads)
+                for call in asked:
+                    self.assertIn(f"dd if=/dev/block/by-name/ryu_linux bs=4096 skip={layout.ROOT[0]} count=1025", call)
+                    self.assertNotIn("of=", call)
+
+    def test_verify_refuses_once_linux_has_started(self):
+        root = self.flashed(self.bundle("20261224T010101Z-AAAAAA"))
+
+        def changed(*edits, base=root):
+            data = bytearray(base)
+            for at, value in edits:
+                data[at:at + len(value)] = value
+            return bytes(data)
+
+        luks, second = b"LUKS\xba\xbe\0\2", b"SKUL\xba\xbe\0\2"
+        blank = bytes(len(root))
+        encrypted, started = "already encrypted", "Linux has already started, or another image"
+        cases = {
+            "encrypted": (changed((0, luks), (16384, second), (1024, os.urandom(8192))), encrypted),
+            "encryption cut off, old filesystem still there": (changed((0, luks)), encrypted),
+            "only the second header": (changed((16384, second)), encrypted),
+            "only the second header, large": (changed((2**22, second), base=blank), encrypted),
+            "mounted once": (changed((1024 + 48, b"\1\2\3\4")), started),
+            "another filesystem": (changed((1024 + 104, os.urandom(16))), started),
+            "blank filesystem block only": (changed((1024, bytes(1024)), (8192, b"x")), "Do not repair"),
+            "same filesystem block, other data": (changed((8192, b"x")), "Do not repair"),
+            "short": (bytes(root[:-1]), "could not be read"),
+            "short and blank": (blank[:4096], "could not be read"),
+            "too long": (bytes(root) + b"\0", "could not be read"),
+            "empty": (b"", "could not be read"),
+        }
+        for name, (content, message) in cases.items():
+            (self.fake / "root").write_bytes(content)
+            for args, answer in ((("verify", "--go"), None), (("verify", "--repair", "--go"), "REPAIR LINUX")):
+                with self.subTest(name, args=args):
+                    result = self.run_it(*args, answer=answer)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stdout)
+                    self.assertNotIn("Type REPAIR LINUX", result.stdout)
+        self.assertEqual(self.verify_calls(), [])
+
+    def test_verify_refuses_when_adb_fails(self):
+        root = self.flashed(self.bundle("20261224T010101Z-AAAAAA"))
+        identify = '[ "$1" != get-state ] || { echo device; exit; }\n[ "$1" != get-serialno ] || { echo SER1; exit; }\n'
+        for text in ("#!/bin/sh\nexit 1\n", "#!/bin/sh\n" + identify + "exit 1\n",
+                     "#!/bin/sh\n" + identify + 'cat "$FAKE/root"\nexit 1\n'):
+            self.script(self.fake / "bin/adb", text)
+            for args, answer in ((("verify", "--go"), None), (("verify", "--repair", "--go"), "REPAIR LINUX")):
+                self.assertNotEqual(self.run_it(*args, answer=answer).returncode, 0)
+        self.assertEqual(self.verify_calls(), [])
+
+    def test_repair_checks_again_after_the_confirmation(self):
+        root = self.flashed(self.bundle("20261224T010101Z-AAAAAA"))
+        root[:6] = b"LUKS\xba\xbe"
+        (self.fake / "root.2").write_bytes(root)
+        result = self.run_it("verify", "--repair", "--go", answer="REPAIR LINUX")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already encrypted", result.stdout)
+        self.assertEqual(len([c for c in self.calls() if c.startswith("adb")]), 2)
+        self.assertEqual(self.verify_calls(), [])
+
+    def test_repair_dry_run_leaves_the_phone_alone(self):
+        self.flashed(self.bundle("20261224T010101Z-AAAAAA"))
+        result = self.run_it("verify", "--repair")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.calls(), [])
 
     def test_busy_machine_stops_the_job(self):
         self.bundle("A")
