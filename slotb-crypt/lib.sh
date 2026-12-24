@@ -19,7 +19,7 @@ UI=unl0kr
 IDLE=60                                              # seconds until the screen goes dark
 DARK=240                                             # then until power off (5 minutes in all)
 DARK_CHARGER=10800                                   # the same when started by the charger
-BRIGHTNESS=1200                                      # of 16383
+BRIGHTNESS=4000                                      # of 16383
 BACKLIGHT=/sys/class/backlight/panel0-backlight/brightness
 SUPPLIES=/sys/class/power_supply
 BOOTCONFIG=/proc/bootconfig
@@ -45,18 +45,21 @@ start_system() {
     mkdir -m 700 $RUN || return 1
     exec > /dev/null 2>&1 < /dev/null
     printf /lib/firmware/postmarketos > /sys/module/firmware_class/parameters/path || :
+    log "system ready"
 }
 
 load_modules() {
     while read -r module; do
         insmod "$module" || log "module failed: $module"
     done < "$1"
+    log "modules loaded"
 }
 
 start_udev() {
     /usr/lib/systemd/systemd-udevd --daemon || return 1
     udevadm trigger --action=add || return 1
     udevadm settle --timeout=20 || log "udev settle timed out"
+    log "udev ready"
 }
 
 wait_for_display() {
@@ -137,12 +140,12 @@ ask() {
         ) > /dev/null 2>&1 &
         watcher=$!
         result=0
-        P=$($UI -n -m "$1" 2>/dev/null < /dev/null) || result=$?
+        P=$($UI -n -m "$1" 2>$RUN/ui.err < /dev/null) || result=$?
         { kill $watcher; wait $watcher; } 2>/dev/null || :
         if [ -e $RUN/idle ]; then P=; dark; continue; fi
         if [ $result = 0 ]; then [ -z "$P" ] || return 0; continue; fi
         failures=$((failures + 1))
-        log "passphrase screen failed ($result)"
+        log "passphrase screen failed ($result): $(head -n 2 $RUN/ui.err 2>/dev/null | tr '\n' ' ')"
         [ $failures -lt 5 ] || power_off
         sleep 1
     done
@@ -155,8 +158,9 @@ fail_screen() {
     P=
     ui_stop
     result=0
-    timeout 300 $UI -m "$1 Type any letter and confirm to restart, or tap the power symbol to turn the phone off." > /dev/null 2>&1 < /dev/null || result=$?
+    timeout 300 $UI -m "$1 Type any letter and confirm to restart, or tap the power symbol to turn the phone off." > /dev/null 2>$RUN/ui.err < /dev/null || result=$?
     [ "$result" != 0 ] || restart
+    log "fail screen exited ($result): $(head -n 2 $RUN/ui.err 2>/dev/null | tr '\n' ' ')"
     power_off
 }
 
