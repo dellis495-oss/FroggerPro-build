@@ -27,7 +27,8 @@ class Units(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dev = Path(tmp)
             (dev / "disk/by-partlabel").mkdir(parents=True)
-            names = ["disk/by-partlabel/modemst1", "disk/by-partlabel/modemst2", "disk/by-partlabel/fsg", "qcom_rmtfs_uio1"]
+            names = ["disk/by-partlabel/modemst1", "disk/by-partlabel/modemst2", "disk/by-partlabel/fsg",
+                     "disk/by-partlabel/fsc", "qcom_rmtfs_uio1"]
 
             def appear():
                 for name in names:
@@ -55,7 +56,10 @@ class Units(unittest.TestCase):
         self.assertGreater(reset.name, "froggerpro.conf")
         for unit in ("rmtfs", "ryu-modem"):
             self.assertIn("\nRequires=ryu-modem-ready.service\n", (UNITS / f"{unit}.service.d/zz-ryu-modem-ready.conf").read_text())
-        self.assertIn("is-active --quiet rmtfs.service", (UNITS / "ryu-modem.service.d/zz-ryu-modem-ready.conf").read_text())
+        self.assertIn("\nRestart=on-failure\n", reset.read_text())
+        modem_conf = (UNITS / "ryu-modem.service.d/zz-ryu-modem-ready.conf").read_text()
+        for daemon in ("rmtfs.service", "tqftpserv.service", "pd-mapper.service"):
+            self.assertIn(f"is-active --quiet {daemon}", modem_conf)
 
     def test_early_boot_stages_every_unit(self):
         early = (HERE / "early").read_text()

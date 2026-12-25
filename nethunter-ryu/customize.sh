@@ -35,6 +35,20 @@ for item in msm-firmware-loader msm-firmware-loader-unpack; do
     copy "$HW/usr/sbin/$item.sh" "usr/sbin/$item.sh" 755
     copy "$HW/usr/lib/systemd/system/$item.service" "usr/lib/systemd/system/$item.service"
 done
+# Header v4 puts androidboot.slot_suffix in /proc/bootconfig, not /proc/cmdline, so qbootctl -a
+# prints errors and returns empty. Fall back to /proc/bootconfig inside ab_get_slot().
+python3 - "$r/usr/sbin/msm-firmware-loader.sh" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+old = '\techo "$ab_slot_suffix"'
+new = ('\t[ -n "$ab_slot_suffix" ] || ab_slot_suffix=$(sed -n '
+       '\'s/^androidboot\\.slot_suffix *= *"\\?\\(_[ab]\\)"\\?/\\1/p\' /proc/bootconfig 2>/dev/null | head -n1) || :\n'
+       '\techo "$ab_slot_suffix"')
+text = p.read_text()
+assert text.count(old) == 1, "unexpected ab_get_slot layout in msm-firmware-loader.sh"
+p.write_text(text.replace(old, new, 1))
+PY
 for name in froggerpro-wifi-init ryu-adsp; do
     copy "$DEVICE/$name" "usr/libexec/$name" 755
 done

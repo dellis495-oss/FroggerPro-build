@@ -13,4 +13,4 @@ After=systemd-udevd.service
 Type=oneshot
 RemainAfterExit=yes
 TimeoutStartSec=45
-ExecStart=/bin/sh -c 'n=0; for f in /dev/qcom_rmtfs_uio1 /dev/disk/by-partlabel/modemst1 /dev/disk/by-partlabel/modemst2 /dev/disk/by-partlabel/fsg; do until [ -e "$f" ]; do n=$((n + 1)); [ "$n" -le 300 ] || { echo "$f did not appear; the modem stays off" >&2; exit 1; }; sleep 0.1; done; done'
+ExecStart=/bin/sh -c 'n=0; for f in /dev/qcom_rmtfs_uio1 /dev/disk/by-partlabel/modemst1 /dev/disk/by-partlabel/modemst2 /dev/disk/by-partlabel/fsg /dev/disk/by-partlabel/fsc; do until [ -e "$f" ]; do n=$((n + 1)); [ "$n" -le 300 ] || { echo "$f did not appear; the modem stays off" >&2; exit 1; }; sleep 0.1; done; done'

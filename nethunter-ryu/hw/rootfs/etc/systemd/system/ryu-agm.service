@@ -3,10 +3,14 @@ Description=FroggerPro audio: AudioReach graph manager (AGM) D-Bus service
 After=ryu-audiopd.service dbus.service sound.target
 # Without the audio PD the DSP graphs cannot open.
 Requires=ryu-audiopd.service
+StartLimitIntervalSec=120
+StartLimitBurst=6
 
 [Service]
 Type=dbus
 BusName=org.Qti.AgmService
+# Wait for the ADSP sound card before starting agm_server so it does not crash-loop on boot.
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do [ -e /proc/asound/card0 ] && exit 0; sleep 1; done; echo "sound card0 not ready" >&2; exit 1'
 ExecStart=/usr/local/bin/agm_server
 # ryu-audio-route drops /run/ryu-audio/ready once the routes are set; the user
 # PipeWire waits for it (pipewire.service.d/60-ryu-wait-agm.conf).
@@ -15,7 +19,7 @@ RuntimeDirectory=ryu-audio
 # logged but keeps AGM up.
 ExecStartPost=-/usr/local/libexec/ryu-audio-route
 Restart=on-failure
-RestartSec=3
+RestartSec=5
 # A clean stop takes well under a second; never let a hang hold up restarts.
 TimeoutStopSec=5
 
