@@ -54,3 +54,6 @@ screenshots/
 /dualboot-45g/bt-dtb/
 /dualboot-45g/audioreach/
 /dualboot-45g/*.png
+
+# Wrangler cache: names the Cloudflare account and its owner
+.wrangler/
