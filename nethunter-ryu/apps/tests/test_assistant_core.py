@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Kaeru Assistant logic, with stand-in engines instead of llama.cpp and Claude Code."""
+"""Kaeru Assistant logic, with stand-in engines instead of llama.cpp and remote APIs."""
 import hashlib
 import http.server
 import json
@@ -48,6 +48,22 @@ class StoreTests(Base):
         loaded = core.load_settings()
         self.assertEqual(loaded, dict(core.DEFAULTS, persona="Editor"))
         self.assertEqual((core.data_dir() / "settings.json").stat().st_mode & 0o777, 0o600)
+
+    def test_legacy_claude_engine_migrates_to_cloud(self):
+        core.save_settings({"engine": "claude", "cloud_preset": "openrouter"})
+        loaded = core.load_settings()
+        self.assertEqual(loaded["engine"], "cloud")
+        self.assertEqual(loaded["cloud_preset"], "openrouter")
+
+    def test_api_key_stored_privately(self):
+        self.assertFalse(core.has_api_key())
+        core.save_api_key("  sk-test-1234567890  ")
+        self.assertTrue(core.has_api_key())
+        self.assertEqual(core.load_api_key(), "sk-test-1234567890")
+        self.assertEqual(core.api_key_path().stat().st_mode & 0o777, 0o600)
+        core.save_api_key("")
+        self.assertFalse(core.has_api_key())
+        self.assertEqual(core.load_api_key(), "")
 
     def test_chats(self):
         chat = {"title": "Hi", "session": None, "messages": [["user", "q", True], ["assistant", "a", True]]}
@@ -190,48 +206,168 @@ class LocalEngineTests(Base):
             self.assertIn("hot", core.LocalEngine().reply(dict(core.DEFAULTS), [], "x", print).text)
 
 
-class ClaudeEngineTests(Base):
-    def ask(self, events, code=0, image=None, session=None):
-        body = f"open({str(self.dir / 'seen')!r}, 'w').write(json.dumps([sys.argv, sys.stdin.read(), dict(os.environ)]))\n" \
-               + "".join(f"print({json.dumps(json.dumps(e))})\n" for e in events) + f"sys.exit({code})"
+class OpenAiEngineTests(Base):
+    def serve_api(self, handler_fn):
         seen = []
-        with mock.patch.object(core, "claude_program", return_value=self.program("claude", body)), \
-                mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "x", "SECRET": "y"}):
-            reply = core.ClaudeEngine().reply(dict(core.DEFAULTS, engine="claude"), session, "secret question", seen.append, image)
-        argv, stdin, env = json.loads((self.dir / "seen").read_text())
-        return reply, "".join(seen), argv, stdin, env
 
-    def test_answer_without_tools(self):
-        reply, seen, argv, stdin, env = self.ask([
-            {"type": "system", "subtype": "init", "session_id": "s1"},
-            {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "He"}}},
-            {"type": "assistant", "message": {"content": [{"type": "text", "text": "Hello"}]}},
-            {"type": "result", "subtype": "success", "is_error": False, "result": "Hello", "session_id": "s1"}], session="s0")
-        self.assertEqual((reply.text, reply.ok, reply.session, seen), ("Hello", True, "s1", "He"))
-        self.assertEqual(argv[argv.index("--tools") + 1], "")
-        self.assertEqual(argv[argv.index("--resume") + 1], "s0")
-        self.assertNotIn("secret question", " ".join(argv))
-        self.assertEqual(stdin, "secret question")
-        self.assertFalse(env.keys() & {"SECRET", "ANTHROPIC_API_KEY"})
-        self.assertTrue(env["CLAUDE_CONFIG_DIR"].startswith(str(self.dir)))
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(("GET", self.path, dict(self.headers), b""))
+                handler_fn(self, "GET", self.path, b"")
 
-    def test_photo(self):
-        *_, stdin, _ = self.ask([], image="QUJD")
-        content = json.loads(stdin)["message"]["content"]
-        self.assertEqual([c["type"] for c in content], ["image", "text"])
+            def do_POST(self):
+                size = int(self.headers.get("Content-Length") or "0")
+                body = self.rfile.read(size) if size else b""
+                seen.append(("POST", self.path, dict(self.headers), body))
+                handler_fn(self, "POST", self.path, body)
 
-    def test_tool_use_is_refused(self):
-        reply, *_ = self.ask([{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "1", "name": "Bash"}]}},
-                              {"type": "result", "subtype": "success", "result": "done"}])
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}/v1", seen
+
+    def cloud_settings(self, base_url, preset="ollama", model="llama3.2"):
+        return dict(core.DEFAULTS, engine="cloud", cloud_preset=preset, cloud_url=base_url, cloud_model=model)
+
+    def test_url_validation(self):
+        for good in ("https://api.openai.com/v1", "https://openrouter.ai/api/v1/",
+                     "https://generativelanguage.googleapis.com/v1beta/openai",
+                     "http://127.0.0.1:11434/v1", "http://localhost:11434/v1", "http://192.168.1.50:11434/v1"):
+            self.assertEqual(core.validate_cloud_url(good), "", good)
+        for bad in ("", "http://api.openai.com/v1", "ftp://api.openai.com/v1",
+                    "https://user:pass@api.openai.com/v1", "https://api.openai.com/v1 bad"):
+            self.assertTrue(core.validate_cloud_url(bad), bad)
+        self.assertEqual(core.normalize_cloud_url("https://api.openai.com/v1/chat/completions"),
+                         "https://api.openai.com/v1")
+
+    def test_streaming_reply_and_history_without_tools(self):
+        def handle(req, method, path, body):
+            req.send_response(200)
+            req.send_header("Content-Type", "text/event-stream")
+            req.end_headers()
+            for chunk in (
+                'data: {"choices":[{"delta":{"content":"Hel"}}]}\n\n',
+                ': keepalive\n',
+                'data: {"choices":[{"delta":{"content":"lo!"}}]}\n\n',
+                'data: [DONE]\n\n',
+            ):
+                req.wfile.write(chunk.encode())
+                req.wfile.flush()
+
+        base, seen = self.serve_api(handle)
+        core.save_api_key("sk-test-secret-value")
+        parts = []
+        reply = core.OpenAiEngine().reply(
+            self.cloud_settings(base, preset="custom", model="gpt-4o-mini"),
+            [("prev q", "prev a")],
+            "next q",
+            parts.append,
+        )
+        self.assertEqual((reply.text, reply.ok, "".join(parts)), ("Hello!", True, "Hello!"))
+        self.assertIn("gpt-4o-mini", reply.note)
+        method, path, headers, body = seen[0]
+        self.assertEqual((method, path), ("POST", "/v1/chat/completions"))
+        self.assertEqual(headers.get("Authorization"), "Bearer sk-test-secret-value")
+        payload = json.loads(body)
+        self.assertEqual(payload["model"], "gpt-4o-mini")
+        self.assertTrue(payload["stream"])
+        self.assertNotIn("tools", payload)
+        self.assertEqual([m["role"] for m in payload["messages"]], ["system", "user", "assistant", "user"])
+        self.assertEqual(payload["messages"][-1]["content"], "next q")
+
+    def test_photo_attachment(self):
+        def handle(req, method, path, body):
+            req.send_response(200)
+            req.send_header("Content-Type", "application/json")
+            req.end_headers()
+            req.wfile.write(json.dumps({"choices": [{"message": {"content": "A frog"}}]}).encode())
+
+        base, seen = self.serve_api(handle)
+        reply = core.OpenAiEngine().reply(self.cloud_settings(base), [], "describe", lambda _: None, image="QUJD")
+        self.assertEqual((reply.text, reply.ok), ("A frog", True))
+        payload = json.loads(seen[0][3])
+        content = payload["messages"][-1]["content"]
+        self.assertEqual([c["type"] for c in content], ["text", "image_url"])
+        self.assertEqual(content[1]["image_url"]["url"], "data:image/jpeg;base64,QUJD")
+
+    def test_tool_call_is_refused(self):
+        def handle(req, method, path, body):
+            req.send_response(200)
+            req.send_header("Content-Type", "text/event-stream")
+            req.end_headers()
+            req.wfile.write(b'data: {"choices":[{"delta":{"tool_calls":[{"id":"1"}]}}]}\n\n')
+
+        base, _ = self.serve_api(handle)
+        reply = core.OpenAiEngine().reply(self.cloud_settings(base), [], "run ls", lambda _: None)
         self.assertFalse(reply.ok)
-        self.assertNotIn("done", reply.text)
+        self.assertIn("tool call", reply.text)
 
-    def test_errors_are_explained(self):
-        for text, words in (("Not logged in · Please run /login", "Sign in"), ("getaddrinfo ENOTFOUND", "internet"),
-                            ("5-hour limit reached", "limit"), ("boom", "boom")):
-            reply, *_ = self.ask([{"type": "result", "subtype": "success", "is_error": True, "result": text}], 1)
+    def test_http_errors_and_redaction(self):
+        for status, payload, expected in (
+            (401, '{"error":{"message":"invalid api key sk-ant-api03-secret999999"}}', "API key"),
+            (404, '{"error":{"message":"model missing"}}', "model missing"),
+            (429, '{"error":{"message":"too many requests"}}', "Rate limit"),
+            (502, 'bad gateway', "Server error (502)"),
+        ):
+            def handle(req, method, path, body, st=status, pl=payload):
+                req.send_response(st)
+                req.end_headers()
+                req.wfile.write(pl.encode())
+
+            base, _ = self.serve_api(handle)
+            reply = core.OpenAiEngine().reply(self.cloud_settings(base), [], "hi", lambda _: None)
             self.assertFalse(reply.ok)
-            self.assertIn(words, reply.text)
+            self.assertIn(expected, reply.text)
+            self.assertNotIn("secret999999", reply.text)
+
+    def test_connection_and_model_discovery(self):
+        def handle(req, method, path, body):
+            req.send_response(200)
+            req.send_header("Content-Type", "application/json")
+            req.end_headers()
+            req.wfile.write(json.dumps({"data": [{"id": "llama3.2"}, {"id": "qwen2.5"}]}).encode())
+
+        base, seen = self.serve_api(handle)
+        ok, msg, models = core.test_cloud_connection(self.cloud_settings(base))
+        self.assertTrue(ok)
+        self.assertEqual(models, ["llama3.2", "qwen2.5"])
+        self.assertIn("2 models", msg)
+        self.assertEqual(seen[0][1], "/v1/models")
+
+    def test_requires_api_key_for_cloud_preset(self):
+        settings = dict(core.DEFAULTS, engine="cloud", cloud_preset="openai")
+        ok, msg, _ = core.test_cloud_connection(settings)
+        self.assertFalse(ok)
+        self.assertIn("API key", msg)
+        reply = core.OpenAiEngine().reply(settings, [], "hi", lambda _: None)
+        self.assertFalse(reply.ok)
+        self.assertIn("API key", reply.text)
+
+    def test_stop_interrupts_stream(self):
+        release = threading.Event()
+
+        def handle(req, method, path, body):
+            req.send_response(200)
+            req.send_header("Content-Type", "text/event-stream")
+            req.end_headers()
+            req.wfile.write(b'data: {"choices":[{"delta":{"content":"part"}}]}\n\n')
+            req.wfile.flush()
+            release.wait(10)
+
+        base, _ = self.serve_api(handle)
+        engine = core.OpenAiEngine()
+        threading.Timer(0.3, engine.stop).start()
+        began = time.monotonic()
+        try:
+            reply = engine.reply(self.cloud_settings(base), [], "hi", lambda _: None)
+        finally:
+            release.set()
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertEqual((reply.text, reply.ok, reply.note), ("part", True, "Stopped"))
 
 
 class AttachmentTests(Base):

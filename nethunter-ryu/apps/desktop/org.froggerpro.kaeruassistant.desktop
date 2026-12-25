@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Kaeru Assistant
-Comment=Private chat on this phone, or with Claude
-Keywords=AI;Chat;Claude;Offline;Help;
+Comment=Private chat on this phone, or with an OpenAI-compatible API
+Keywords=AI;Chat;OpenAI;Ollama;Offline;Help;
 Exec=kaeru-assistant
 Icon=/usr/share/ryukaeru/icons/org.froggerpro.kaeruassistant.svg
 Terminal=false

@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
-"""Kaeru Assistant for Phosh: chat with a model on the phone, or with Claude."""
+"""Kaeru Assistant for Phosh: chat with a model on the phone, or an OpenAI-compatible API."""
 import base64
 import functools
 import os
@@ -20,18 +20,15 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf  # noqa: E402
 
 APP_ID = "org.froggerpro.kaeruassistant"
-ENGINES = {"local": "On this phone", "claude": "Claude"}
+ENGINES = {"local": "On this phone", "cloud": "Cloud API"}
 MASCOT = Path(__file__).resolve().parents[1] / f"share/ryukaeru/icons/{APP_ID}.svg"
 STARTERS = (("Fix an error", "Paste it and find the cause", "bug", "Code & Shell", 0),
             ("Write a command", "Shell, awk or sed", "terminal", "Code & Shell", 1),
             ("Read a log", "Spot what went wrong", "file-text", "Security & Logs", 1),
             ("Plan it out", "Turn a goal into steps", "list-checks", "General", 3))
 SECTIONS = {"General": "sparkles", "Code & Shell": "code", "Security & Logs": "shield", "Writing": "pencil"}
-CLOUD_NOTE = ("Messages and attachments you send go to Anthropic over the internet, under your own Claude account. "
-              "Nothing else on the phone is shared. The on-phone model never goes online.")
-# Shown in the terminal so the person sees what runs. The installer is Anthropic's own.
-CLAUDE_INSTALL = ('set -e; f=$(mktemp); trap \'rm -f "$f"\' EXIT; '
-                  'curl --proto "=https" --tlsv1.2 -fsSL -o "$f" https://claude.ai/install.sh; bash "$f"')
+CLOUD_NOTE = ("Messages and approved attachments go directly over HTTPS to your configured OpenAI-compatible "
+              "provider using your own API key. Nothing else on the phone is shared. The on-phone model never goes online.")
 LOCAL_INSTALL = "sudo apt-get update && sudo apt-get install -y llama.cpp-tools"
 
 
@@ -147,6 +144,7 @@ class Window(Adw.ApplicationWindow):
         self.engine = None
         self.attachment = None  # (label, text or None, photo or None)
         self.download = None
+        self.discovered_models = []
         self._build()
         self.new_chat()
 
@@ -278,22 +276,29 @@ class Window(Adw.ApplicationWindow):
         while child := self.log.get_first_child():
             self.log.remove(child)
         for who, text, ok in chat["messages"]:
-            self.log.append(Bubble(who, text, ok, name="Claude" if chat["session"] else "Kaeru"))
+            self.log.append(Bubble(who, text, ok,
+                                   name=core.cloud_preset_label(self.settings) if chat["session"] else "Kaeru"))
         if not chat["messages"]:
             self._show_welcome()
         self._sync()
 
     def _show_welcome(self):
         local = self.settings["engine"] == "local"
+        provider = core.cloud_preset_label(self.settings)
+        host = core.cloud_host_label(self.settings)
         self.welcome = ui.column(spacing=16)
         hero = ui.hero("What do you need?", "Answers are worked out on this phone. Nothing leaves it." if local else
-                       "Claude answers over the internet, under your own account.", mascot(84), "" if local else "blue")
+                       f"{provider} answers over HTTPS ({host}) using your API key.", mascot(84), "" if local else "blue")
         title = hero.get_first_child().get_first_child()
         title.set_css_classes(["kaeru-big"])
         self.welcome.append(hero)
         if local and not (core.local_program() and core.active_model(self.settings)):
             self.welcome.append(ui.group(rows=[ui.row("Set up the on-phone model", "One download, then it works offline",
                                                       "cpu", self.show_setup, ui.Icon("chevron-right", 18))]))
+        elif not local and (core.validate_cloud_url(core.effective_cloud_url(self.settings)) or
+                            (core.cloud_preset_info(self.settings)[3] and not core.has_api_key())):
+            self.welcome.append(ui.group(rows=[ui.row("Set up Cloud API", "Choose a provider, model, and API key",
+                                                      "cloud", self.show_setup, ui.Icon("chevron-right", 18))]))
         cards = []
         for name, note, icon, section, at in STARTERS:
             text = core.PROMPTS[section][at][1]
@@ -361,14 +366,15 @@ class Window(Adw.ApplicationWindow):
 
     def _show_engine(self):
         local = self.settings["engine"] == "local"
+        provider = core.cloud_preset_label(self.settings)
         dot = Gtk.Box(valign=Gtk.Align.CENTER)
         dot.set_css_classes(["kaeru-status"] + ["cloud"] * (not local))
         self.picker.set_child(ui.column(
             Gtk.Label(label="Assistant", css_classes=["heading"]),
-            ui.line(dot, ui.label("Private" if local else "Claude", "kaeru-soft"), ui.Icon("chevron-down", 14), spacing=5,
+            ui.line(dot, ui.label("Private" if local else provider, "kaeru-soft"), ui.Icon("chevron-down", 14), spacing=5,
                     halign=Gtk.Align.CENTER), valign=Gtk.Align.CENTER))
         self.picker.update_property([Gtk.AccessibleProperty.LABEL],
-                                    [f"Answers come from: {ENGINES[self.settings['engine']]}. Change"])
+                                    [f"Answers come from: {ENGINES['local'] if local else provider}. Change"])
 
     def show_engines(self):
         if self.engine:
@@ -380,8 +386,8 @@ class Window(Adw.ApplicationWindow):
             dialog.close()
             if name == self.settings["engine"]:
                 return
-            if name == "claude" and not self.settings["cloud_ok"]:
-                ui.ask(self, "Use Claude?", CLOUD_NOTE, "Use Claude",
+            if name == "cloud" and not self.settings["cloud_ok"]:
+                ui.ask(self, "Use Cloud API?", CLOUD_NOTE, "Use Cloud API",
                        lambda: (self.set_setting("cloud_ok", True), switch(name)))
             else:
                 switch(name)
@@ -396,9 +402,11 @@ class Window(Adw.ApplicationWindow):
             check = ui.badge("In use", "good")
             check.set_visible(self.settings["engine"] == name)
             return ui.row(ENGINES[name], note, icon, lambda: use(name), check)
+        provider = core.cloud_preset_label(self.settings)
+        model = core.effective_cloud_model(self.settings) or "choose model in Setup"
         dialog = ui.sheet("Who answers?", ui.group(rows=[
             option("local", "Private and offline. Slower, and best for short questions", "smartphone"),
-            option("claude", "Much stronger. Needs internet and a Claude account", "cloud")],
+            option("cloud", f"{provider} · {model} · OpenAI-compatible HTTPS API", "cloud")],
             description="Switching starts a new chat."))
         dialog.present(self)
 
@@ -506,7 +514,7 @@ class Window(Adw.ApplicationWindow):
         name, extra, photo = self.attachment or ("", None, None)
         local = self.settings["engine"] == "local"
         if photo and local:
-            self.say("The on-phone model can't see photos. Switch to Claude for this one")
+            self.say("The on-phone model can't see photos. Switch to Cloud API for this one")
             return
         question = typed
         if extra:
@@ -533,7 +541,7 @@ class Window(Adw.ApplicationWindow):
         shown = typed + (f"\n\nAttached: {name}" if name else "")
         self.follow = True
         self.log.append(Bubble("user", shown))
-        bubble = Bubble("assistant", name="Kaeru" if local else "Claude")
+        bubble = Bubble("assistant", name="Kaeru" if local else core.cloud_preset_label(self.settings))
         bubble.wait()
         self.log.append(bubble)
         self.text.get_buffer().set_text("")
@@ -554,20 +562,20 @@ class Window(Adw.ApplicationWindow):
                 pending[0] = True
                 GLib.timeout_add(120, show)
 
-        engine = self.engine = core.LocalEngine() if local else core.ClaudeEngine()
+        engine = self.engine = core.LocalEngine() if local else core.OpenAiEngine()
 
         def work():
             if local:
                 return engine.reply(settings, previous, question, on_text)
-            return engine.reply(settings, chat["session"], question, on_text, photo)
+            return engine.reply(settings, previous, question, on_text, photo)
 
         def done(reply):
             self.engine = None
             bubble.finish(reply.text, reply.ok, reply.note)
             # The attachment text is kept so that later questions can refer to it.
-            messages.append(["user", question if local and reply.ok else shown, True])
+            messages.append(["user", question if reply.ok else shown, True])
             messages.append(["assistant", reply.text, reply.ok])
-            chat["session"] = reply.session
+            chat["session"] = None if local else "cloud"
             if not reply.ok and not self.message():
                 self.fill(typed)
                 if not self.attachment:
@@ -598,29 +606,113 @@ class Window(Adw.ApplicationWindow):
             box.append(ui.group("Answers", [choice("Style", "persona", core.PERSONAS)]))
             box.append(ui.group("On this phone", self._local_rows(refill) + [
                 choice("Creativity", "sampling", core.SAMPLING), choice("Reply length", "length", core.LENGTHS)]))
-            program = core.claude_program()
-            rows = [ui.row("Claude Code", "Runs with every tool turned off", "cloud",
-                           suffix=ui.badge("Installed", "good") if program else ui.badge("Not installed"))]
-            rows.append(ui.row("Update" if program else "Install", "Runs Anthropic's installer in a terminal", "download",
-                               activated=lambda: self.terminal(CLAUDE_INSTALL), suffix=ui.Icon("chevron-right", 18)))
-            if program:
-                account = ui.row("Account", "Checking…", "circle-user")
-
-                def show(signed_in):
-                    account.set_subtitle("Signed in" if signed_in else "Tap to sign in")
-                    account.set_activatable(not signed_in)
-                account.connect("activated", lambda *_: self.sign_in(program))
-                ui.background(core.claude_signed_in, show, lambda _: show(False))
-                rows += [account, choice("Model", "claude_model", core.CLAUDE_MODELS)]
-            box.append(ui.group("Claude", rows, CLOUD_NOTE))
+            box.append(ui.group("Cloud API (OpenAI-compatible)", self._cloud_rows(refill), CLOUD_NOTE))
             box.append(ui.main_button("Check again", refill))
         refill()
         dialog.present(self)
 
         def closed(*_):
+            self._show_engine()
             if not self.chat["messages"] and not self.engine:
                 self.open_chat(self.chat)
         dialog.connect("closed", closed)
+
+    def _cloud_rows(self, refill):
+        preset_ids = list(core.CLOUD_PRESETS.keys())
+        preset_labels = [core.CLOUD_PRESETS[pid][0] for pid in preset_ids]
+        current_preset = self.settings["cloud_preset"] if self.settings["cloud_preset"] in preset_ids else "openai"
+
+        url_row = Adw.EntryRow(title="API Base URL")
+        url_row.set_text(self.settings["cloud_url"])
+        url_row.connect("changed", lambda r: self.set_setting("cloud_url", r.get_text().strip()[:300]))
+
+        model_row = Adw.EntryRow(title="Model")
+        model_row.set_text(self.settings["cloud_model"])
+        model_row.connect("changed", lambda r: self.set_setting("cloud_model", r.get_text().strip()[:120]))
+
+        preset_row = Adw.ComboRow(title="Provider", model=Gtk.StringList.new(preset_labels),
+                                  selected=preset_ids.index(current_preset))
+
+        def on_preset(row, _):
+            pid = preset_ids[row.get_selected()]
+            if pid == self.settings["cloud_preset"]:
+                return
+            self.discovered_models = []
+            self.set_setting("cloud_preset", pid)
+            _, default_url, default_model, _ = core.CLOUD_PRESETS[pid]
+            if pid != "custom":
+                self.set_setting("cloud_url", default_url)
+                self.set_setting("cloud_model", default_model)
+                url_row.set_text(default_url)
+                model_row.set_text(default_model)
+            self._show_engine()
+            refill()
+        preset_row.connect("notify::selected", on_preset)
+
+        saved_key = core.has_api_key()
+        requires_key = core.cloud_preset_info(self.settings)[3]
+        key_title = "API key (saved)" if saved_key else ("API key (required)" if requires_key else "API key (optional)")
+        key_row = Adw.PasswordEntryRow(title=key_title, show_apply_button=True)
+
+        def save_key(row):
+            raw = row.get_text().strip()
+            if not raw:
+                return
+            try:
+                core.save_api_key(raw)
+                row.set_text("")
+                self.say("API key saved privately")
+                refill()
+            except OSError:
+                self.say("Could not save API key")
+        key_row.connect("apply", save_key)
+        if saved_key:
+            def clear_key():
+                core.save_api_key("")
+                self.say("Saved API key cleared")
+                refill()
+            key_row.add_suffix(ui.icon_button("trash-2", "Clear API key", clear_key, valign=Gtk.Align.CENTER))
+
+        test_row = ui.row("Test connection", "Checks /models on your configured endpoint", "cloud",
+                          suffix=ui.Icon("chevron-right", 18))
+
+        def run_test():
+            test_row.set_subtitle("Testing…")
+            test_row.set_sensitive(False)
+            snap = dict(self.settings)
+
+            def done(res):
+                ok, message, models = res
+                test_row.set_sensitive(True)
+                test_row.set_subtitle(message)
+                self.say(message)
+                if ok and models:
+                    self.discovered_models = models
+                    refill()
+
+            def failed(_):
+                test_row.set_sensitive(True)
+                test_row.set_subtitle("Connection check failed.")
+            ui.background(lambda: core.test_cloud_connection(snap), done, failed)
+        test_row.connect("activated", lambda *_: run_test())
+
+        rows = [preset_row, url_row, model_row, key_row, test_row]
+        if self.discovered_models:
+            def pick_discovered():
+                sheet = None
+
+                def choose(model_id):
+                    sheet.close()
+                    self.set_setting("cloud_model", model_id)
+                    model_row.set_text(model_id)
+                    self.say(f"Model set to {model_id}")
+                model_rows = [ui.row(m, icon="sparkles", activated=lambda m=m: choose(m))
+                              for m in self.discovered_models[:40]]
+                sheet = ui.sheet("Available models", ui.group(rows=model_rows))
+                sheet.present(self.setup)
+            rows.append(ui.row("Pick discovered model", f"{len(self.discovered_models)} models from endpoint",
+                               "sparkles", pick_discovered, ui.Icon("chevron-right", 18)))
+        return rows
 
     def _local_rows(self, refill):
         rows = []
@@ -692,9 +784,6 @@ class Window(Adw.ApplicationWindow):
         kinds = Gtk.FileFilter(name="GGUF models")
         kinds.add_suffix("gguf")
         Gtk.FileDialog(title="Import a model", default_filter=kinds).open(self, None, picked)
-
-    def sign_in(self, program):
-        self.terminal('"$0" auth login', program, env=core.claude_env(), cwd=core.claude_home() / "work")
 
     def terminal(self, script, *args, env=None, cwd=None):
         script += '; code=$?; echo; [ "$code" = 0 ] && echo Done. || echo "It did not finish (error $code)."; ' \

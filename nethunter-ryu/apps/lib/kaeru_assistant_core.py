@@ -8,17 +8,20 @@ person sends and only answers with text.
 import codecs
 import collections
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 INPUT_LIMIT = 7000        # UTF-8 bytes. A token is at least a byte, so this and a reply always fit CONTEXT
@@ -68,11 +71,33 @@ PERSONAS = {
 }
 SAMPLING = {"Precise": ("0", None), "Balanced": ("0.4", "0.9"), "Creative": ("0.75", "0.92")}
 LENGTHS = {"Short": 192, "Medium": 384, "Long": 768}
-CLAUDE_MODELS = ("default", "haiku", "sonnet", "opus")
-DEFAULTS = {"engine": "local", "persona": "Concise", "sampling": "Precise", "length": "Medium", "model": "",
-            "claude_model": "default", "keep": False, "cloud_ok": False}
-CHOICES = {"engine": ("local", "claude"), "persona": PERSONAS, "sampling": SAMPLING, "length": LENGTHS,
-           "claude_model": CLAUDE_MODELS}
+# preset_id: (display label, default base URL, default model, requires API key)
+CLOUD_PRESETS = {
+    "openai": ("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini", True),
+    "openrouter": ("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini", True),
+    "gemini": ("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash", True),
+    "ollama": ("Ollama", "http://127.0.0.1:11434/v1", "llama3.2", False),
+    "custom": ("Custom", "", "", False),
+}
+DEFAULTS = {
+    "engine": "local",
+    "persona": "Concise",
+    "sampling": "Precise",
+    "length": "Medium",
+    "model": "",
+    "cloud_preset": "openai",
+    "cloud_url": CLOUD_PRESETS["openai"][1],
+    "cloud_model": CLOUD_PRESETS["openai"][2],
+    "keep": False,
+    "cloud_ok": False,
+}
+CHOICES = {
+    "engine": ("local", "cloud"),
+    "persona": PERSONAS,
+    "sampling": SAMPLING,
+    "length": LENGTHS,
+    "cloud_preset": CLOUD_PRESETS,
+}
 
 
 def load_settings():
@@ -81,9 +106,16 @@ def load_settings():
     except (OSError, ValueError):
         saved = {}
     out = dict(DEFAULTS)
-    for key, value in (saved.items() if isinstance(saved, dict) else ()):
-        if key in out and type(value) is type(out[key]) and value in CHOICES.get(key, (value,)):
-            out[key] = value
+    if isinstance(saved, dict):
+        if saved.get("engine") == "claude":
+            saved = dict(saved, engine="cloud")
+        for key, value in saved.items():
+            if key in out and type(value) is type(out[key]) and value in CHOICES.get(key, (value,)):
+                if key == "cloud_url":
+                    value = value.strip()[:300]
+                elif key == "cloud_model":
+                    value = value.strip()[:120]
+                out[key] = value
     return out
 
 
@@ -532,129 +564,358 @@ class LocalEngine(Engine):
         return Reply(text, True, note=f"On this phone · {time.monotonic() - began:.0f} s")
 
 
-def claude_program():
-    own = Path.home() / ".local/bin/claude"
-    return str(own) if os.access(own, os.X_OK) else shutil.which("claude")
+def api_key_path():
+    return data_dir() / "cloud_key"
 
 
-def claude_home():
-    """Kept apart from any Claude Code the person uses in the terminal, with its own sign-in."""
-    path = data_dir() / "claude"
-    (path / "work").mkdir(parents=True, exist_ok=True, mode=0o700)
-    return path
-
-
-def claude_env():
-    keep = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "TERM", "USER", "LOGNAME", "SHELL",
-            "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "HTTPS_PROXY", "https_proxy",
-            "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS")}
-    return dict(keep, CLAUDE_CONFIG_DIR=str(claude_home()), DISABLE_AUTOUPDATER="1")
-
-
-def claude_signed_in():
-    program = claude_program()
-    if not program:
-        return False
+def load_api_key():
     try:
-        return subprocess.run([program, "auth", "status"], env=claude_env(), cwd=claude_home() / "work", timeout=30,
-                              stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
+        return api_key_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def has_api_key():
+    return bool(load_api_key())
+
+
+def save_api_key(key):
+    cleaned = (key or "").strip()
+    if not cleaned:
+        api_key_path().unlink(missing_ok=True)
+    else:
+        write_private(api_key_path(), cleaned)
+
+
+def normalize_cloud_url(raw):
+    url = (raw or "").strip().rstrip("/")
+    if url.endswith("/chat/completions"):
+        url = url[:-len("/chat/completions")].rstrip("/")
+    return url
+
+
+def is_local_or_lan_host(host):
+    if not host:
+        return False
+    h = host.strip().lower().strip("[]")
+    if h == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+        return ip.is_loopback or ip.is_private
+    except ValueError:
         return False
 
 
-class StreamParser:
-    """Claude Code stream-json lines. Any tool event means the no-tools rule was broken."""
+def validate_cloud_url(raw):
+    cleaned = normalize_cloud_url(raw)
+    if not cleaned:
+        return "Enter an API Base URL in Setup."
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in cleaned):
+        return "The API Base URL contains invalid characters."
+    parsed = urllib.parse.urlparse(cleaned)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("https", "http"):
+        return "API Base URL must start with https:// (or http:// for localhost/LAN)."
+    if not parsed.hostname:
+        return "API Base URL is missing a host."
+    if parsed.username is not None or parsed.password is not None:
+        return "Do not put credentials in the API URL. Use the API key field."
+    if scheme == "http" and not is_local_or_lan_host(parsed.hostname):
+        return "Use https:// for remote servers (http:// is allowed only for localhost or LAN)."
+    return ""
 
-    def __init__(self, on_text):
-        self.on_text, self.buffer = on_text, ""
-        self.text, self.result, self.session, self.tool = [], None, None, False
 
-    def feed(self, data):
-        self.buffer += data
-        *lines, self.buffer = self.buffer.split("\n")
-        for line in lines:
-            self.line(line)
+def cloud_preset_info(settings):
+    return CLOUD_PRESETS.get(settings.get("cloud_preset", "openai"), CLOUD_PRESETS["openai"])
 
-    def line(self, line):
+
+def cloud_preset_label(settings):
+    return cloud_preset_info(settings)[0]
+
+
+def effective_cloud_url(settings):
+    _, default_url, _, _ = cloud_preset_info(settings)
+    return normalize_cloud_url(settings.get("cloud_url") or default_url)
+
+
+def effective_cloud_model(settings):
+    _, _, default_model, _ = cloud_preset_info(settings)
+    return (settings.get("cloud_model") or "").strip() or default_model
+
+
+def cloud_host_label(settings):
+    url = effective_cloud_url(settings)
+    host = urllib.parse.urlparse(url).hostname if url else ""
+    return host or cloud_preset_label(settings)
+
+
+def parse_sse_line(raw_line):
+    """Parse one OpenAI SSE or JSON line into (kind, payload)."""
+    line = (raw_line or "").strip()
+    if not line or line.startswith(":"):
+        return "ignore", ""
+    if line.startswith("data:"):
+        payload = line[5:].strip()
+    elif line.startswith("{"):
+        payload = line
+    else:
+        return "ignore", ""
+    if not payload:
+        return "ignore", ""
+    if payload == "[DONE]":
+        return "done", ""
+    try:
+        obj = json.loads(payload)
+    except ValueError:
+        return "ignore", ""
+    if not isinstance(obj, dict):
+        return "ignore", ""
+    err = obj.get("error")
+    if isinstance(err, dict):
+        msg = str(err.get("message") or "").strip()
+        return "error", msg or "Provider returned an error."
+    if isinstance(err, str) and err.strip():
+        return "error", err.strip()
+    choices = obj.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return "ignore", ""
+    first = choices[0] if isinstance(choices[0], dict) else {}
+    for field in ("delta", "message"):
+        part = first.get(field)
+        if isinstance(part, dict):
+            if part.get("tool_calls") or part.get("function_call"):
+                return "tool", ""
+            text = part.get("content")
+            if isinstance(text, str) and text:
+                return "delta", text
+            return "ignore", ""
+    return "ignore", ""
+
+
+def parse_models_list(body):
+    try:
+        obj = json.loads(body)
+    except ValueError:
+        return []
+    data = obj.get("data") if isinstance(obj, dict) else None
+    if not isinstance(data, list):
+        return []
+    seen = sorted({str(item["id"]).strip() for item in data
+                   if isinstance(item, dict) and str(item.get("id") or "").strip()})
+    return seen[:200]
+
+
+def _extract_error_detail(body):
+    raw = body or ""
+    try:
+        obj = json.loads(raw)
+        if isinstance(obj, dict):
+            err = obj.get("error")
+            if isinstance(err, dict) and err.get("message"):
+                raw = str(err["message"])
+            elif isinstance(err, str):
+                raw = err
+            elif obj.get("message"):
+                raw = str(obj["message"])
+    except ValueError:
+        pass
+    line = next((row.strip() for row in raw.splitlines() if row.strip()), "")
+    return redact(line)[:160]
+
+
+def explain_http_error(code, body, host):
+    detail = _extract_error_detail(body)
+    if code in (401, 403):
+        return f"Authentication failed for {host}. Check your API key in Setup."
+    if code == 404:
+        return (f"Endpoint or model not found ({detail}). Check Base URL and Model in Setup."
+                if detail else f"Endpoint or model not found on {host}. Check Base URL and Model in Setup.")
+    if code == 429:
+        return f"Rate limit or quota reached on {host}. Try again later or switch provider."
+    if 500 <= code <= 599:
+        return f"Server error ({code}) from {host}. Try again shortly."
+    return f"Request failed ({code}): {detail}" if detail else f"Request failed ({code}) from {host}."
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect())
+
+
+def test_cloud_connection(settings, api_key=None):
+    """Test configured OpenAI-compatible endpoint via GET /models. Returns (ok, message, models)."""
+    url = effective_cloud_url(settings)
+    err = validate_cloud_url(url)
+    if err:
+        return False, err, []
+    label, _, _, requires_key = cloud_preset_info(settings)
+    key = load_api_key() if api_key is None else api_key.strip()
+    if requires_key and not key:
+        return False, f"Save an API key for {label} first.", []
+    host = cloud_host_label(settings)
+    headers = {"Accept": "application/json", "User-Agent": "kaeru-assistant"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(f"{url}/models", headers=headers, method="GET")
+    try:
+        with _OPENER.open(req, timeout=20) as resp:
+            body = resp.read(262_144).decode("utf-8", "replace")
+            models = parse_models_list(body)
+            summary = f"Connected to {host} · {len(models)} models available" if models else f"Connected to {host}"
+            return True, summary, models
+    except urllib.error.HTTPError as exc:
         try:
-            event = json.loads(line)
-        except ValueError:
-            return
-        if not isinstance(event, dict):
-            return
-        kind = event.get("type")
-        if kind == "system" and event.get("subtype") == "init":
-            self.session = event.get("session_id")
-        elif kind == "stream_event":
-            inner = event.get("event") or {}
-            delta = inner.get("delta") or {}
-            if inner.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
-                self.on_text(str(delta.get("text", "")))
-        elif kind in ("assistant", "user"):
-            content = (event.get("message") or {}).get("content")
-            for block in content if isinstance(content, list) else ():
-                if isinstance(block, dict):
-                    if block.get("type") == "text" and kind == "assistant":
-                        self.text.append(str(block.get("text", "")))
-                    self.tool |= block.get("type") in ("tool_use", "tool_result")
-        elif kind == "result":
-            self.result = event
-            self.session = event.get("session_id") or self.session
+            body = exc.read(16_384).decode("utf-8", "replace") if exc.fp else ""
+            return False, explain_http_error(exc.code, body, host), []
+        finally:
+            exc.close()
+    except urllib.error.URLError:
+        return False, f"Could not reach {host}. Check the URL and network connection.", []
+    except TimeoutError:
+        return False, f"Connection to {host} timed out.", []
+    except OSError as exc:
+        return False, f"Could not connect to {host} ({type(exc).__name__}).", []
 
 
-class ClaudeEngine(Engine):
-    """Claude Code in print mode with every tool, MCP server and customization switched off."""
+class OpenAiEngine(Engine):
+    """Direct HTTPS OpenAI-compatible Chat Completions engine with streaming and no tool calls."""
 
-    def reply(self, settings, session, question, on_text, image=None):
-        program = claude_program()
-        if not program:
-            return Reply("Claude isn't installed yet. Open Setup to add it.", False)
-        argv = [program, "-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--safe-mode",
-                "--disable-slash-commands", "--tools", "", "--disallowedTools", "*", "--strict-mcp-config",
-                "--mcp-config", '{"mcpServers":{}}', "--append-system-prompt", PERSONAS[settings["persona"]]]
-        if settings["claude_model"] != "default":
-            argv += ["--model", settings["claude_model"]]
-        if session:
-            argv += ["--resume", session]
-        stdin = question
-        if image:
-            argv += ["--input-format", "stream-json"]
-            stdin = json.dumps({"type": "user", "message": {"role": "user", "content": [
-                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image}},
-                {"type": "text", "text": question}]}}) + "\n"
-        parser = StreamParser(on_text)
-        try:
-            code, errors, ended = self._run(argv, stdin, parser.feed, 300, claude_env(), claude_home() / "work")
-        except OSError:
-            return Reply("Claude could not start.", False)
-        parser.feed("\n")
-        if parser.tool:
-            return Reply("The reply was dropped because it tried to use a tool.", False)
-        result = parser.result or {}
-        text = str(result.get("result") or "".join(parser.text)).strip()
-        if ended == "stopped":
-            return Reply(text or "Stopped.", bool(text), parser.session, "Stopped" if text else "")
-        if ended:
-            return Reply("Claude took too long to answer. Check the connection and try again.", False, session)
-        if not code and result.get("subtype") == "success" and not result.get("is_error") and text:
-            return Reply(text, True, parser.session, "Claude")
-        return Reply(self.explain(text + "\n" + errors), False, session)
+    def __init__(self):
+        super().__init__()
+        self._sock = None
+
+    def _kill(self):
+        super()._kill()
+        sock = self._sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     @staticmethod
-    def explain(detail):
-        low = detail.lower()
-        if any(word in low for word in ("not logged in", "/login", "authentication", "invalid api key", "oauth")):
-            return "Sign in to Claude in Setup, then try again."
-        if any(word in low for word in ("limit reached", "rate limit", "usage limit", "hit your limit")):
-            return "Claude's usage limit is reached. Try again later, or use the on-phone model."
-        if "no conversation found" in low:
-            return "This chat can't be continued. Start a new one."
-        if "unknown option" in low:
-            return "This version of Claude Code is too old. Update it in Setup."
-        if any(word in low for word in ("enotfound", "econn", "network", "fetch failed", "connection", "eai_again")):
-            return "Claude can't be reached. Check the internet connection."
-        line = next((row.strip() for row in detail.splitlines() if row.strip()), "")
-        return "Claude did not answer." + (f" ({redact(line)[:160]})" if line else "")
+    def build_payload(settings, previous, question, image=None):
+        messages = []
+        system = PERSONAS.get(settings.get("persona", "Concise"), PERSONAS["Concise"])
+        if system:
+            messages.append({"role": "system", "content": system})
+        for asked, answered in previous[-6:]:
+            if asked and answered:
+                messages.append({"role": "user", "content": asked})
+                messages.append({"role": "assistant", "content": answered})
+        if image:
+            content = [
+                {"type": "text", "text": question},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image}"}},
+            ]
+        else:
+            content = question
+        messages.append({"role": "user", "content": content})
+        return {
+            "model": effective_cloud_model(settings),
+            "stream": True,
+            "messages": messages,
+        }
+
+    def reply(self, settings, previous, question, on_text, image=None, api_key=None):
+        url = effective_cloud_url(settings)
+        err = validate_cloud_url(url)
+        if err:
+            return Reply(err, False)
+        model = effective_cloud_model(settings)
+        if not model:
+            return Reply("Set a model name in Cloud setup first.", False)
+        label, _, _, requires_key = cloud_preset_info(settings)
+        key = load_api_key() if api_key is None else api_key.strip()
+        if requires_key and not key:
+            return Reply(f"Save an API key for {label} in Setup first.", False)
+        host = cloud_host_label(settings)
+        payload = json.dumps(self.build_payload(settings, previous, question, image)).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json; charset=utf-8",
+            "Accept": "text/event-stream, application/json",
+            "User-Agent": "kaeru-assistant",
+        }
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        req = urllib.request.Request(f"{url}/chat/completions", data=payload, headers=headers, method="POST")
+
+        with self.lock:
+            if self.stopped:
+                return Reply("Stopped.", False)
+        out = []
+        total = 0
+        stream_error = ""
+        tool_seen = False
+        try:
+            resp = _OPENER.open(req, timeout=120)
+            raw_sock = getattr(getattr(resp.fp, "raw", None), "_sock", None)
+            with self.lock:
+                self._sock = raw_sock
+                if self.stopped:
+                    if raw_sock is not None:
+                        try:
+                            raw_sock.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                    resp.close()
+                    return Reply("Stopped.", False)
+            try:
+                while not self.stopped:
+                    raw = resp.readline()
+                    if not raw:
+                        break
+                    kind, data = parse_sse_line(raw.decode("utf-8", "replace"))
+                    if kind == "delta":
+                        room = OUTPUT_LIMIT - total
+                        if room > 0:
+                            chunk = data[:room]
+                            out.append(chunk)
+                            total += len(chunk)
+                            on_text(chunk)
+                    elif kind == "done":
+                        break
+                    elif kind == "tool":
+                        tool_seen = True
+                        break
+                    elif kind == "error":
+                        stream_error = data
+                        break
+            finally:
+                with self.lock:
+                    self._sock = None
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+        except urllib.error.HTTPError as exc:
+            try:
+                body = exc.read(16_384).decode("utf-8", "replace") if exc.fp else ""
+                return Reply(explain_http_error(exc.code, body, host), False)
+            finally:
+                exc.close()
+        except TimeoutError:
+            return Reply(f"The request to {host} timed out. Try again.", False)
+        except (urllib.error.URLError, OSError):
+            if self.stopped:
+                text = "".join(out).strip()
+                return Reply(text or "Stopped.", bool(text), note="Stopped" if text else "")
+            return Reply(f"Could not reach {host}. Check the URL and internet connection.", False)
+
+        text = "".join(out).strip()
+        if self.stopped:
+            return Reply(text or "Stopped.", bool(text), note="Stopped" if text else "")
+        if tool_seen:
+            return Reply("The reply was dropped because the provider returned a tool call.", False)
+        if stream_error:
+            return Reply(f"Provider error: {redact(stream_error)[:160]}", False)
+        if text:
+            return Reply(text, True, note=f"{label} · {model}")
+        return Reply(f"No reply received from {host}. Check the model name and try again.", False)
 
 
 # ---------------------------------------------------------------- reply formatting
