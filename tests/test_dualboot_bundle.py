@@ -63,6 +63,27 @@ class Dualboot(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Requested debian"):
                 bundle.main()
 
+    def test_arch_is_its_own_choice(self):
+        for index, name in enumerate(("a/arch", "b/arch.partial", "c/nethunter")):
+            folder = self.root / name
+            folder.mkdir(parents=True)
+            (folder / "SHA256SUMS").touch()
+            os.utime(folder / "SHA256SUMS", (index, index))
+        self.assertEqual(bundle.select("arch", self.root, self.root), self.root / "a/arch")
+        self.assertEqual(bundle.select("nethunter", self.root, self.root), self.root / "c/nethunter")
+
+    def test_identity_comes_from_os_release(self):
+        kali = "ID=kali\nID_LIKE=debian"
+        self.assertEqual(bundle.distro_of("", "", 'NAME="Ryu Arch"\nID=archarm\nID_LIKE=arch'), "arch")
+        self.assertEqual(bundle.distro_of("kali-rolling", "", kali), "nethunter")
+        self.assertEqual(bundle.distro_of("13.2", "", "ID=debian"), "debian")
+        self.assertEqual(bundle.distro_of("", "3.21.3", "ID=postmarketos"), "alpine")
+        # x86 Arch, or an Arch name over another system's files, is not our image.
+        for args in (("", "", "ID=arch"), ("13.2", "", "ID=archarm"), ("", "", "")):
+            with self.assertRaisesRegex(ValueError, "Could not verify"):
+                bundle.distro_of(*args)
+        self.assertNotEqual(bundle.distro_of("", "3.21.3", "ID=archarm"), "arch")
+
     def mock_ramdisks(self, fb, tools):
         unpack = tools / "unpack_bootimg"
         unpack.write_text("""#!/bin/sh

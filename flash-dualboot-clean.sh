@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 #
 # RyuKaeru dual boot for FroggerPro. Slot A Android, slot B Debian, NetHunter Pro or Alpine.
-# Usage: flash-dualboot-clean.sh (--debian | --nethunter | --alpine | --ryu-dir DIR) [options]
+# Usage: flash-dualboot-clean.sh (--arch | --debian | --nethunter | --alpine | --ryu-dir DIR) [options]
+#   --arch            Latest Ryu Arch (Arch Linux ARM / Plasma Mobile) bundle under local-builds/*/arch
 #   --debian          Latest Debian 13 / Phosh bundle under local-builds/*/debian
 #   --nethunter       Latest NetHunter Pro (Kali Rolling / Phosh) bundle under local-builds/*/nethunter
 #   --alpine          Latest Alpine / postmarketOS bundle under RYU_ROOT/images
@@ -41,7 +42,7 @@ LPMAKE="$HOST_BIN/lpmake"
 DEBUG=0 WIPE=0 WITH_CHROOTS=0 BOOT_LINUX=0 SLOT_B_ONLY=0
 while [ $# -gt 0 ]; do
     case "$1" in
-        --debian|--nethunter|--alpine)
+        --arch|--debian|--nethunter|--alpine)
             [[ $DISTRO == auto ]] || fail "Choose exactly one Linux distribution"
             DISTRO=${1#--} ;;
         --check|--flash)
@@ -61,7 +62,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-[[ $DISTRO != auto || -n $RYU_DIR ]] || fail "Select --debian, --nethunter, --alpine or --ryu-dir DIR"
+[[ $DISTRO != auto || -n $RYU_DIR ]] || fail "Select --arch, --debian, --nethunter, --alpine or --ryu-dir DIR"
 if [[ $ACTION != flash && $WIPE == 1 ]]; then
     fail "--wipe requires --flash. Use --check alone for an offline preflight."
 fi
@@ -75,6 +76,7 @@ selection=$(python3 "$SCRIPT_DIR/dualboot_bundle.py" "${args[@]}") || exit 1
 DISTRO=${selection%%$'\n'*}
 RYU_DIR=${selection#*$'\n'}
 case "$DISTRO" in
+    arch)      LINUX_NAME="Ryu Arch (Arch Linux ARM / Plasma Mobile)" ;;
     debian)    LINUX_NAME="RyuKaeru Debian 13 / Phosh" ;;
     nethunter) LINUX_NAME="RyuKaeru NetHunter Pro (Kali Rolling / Phosh)" ;;
     alpine)    LINUX_NAME="RyuKaeru Alpine / postmarketOS" ;;

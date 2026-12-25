@@ -40,8 +40,8 @@ def require(condition, message):
 def select(distro, alpine_root, builds):
     if distro == "debian":
         paths = builds.glob("*/debian")
-    elif distro == "nethunter":
-        paths = builds.glob("*/nethunter")
+    elif distro in ("nethunter", "arch"):
+        paths = builds.glob("*/" + distro)
     else:
         paths = (alpine_root / "images").glob("ryu-linux-*")
     bundles = [p for p in paths if p.is_dir() and not p.is_symlink()
@@ -113,26 +113,32 @@ def identify(path):
     def read(name):
         return subprocess.check_output(["debugfs", "-R", "cat /etc/" + name, disk],
                                        stderr=subprocess.DEVNULL, text=True).strip()
-    debian = read("debian_version")
-    alpine = read("alpine-release")
-    os_release = read("os-release").splitlines()
+    return distro_of(read("debian_version"), read("alpine-release"), read("os-release"))
+
+
+def distro_of(debian, alpine, os_release):
+    """Name the system from three files in its /etc. Missing files are empty strings."""
+    os_release = os_release.splitlines()
+    # Arch Linux ARM says archarm; plain "arch" is the x86 distribution.
+    if "ID=archarm" in os_release and not debian and not alpine:
+        return "arch"
     if "ID=kali" in os_release and not alpine:
         return "nethunter"
     if debian.startswith("13") and not alpine and "ID=debian" in os_release:
         return "debian"
     if re.fullmatch(r"3\.\d+\.\d+.*", alpine) and not debian:
         return "alpine"
-    raise ValueError("Could not verify Debian 13, NetHunter Pro (Kali) or Alpine inside Linux rootfs")
+    raise ValueError("Could not verify Arch Linux ARM, Debian 13, NetHunter Pro (Kali) or Alpine inside Linux rootfs")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("distro", choices=["debian", "nethunter", "alpine", "auto"])
+    parser.add_argument("distro", choices=["arch", "debian", "nethunter", "alpine", "auto"])
     parser.add_argument("alpine_root", type=Path)
     parser.add_argument("builds", type=Path)
     parser.add_argument("--directory", type=Path)
     args = parser.parse_args()
-    require(args.directory or args.distro != "auto", "Select --debian, --nethunter, --alpine or --ryu-dir DIR")
+    require(args.directory or args.distro != "auto", "Select --arch, --debian, --nethunter, --alpine or --ryu-dir DIR")
     path = (args.directory or select(args.distro, args.alpine_root, args.builds)).resolve(strict=True)
     require(path.is_dir() and not path.name.endswith(".partial") and "\n" not in str(path),
             "Expected a completed image directory")

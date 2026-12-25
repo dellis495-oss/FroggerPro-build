@@ -8,7 +8,7 @@
 #   ryukaeru.sh / ryukaeru.bat              interactive menu (also: menu --check for previews only)
 #   ryukaeru.sh status                      what is built, staged and running right now
 #   ryukaeru.sh build android|all|release   Android OTA | OTA + apps + 55 GiB image | versioned release
-#   ryukaeru.sh image                       55 GiB NetHunter Pro image for slot B, reusing built Android
+#   ryukaeru.sh image                       55 GiB Linux image for slot B, reusing built Android
 #   ryukaeru.sh flash A|B|both              android (A), linux (B) or both slots
 #   ryukaeru.sh verify --go                 compare the flashed 55 GiB partition with its image;
 #                                           only between a flash and the first Linux start
@@ -23,6 +23,7 @@
 #   --go              Do it. Needs a terminal, because it asks you to type a phrase.
 #   --clean           build android|all: delete out/ first (full rebuild, many hours).
 #   -j N              build release: parallel jobs (default: half the CPUs).
+#   --linux NAME      image, build all, flash, verify: nethunter (default) or arch.
 #   --bundle DIR      image check, flash, verify: use this slot B image, not the newest one.
 #   --wipe            flash android|both: also erase Android userdata and metadata.
 #   --replace-linux   flash android: go on even if Linux lives inside super and will be erased.
@@ -81,6 +82,9 @@ OWNER=$(stat -c %U "$SELF")
 ARGS=("$@")
 # Every slot B image that the bootloader checks. The root filesystem is flashed after these.
 SLOT_B=(boot init_boot dtbo vendor_boot pvmfw vbmeta recovery vbmeta_system vbmeta_vendor)
+# Which Linux goes on slot B. LINUX_SET stays empty until someone chooses with --linux.
+LINUX_OS=nethunter LINUX_SET=""
+linux_name() { if [[ $LINUX_OS == arch ]]; then echo "Ryu Arch"; else echo "NetHunter Pro"; fi; }
 
 usage() { sed -n '5,/^# The whole file/{ /^# The whole file/!s/^# \{0,1\}//p; }' "$SELF"; }
 fail()  { echo "STOP: $*" >&2; exit 1; }
@@ -109,42 +113,44 @@ menu_pick() {
 
 # The image used without --bundle. $1 is the frogger-build folder to load the picker from.
 newest_bundle() {
-    PYTHONDONTWRITEBYTECODE=1 python3 - "$1" "$BUILDS" <<'PY'
+    PYTHONDONTWRITEBYTECODE=1 python3 - "$1" "$BUILDS" "${2:-$LINUX_OS}" <<'PY'
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import dualboot_bundle
 try:
-    print(dualboot_bundle.select("nethunter", Path(sys.argv[1]), Path(sys.argv[2])))
+    print(dualboot_bundle.select(sys.argv[3], Path(sys.argv[1]), Path(sys.argv[2])))
 except (OSError, ValueError) as error:
     sys.exit(str(error))
 PY
 }
 
 menu_bundle() {
-    local entry path run label stamp size newest
+    local entry path run label stamp size newest os
     local -a paths=() names=()
     if [[ -d $BUILDS && ! -L $BUILDS ]]; then
-        newest=$(newest_bundle "$TOOLS" 2>/dev/null || true)
+        newest=" $(newest_bundle "$TOOLS" nethunter 2>/dev/null || true) $(newest_bundle "$TOOLS" arch 2>/dev/null || true) "
         while IFS= read -r -d '' entry; do
             path=${entry#* }
             path=${path%/SHA256SUMS}
             [[ -f $path/SHA256SUMS && -f $path/LAYOUT.txt && ! -L $path ]] || continue
             [[ $(<"$path/LAYOUT.txt") == ryu_linux ]] || continue
             [[ $path != *$'\n'* && $path != *$'\e'* ]] || continue
-            run=$(basename "${path%/nethunter}")
+            os=${path##*/}
+            run=$(basename "${path%/*}")
+            [[ $os == nethunter ]] || run="$run $os"
             stamp=$(date -r "$path/SHA256SUMS" '+%F %H:%M' 2>/dev/null || echo "unknown")
             size=$(du -sh "$path" 2>/dev/null | cut -f1 || echo "?")
             label="$run  ($stamp, $size)"
-            [[ $path != "$newest" ]] || label="$label  [newest]"
+            [[ $newest != *" $path "* ]] || label="$label  [newest]"
             paths+=("$path")
             names+=("$label")
         # The order dualboot_bundle.select uses. A folder's own date changes when it is moved.
-        done < <(find "$BUILDS" -mindepth 3 -maxdepth 3 -type f -path '*/nethunter/SHA256SUMS' -printf '%T@ %p\0' 2>/dev/null |
+        done < <(find "$BUILDS" -mindepth 3 -maxdepth 3 -type f \( -path '*/nethunter/SHA256SUMS' -o -path '*/arch/SHA256SUMS' \) -printf '%T@ %p\0' 2>/dev/null |
             LC_ALL=C sort -z -k1,1nr -k2r)
     fi
     if (( ! ${#paths[@]} )); then
-        echo "No completed 55 GiB NetHunter bundles. Choose Build to create one."
+        echo "No completed 55 GiB Linux bundles. Choose Build to create one."
         return 1
     fi
     echo "Older bundles may lack encryption support. Flash preflight checks the boot scripts."
@@ -247,6 +253,8 @@ while (( $# )); do
         --again)         AGAIN=1 ;;
         --keep)          KEEP=${2:-}; [[ $KEEP =~ ^[1-9][0-9]{0,8}$ ]] || fail "--keep must be between 1 and 999999999"; shift ;;
         -j)              JOBS=${2:-}; [[ $JOBS =~ ^[1-9][0-9]*$ ]] || fail "-j needs a number"; shift ;;
+        --linux)         [[ ${2:-} == arch || ${2:-} == nethunter ]] || fail "--linux needs arch or nethunter"
+                         LINUX_OS=$2 LINUX_SET=1; shift ;;
         --bundle)        [[ -n ${2:-} && $2 != -* ]] || fail "--bundle needs a directory"; BUNDLE=$2; shift ;;
         -h|--help)       usage; exit 0 ;;
         -*)              fail "Unknown option: $1 (see --help)" ;;
@@ -287,6 +295,7 @@ esac
 only_for --clean "$CLEAN" "build android" "build all"
 only_for -j "$JOBS" "build release"
 only_for --bundle "$BUNDLE" image "flash android" "flash linux" "flash both" verify
+only_for --linux "$LINUX_SET" image "build all" "flash android" "flash linux" "flash both" verify
 only_for --wipe "$WIPE" "flash android" "flash both"
 only_for --replace-linux "$REPLACE_LINUX" "flash android"
 only_for --repair "$REPAIR" verify
@@ -437,9 +446,15 @@ confirm() {
     [[ $answer == "$1" ]] || fail "Not confirmed. Nothing was changed."
 }
 pick_bundle() {
-    [[ -n $BUNDLE ]] || BUNDLE=$(newest_bundle "$FB") || fail "No finished NetHunter Pro image. Build one: $0 image --go"
+    [[ -n $BUNDLE ]] || BUNDLE=$(newest_bundle "$FB") || fail "No finished $(linux_name) image. Build one: $0 image --linux $LINUX_OS --go"
     BUNDLE=$(cd "$BUNDLE" 2>/dev/null && pwd -P) || fail "No such image directory: $BUNDLE"
     [[ $BUNDLE != *.partial ]] || fail "$BUNDLE never finished building"
+    # The folder name says what is inside; flash-dualboot-clean.sh checks that against the image.
+    case ${BUNDLE##*/} in
+        arch|nethunter)
+            [[ -z $LINUX_SET || ${BUNDLE##*/} == "$LINUX_OS" ]] || fail "$BUNDLE holds ${BUNDLE##*/}, not $LINUX_OS"
+            LINUX_OS=${BUNDLE##*/} ;;
+    esac
 }
 bundle_layout() { if [[ -f $BUNDLE/LAYOUT.txt ]]; then cat "$BUNDLE/LAYOUT.txt"; else echo super; fi; }
 linux_bytes()   { python3 "$FB/ryu_linux_layout.py" --bytes; }
@@ -548,7 +563,7 @@ do_status() {
         printf '%s  %-9s  %6s on disk  %s\n' "$(date -r "$image" '+%F %H:%M')" "$(bundle_layout)" \
             "$(du -sh "$BUNDLE" | cut -f1)" "$BUNDLE"
         count=$((count + 1))
-    done < <(ls -t "$BUILDS"/RyuKaeru-FroggerPro-*/{nethunter,debian}/SHA256SUMS 2>/dev/null || true)
+    done < <(ls -t "$BUILDS"/RyuKaeru-FroggerPro-*/{arch,nethunter,debian}/SHA256SUMS 2>/dev/null || true)
     (( count )) || echo "none"
     while IFS= read -r -d '' _; do partials=$((partials + 1)); done < <(runs partial)
     (( ! partials )) || echo "Incomplete     $partials partial run(s) (run 'clean partial' to reclaim space)"
@@ -573,9 +588,9 @@ do_build() {
             echo "Then: $OUT" ;;
         all)
             say "Plan: build the Android OTA, the standalone apps and the 55 GiB slot B image"
-            echo "Bundle: $BUILDS/RyuKaeru-FroggerPro-<run>/nethunter/"
-            echo "Runs: combined-build-only.sh --nethunter --build ${clean_args[*]}"
-            "$FB/combined-build-only.sh" --nethunter --check "${clean_args[@]}" ;;
+            echo "Bundle: $BUILDS/RyuKaeru-FroggerPro-<run>/$LINUX_OS/"
+            echo "Runs: combined-build-only.sh --$LINUX_OS --build ${clean_args[*]}"
+            "$FB/combined-build-only.sh" "--$LINUX_OS" --check "${clean_args[@]}" ;;
         release)
             say "Plan: build a public release (ROM and apps) without uploading it"
             if (( ${#release_args[@]} )); then
@@ -599,7 +614,7 @@ do_build() {
     echo "Android build number: $BUILD_NUMBER"
     case "$WHAT" in
         android) FULL_CLEAN=$CLEAN gently bash "$FB/combined-build.sh" ;;
-        all)     gently "$FB/combined-build-only.sh" --nethunter --build "${clean_args[@]}" ;;
+        all)     gently "$FB/combined-build-only.sh" "--$LINUX_OS" --build "${clean_args[@]}" ;;
         release) env -u SKIP_BUILD PUBLISH=0 nice -n 19 taskset -c "0-$((HALF - 1))" bash "$FB/build-and-publish.sh" --build --no-dualboot "${release_args[@]}" -j "${JOBS:-$HALF}" ;;
     esac
     say "Build finished. Nothing was flashed or published."
@@ -615,16 +630,16 @@ do_image() {
         python3 "$FB/ryu_linux_layout.py" --verify "$BUNDLE/ryu_linux.img"
         return
     fi
-    say "Plan: build the $(gib "$bytes") NetHunter Pro image for slot B ($bytes bytes)"
-    echo "Runs: combined-build-only.sh --nethunter --layout=ryu_linux --build --reuse-android"
+    say "Plan: build the $(gib "$bytes") $(linux_name) image for slot B ($bytes bytes)"
+    echo "Runs: combined-build-only.sh --$LINUX_OS --layout=ryu_linux --build --reuse-android"
     echo "Uses: $(android_line)"
-    echo "Then: $BUILDS/RyuKaeru-FroggerPro-<run>/nethunter/ryu_linux.img and .simg"
+    echo "Then: $BUILDS/RyuKaeru-FroggerPro-<run>/$LINUX_OS/ryu_linux.img and .simg"
     if (( GO )); then require_idle; fi
-    "$FB/combined-build-only.sh" --nethunter --layout=ryu_linux --check --reuse-android
+    "$FB/combined-build-only.sh" "--$LINUX_OS" --layout=ryu_linux --check --reuse-android
     dry_run_end
     confirm "BUILD IMAGE"
     export RYUKAERU_MAIN="$SELF"
-    gently "$FB/combined-build-only.sh" --nethunter --layout=ryu_linux --build --reuse-android
+    gently "$FB/combined-build-only.sh" "--$LINUX_OS" --layout=ryu_linux --build --reuse-android
     say "Image finished. Nothing was flashed."
 }
 
@@ -663,7 +678,7 @@ flash_android() {
     echo "super:  rewritten with Android only"
     echo "Slot B: not written. Linux files survive only if they are on the ryu_linux partition."
     echo "Data:   $( ((WIPE)) && echo 'ERASES all Android userdata and metadata' || echo 'Android userdata kept')"
-    if [[ -n $BUNDLE || -n $(ls -d "$BUILDS"/RyuKaeru-FroggerPro-*/nethunter 2>/dev/null) ]]; then
+    if [[ -n $BUNDLE || -n $(ls -d "$BUILDS"/RyuKaeru-FroggerPro-*/"$LINUX_OS" 2>/dev/null) ]]; then
         pick_bundle
         mine=$(rollback_of "$OUT/vbmeta.img")
         theirs=$(rollback_of "$BUNDLE/vbmeta.img")
@@ -701,7 +716,7 @@ flash_linux() {
     echo "Slot A:    not written; Android, its data and super are left alone"
     echo "Safe while a build runs: reads only this finished bundle and never touches Android out/."
     echo "Afterwards slot A is active, so you can run '$(basename "$SELF") verify' before Linux first starts."
-    RYU_HOST_BIN="$HOST_BIN" "$FB/flash-dualboot-clean.sh" --nethunter --ryu-dir "$BUNDLE" --slot-b-only --check
+    RYU_HOST_BIN="$HOST_BIN" "$FB/flash-dualboot-clean.sh" "--$LINUX_OS" --ryu-dir "$BUNDLE" --slot-b-only --check
     dry_run_end
     echo "This restarts the phone into the bootloader if Android is running."
     confirm "FLASH LINUX"
@@ -718,7 +733,7 @@ flash_linux() {
 flash_both() {
     local args=()
     prepare_linux_flash
-    args=(--nethunter --ryu-dir "$BUNDLE")
+    args=("--$LINUX_OS" --ryu-dir "$BUNDLE")
     say "Plan: flash both slots"
     echo "Slot A: $(android_line)"
     echo "Slot B: $BUNDLE ($(bundle_layout) layout)"
@@ -828,7 +843,7 @@ runs() {
         date -u -d "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}:${BASH_REMATCH[3]}:${BASH_REMATCH[4]}" >/dev/null 2>&1 || continue
         [[ -d $dir && ! -L $dir ]] || continue
         state=finished
-        if [[ ! -s $dir/nethunter/SHA256SUMS && ! -s $dir/debian/SHA256SUMS ]]; then
+        if [[ ! -s $dir/arch/SHA256SUMS && ! -s $dir/nethunter/SHA256SUMS && ! -s $dir/debian/SHA256SUMS ]]; then
             state=partial
             [[ -z $(keep_reason "$dir") ]] || state=kept
         fi

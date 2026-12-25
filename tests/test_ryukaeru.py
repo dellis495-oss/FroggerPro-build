@@ -93,8 +93,8 @@ class Ryukaeru(unittest.TestCase):
         for name, value in files.items():
             (self.fake / name).write_text(value)
 
-    def bundle(self, stamp, layout="ryu_linux", rollback="7", age=0):
-        path = self.fb / f"local-builds/RyuKaeru-FroggerPro-{stamp}/nethunter"
+    def bundle(self, stamp, layout="ryu_linux", rollback="7", age=0, distro="nethunter"):
+        path = self.fb / f"local-builds/RyuKaeru-FroggerPro-{stamp}/{distro}"
         path.mkdir(parents=True)
         (path / "SHA256SUMS").write_text("x")
         (path / "LAYOUT.txt").write_text(layout + "\n")
@@ -397,6 +397,62 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         self.assertEqual(result.returncode, 0, result.stdout)
         base = f"flash-dualboot-clean.sh --nethunter --ryu-dir {path}"
         self.assertEqual(self.calls(), [base + " --check", base + " --wipe --flash"])
+
+    def test_arch_needs_an_explicit_choice(self):
+        nethunter, arch = self.bundle("KALI", age=100), self.bundle("ARCH", distro="arch")
+        for args, want in (([], ("--nethunter", nethunter)), (["--linux", "arch"], ("--arch", arch)),
+                           (["--linux", "nethunter"], ("--nethunter", nethunter)),
+                           (["--bundle", str(arch)], ("--arch", arch))):   # the folder says what it holds
+            result = self.run_it("flash", "linux", *args)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(self.calls()[-1],
+                             f"flash-dualboot-clean.sh {want[0]} --ryu-dir {want[1]} --slot-b-only --check")
+
+    def test_arch_flash_writes_the_arch_image(self):
+        self.bundle("KALI")
+        arch = self.bundle("ARCH", distro="arch", age=100)
+        result = self.run_it("flash", "linux", "--linux", "arch", "--go", answer="FLASH LINUX")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.writes()[-1], f"fastboot flash ryu_linux {arch}/ryu_linux.simg")
+        self.assertNotIn("KALI", " ".join(self.writes()))
+
+    def test_arch_build_commands(self):
+        for args, phrase, want in (
+                (["image"], "BUILD IMAGE", "combined-build-only.sh --arch --layout=ryu_linux --build --reuse-android"),
+                (["build", "all"], "BUILD ALL", "combined-build-only.sh --arch --build")):
+            result = self.run_it(*args, "--linux", "arch", "--go", answer=phrase)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(self.calls()[-1], want)
+
+    def test_linux_option_mistakes_stop(self):
+        nethunter = self.bundle("KALI")
+        for args, want in ((["flash", "linux", "--linux", "gentoo"], "arch or nethunter"),
+                           (["flash", "linux", "--linux"], "arch or nethunter"),
+                           (["clean", "images", "--linux", "arch"], "does nothing"),
+                           (["flash", "linux", "--linux", "arch", "--bundle", str(nethunter)], "holds nethunter"),
+                           (["flash", "linux", "--linux", "arch"], "No finished")):
+            result = self.run_it(*args)
+            self.assertNotEqual(result.returncode, 0, args)
+            self.assertIn(want, result.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_menu_lists_arch_and_pins_it(self):
+        self.bundle("20261223T010000Z-AAAAAA", age=500)
+        arch = self.bundle("20261224T010000Z-BBBBBB", distro="arch")
+        result = self.run_it("menu", "--check", answer="2\n2\n1\n0")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("20261224T010000Z-BBBBBB arch ", result.stdout)
+        self.assertEqual(self.calls(), [f"flash-dualboot-clean.sh --arch --ryu-dir {arch} --slot-b-only --check"])
+
+    def test_cleanup_and_status_count_arch_images(self):
+        self.bundle("20261224T010000Z-BBBBBB", distro="arch")
+        old = self.bundle("20261223T010000Z-AAAAAA", distro="arch")
+        result = self.run_it("status")
+        self.assertIn(str(old), result.stdout)
+        self.assertNotIn("partial run(s)", result.stdout)
+        result = self.run_it("clean", "images", "--keep", "1")
+        self.assertIn("delete 1 slot B run(s)", result.stdout)
+        self.assertIn("AAAAAA", result.stdout)
 
     def test_flash_b_and_verify_allowed_during_build_but_blocked_by_flash(self):
         path = self.bundle("A")
