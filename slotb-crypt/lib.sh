@@ -495,6 +495,12 @@ map_android() {
     make-dynpart-mappings "$super" 0 || log "could not map $super"
 }
 
+# Units for a root that was installed before they existed (ramdisk.py UNITS). /run moves on into
+# Linux, and the same file in the root's /etc wins. Linux can start without them.
+stage_units() {
+    mkdir -p "${1:-/run/systemd/system}" && cp -r "${2:-/ryu/units}/." "${1:-/run/systemd/system}/" || log "could not stage units"
+}
+
 # Any process except this one and kernel threads. The list is made before tr starts.
 others() {
     for c in /proc/[0-9]*/cmdline; do

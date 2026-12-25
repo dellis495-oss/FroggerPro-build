@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# Slot b's early boot also puts this file and its drop-ins (zz-ryu-modem-ready.conf) in
+# /run/systemd/system, so a startup-only update reaches an installed root. See slotb-crypt/ramdisk.py.
+[Unit]
+Description=Wait for the FroggerPro modem storage devices
+# udev makes these a second or so into startup. rmtfs used to be late enough only because
+# mounting /boot held everything up. Without rmtfs the modem's own watchdog resets the phone.
+Before=rmtfs.service pd-mapper.service tqftpserv.service ryu-modem.service
+After=systemd-udevd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=45
+ExecStart=/bin/sh -c 'n=0; for f in /dev/qcom_rmtfs_uio1 /dev/disk/by-partlabel/modemst1 /dev/disk/by-partlabel/modemst2 /dev/disk/by-partlabel/fsg; do until [ -e "$f" ]; do n=$((n + 1)); [ "$n" -le 300 ] || { echo "$f did not appear; the modem stays off" >&2; exit 1; }; sleep 0.1; done; done'

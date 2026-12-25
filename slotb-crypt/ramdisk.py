@@ -43,6 +43,10 @@ DATA = ("usr/lib/udev/rules.d/10-dm.rules", "usr/lib/udev/rules.d/13-dm-disk.rul
         *(f"usr/share/X11/xkb/symbols/{n}" for n in ("us", "pc", "inet", "srvr_ctrl", "keypad", "altwin", "level3", "latin")))
 LINKS = {"bin": "usr/bin", "sbin": "usr/bin", "lib": "usr/lib", "usr/sbin": "bin"}
 MOUNTS = ("dev", "proc", "sys", "run", "sysroot", "etc", "tmp")
+# Units an installed root may not have yet. early copies them to /run/systemd/system, where the
+# same files in the root's /etc win. The source is the NetHunter overlay, so there is one copy.
+UNITS_FROM = HERE.parent / "nethunter-ryu/hw/rootfs/etc/systemd/system"
+UNITS = ("ryu-modem-ready.service", *(f"{unit}.service.d/zz-ryu-modem-ready.conf" for unit in ("rmtfs", "ryu-modem", "pd-mapper")))
 FORBIDDEN = ("telnetd", "busybox-extras", "unudhcpd", "dropbear", "sshd", "getty", "login", "debug-shell", "nc")
 LZ4_LEGACY = b"\x02\x21\x4c\x18"
 
@@ -178,6 +182,8 @@ def programs(directory):
     for name, path, mode in (("early", "ryu/early", 0o755), ("lib.sh", "ryu/lib.sh", 0o644),
                              ("unl0kr.conf", "etc/unl0kr.conf", 0o644)):
         tree[path] = (stat.S_IFREG | mode, (HERE / name).read_bytes())
+    for name in UNITS:
+        tree[f"ryu/units/{name}"] = (stat.S_IFREG | 0o644, (UNITS_FROM / name).read_bytes())
     return tree
 
 
@@ -284,6 +290,9 @@ def check(vendor, init):
     for name, path, mode in (("early", "ryu/early", 0o755), ("lib.sh", "ryu/lib.sh", 0o644),
                              ("unl0kr.conf", "etc/unl0kr.conf", 0o644)):
         require(tree.get(path) == (stat.S_IFREG | mode, (HERE / name).read_bytes()), f"{path} differs from the source")
+    for name in UNITS:
+        require(tree.get(f"ryu/units/{name}") == (stat.S_IFREG | 0o644, (UNITS_FROM / name).read_bytes()),
+                f"ryu/units/{name} differs from the source")
     for name in FORBIDDEN:
         require(name not in names, f"vendor_boot contains {name}")
     listed = tree["ryu/modules"][1].decode().split()

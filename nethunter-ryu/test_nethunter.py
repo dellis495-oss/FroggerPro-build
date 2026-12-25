@@ -206,6 +206,8 @@ class NetHunterTests(unittest.TestCase):
         for rel in ("etc/systemd/system/ryu-agm.service", "etc/systemd/system/ryu-audiopd.service",
                     "etc/systemd/system/ryu-bt.service", "etc/systemd/system/ryu-modem.service",
                     "etc/systemd/system/rmtfs.service.d/froggerpro.conf",
+                    "etc/systemd/system/ryu-modem-ready.service",
+                    "etc/systemd/system/rmtfs.service.d/zz-ryu-modem-ready.conf",
                     "etc/systemd/system/tqftpserv.service.d/froggerpro.conf",
                     "etc/systemd/system/hexagonrpcd.service.d/froggerpro.conf",
                     "etc/udev/rules.d/59-froggerpro-ssc.rules", "etc/udev/rules.d/70-froggerpro-kgsl.rules",
