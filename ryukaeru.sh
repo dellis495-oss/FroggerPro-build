@@ -51,6 +51,8 @@
 # must not start the menu, mount anything or change the caller's shell options.
 ryukaeru_build_environment() {
     export USE_CCACHE=1 CCACHE_EXEC=/usr/bin/ccache
+    # nsjail creates an empty file here if the cache directory is missing.
+    mkdir -p "$("$CCACHE_EXEC" -k cache_dir)" || return 1
     export RELEASE=RELEASE RELEASE_TYPE=RELEASE KAERU_RELEASE_HARDEN=true
     export FROGGER_RECOVERY=aera FROGGER_GAPPS=sandboxed
     if [[ -z ${BUILD_NUMBER:-} ]]; then
