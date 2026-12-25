@@ -1,7 +1,7 @@
 # NetHunter Pro 45 GiB partition: plan (NOTHING HERE HAS BEEN RUN)
 
 Written 2026-12-17. Backups this relies on:
-- `../backups/ryu-45g-20261217-003383663003343/` (yours: sda GPT, all A/B boot images, super.img, metadata.img, misc.img; every SHA256SUMS line verified OK on 2026-12-17)
+- `../backups/ryu-45g-20261217-<serial>/` (yours: sda GPT, all A/B boot images, super.img, metadata.img, misc.img; every SHA256SUMS line verified OK on 2026-12-17)
 - `backup-gpt-slotb-20261217/` (primary and backup GPT of every LUN sda–sdf, slot b boot images, by-name map)
 
 ## Layout (sda, 4096-byte sectors, 61,390,848 LBAs)
