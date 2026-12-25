@@ -115,6 +115,7 @@ PIN
 
 python3 "$(dirname "$0")/brand.py" "$r"
 sh "$WORK/mobile/install.sh" "$r"
+sh "$WORK/apps/install.sh" "$r"
 RYU_STAGE="$r" python3 "$WORK/ryukaeru-tools.py" --stage
 install -d "$r/etc/systemd/journald.conf.d"
 cat > "$r/etc/systemd/journald.conf.d/70-ryukaeru.conf" <<'JOURNAL'
@@ -163,7 +164,8 @@ printf 'UUID=%s / ext4 defaults 0 1\nUUID=%s /boot ext2 ro,nodev,nosuid,noexec 0
 chroot "$r" /bin/sh -eu <<'GUEST'
 test "$(dpkg --print-architecture)" = arm64
 for exe in /sbin/init /usr/bin/phoc /usr/bin/phosh-session /usr/bin/gnome-session \
-           /usr/bin/ryu-control /usr/bin/ryukaeru-tools /lib/ld-musl-aarch64.so.1 \
+           /usr/bin/ryu-control /usr/bin/ryukaeru-tools /usr/bin/kaeru-files /usr/bin/kaeru-assistant \
+           /usr/libexec/kaeru-vault /usr/bin/llama-completion /lib/ld-musl-aarch64.so.1 \
            /usr/lib/in.fossfrog.nethunter/nhlauncher /usr/bin/hijacker \
            /usr/local/bin/agm_server /usr/local/bin/hexagonrpcd /usr/local/bin/ryu-voice \
            /usr/libexec/ryu-bt-attach /usr/libexec/ryu-modem /usr/local/sbin/ryu-mobile-data /usr/bin/podman \
@@ -194,6 +196,11 @@ for source in battery ac; do
     test "$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-$source-type)" = "'nothing'"
 done
 python3 -c 'import gi; gi.require_version("Adw","1"); from gi.repository import Adw; assert hasattr(Adw,"PreferencesDialog")'
+python3 -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM'
+update-mime-database /usr/share/mime
+# Files staged after the packages are missing from the icon cache that the packages made.
+if command -v gtk-update-icon-cache >/dev/null; then gtk-update-icon-cache -q -f /usr/share/icons/hicolor; fi
+if command -v update-desktop-database >/dev/null; then update-desktop-database /usr/share/applications; fi
 python3 -c 'import gi; gi.require_version("Gtk","3.0"); gi.require_version("Notify","0.7"); from gi.repository import Gtk, Notify'
 dpkg-query -W > /usr/share/ryu-nethunter-packages.tsv
 GUEST

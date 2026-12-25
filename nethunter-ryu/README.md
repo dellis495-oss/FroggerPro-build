@@ -57,6 +57,21 @@ and the Flathub remote definition from https://dl.flathub.org/repo/flathub.flatp
 The compact incremental image offers installation of missing packages on first use.
 The launcher asks before installing. The Android launcher requires confirmation.
 
+### KaeruFiles and Kaeru Assistant
+
+`apps/` holds the Linux versions of the two Android apps (Python, GTK 4, libadwaita). `customize.sh` stages them
+with `apps/install.sh`; `packages` adds `python3-cryptography` and `llama.cpp-tools`.
+
+* **KaeruFiles**: home page with storage, kinds and recent files; browse as a list or grid, search, archives, trash, duplicates, storage, photo metadata removal. `.kaeru` encrypted
+  files use the Android app's format (KAERUENC1 to 3). Vaults are LUKS2 containers in `/var/lib/kaeru-vaults`, opened
+  through `kaeru-vault`, which asks for the login password. They are not Android vaults.
+* **Kaeru Assistant**: chat with a GGUF model on the phone (`llama-completion`), or with Claude through Claude Code
+  with every tool turned off. No model and no account is in the image; Setup in the app fetches them. Chats are not
+  saved unless "Keep chats" is on.
+
+Try them on a running phone without a flash, as the phone user: `sh apps/install.sh --user` (undo: `--user --remove`).
+That copy has no vaults, and encryption needs `python3-cryptography`. Tests: `python3 -m pytest nethunter-ryu/apps/tests`.
+
 See the [RyuHeart mobile guide](RyuHeart.md) for terminal sessions, backups and package management.
 
 ## Hardware kits (modem, Bluetooth, audio, sensors)
