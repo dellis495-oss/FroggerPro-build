@@ -1170,6 +1170,63 @@ class NetHunterTests(unittest.TestCase):
         self.assertIn("#3ddc84", charger)
         self.assertNotIn("#9fe8b4", charger)
 
+    def test_froggerpro_wifi_init_and_service(self):
+        """QCA6750 Wi-Fi init finds modem_b/persist links and waits for udev."""
+        wifi_init = DEVICE / "froggerpro-wifi-init"
+        wifi_svc = (DEVICE / "froggerpro-wifi.service").read_text()
+        subprocess.run(["sh", "-n", wifi_init], check=True)
+        self.assertNotIn("DefaultDependencies=no", wifi_svc)
+        self.assertIn("systemd-udevd.service", wifi_svc)
+        self.assertIn("msm-firmware-loader-unpack.service", wifi_svc)
+        tqftp = (FB / "nethunter-ryu/hw/rootfs/etc/systemd/system/tqftpserv.service.d/froggerpro.conf").read_text()
+        self.assertIn("qca6750", tqftp)
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            fw = t / "fw"
+            msm = t / "msm"
+            net = t / "net"
+            icnss = t / "icnss"
+            mnt = t / "mnt"
+            for d in (
+                msm / "mnt/modem_b/image/qca6750",
+                msm / "mnt/persist/qca6750",
+                msm / "target",
+                fw / "wlan/qca_cld/qca6750",
+                net / "wlan0",
+                icnss,
+                mnt,
+            ):
+                d.mkdir(parents=True)
+            (msm / "mnt/modem_b/image/qca6750/wpss.mdt").write_bytes(b"wpss")
+            (msm / "mnt/persist/qca6750/wlan_mac.bin").write_bytes(b"mac")
+            (fw / "wlan/qca_cld/qca6750/WCNSS_qcom_cfg.ini").write_text("cfg=1\n")
+            (icnss / "wpss_boot").write_text("0\n")
+            (icnss / "wlan_en_delay").write_text("0\n")
+            bin_dir = t / "bin"
+            bin_dir.mkdir()
+            mp = bin_dir / "modprobe"
+            mp.write_text("#!/bin/sh\nexit 0\n")
+            mp.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:/usr/bin:/bin",
+                "FW_ROOT": str(fw),
+                "MSM_RUN": str(msm),
+                "SYS_NET": str(net),
+                "ICNSS_SYS": str(icnss),
+                "MNT_ROOT": str(mnt),
+            }
+            r = subprocess.run(["sh", str(wifi_init)], env=env, capture_output=True, text=True, check=True)
+            self.assertEqual((fw / "qca6750").resolve(), (msm / "mnt/modem_b/image/qca6750").resolve())
+            self.assertEqual((msm / "target/qca6750").resolve(), (msm / "mnt/modem_b/image/qca6750").resolve())
+            self.assertEqual((msm / "target/wlan/qca_cld/qca6750/wlan_mac.bin").resolve(),
+                             (msm / "mnt/persist/qca6750/wlan_mac.bin").resolve())
+            self.assertEqual((msm / "target/wlan/qca_cld/qca6750/WCNSS_qcom_cfg.ini").resolve(),
+                             (fw / "wlan/qca_cld/qca6750/WCNSS_qcom_cfg.ini").resolve())
+            self.assertEqual((icnss / "wpss_boot").read_text().strip(), "1")
+            self.assertEqual((icnss / "wlan_en_delay").read_text().strip(), "1000")
+            self.assertIn("wlan0 ready", r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,7 +21,7 @@ OUT="$ROOT/device/nothing/FroggerPro/stock-props.mk"
 # A2DP/LE offload props made the audio HAL ask for an unsupported "bluetooth_qti" module.
 # Our audio worked without any of these, so the whole group stays out.
 # persist.vendor.data.qms.* is dropped because vendor_init may not set vendor_qms_prop.
-DROP='^(persist\.vendor\.data\.qms\.|bluetooth\.hfp\.(codec_aptx_voice|swb\.aptx)|bluetooth\.leaudio\.dual_bidirection_swb|media\.settings\.xml|rild\.libpath|ro\.audio\.|ro\.af\.|aaudio\.|audio\.|af\.|tunnel\.audio|use\.voice\.path|qcom\.hw\.aac|media\.aac_51|media\.stagefright\.audio|vendor\.audio[._]|vendor\.qc2audio\.|persist\.vendor\.audio|persist\.vendor\.newAAC|(ro|persist)\.bluetooth\.(a2dp|leaudio)_offload|persist\.vendor\.bt\.a2dp_offload|persist\.vendor\.(bt|btstack)\.aac|persist\.vendor\.qcom\.bluetooth\.(aac_vbr|aptxadaptive|lossless_aptx|dualmode))'
+DROP='^(debug\.sf\.(disable_client_composition_cache|enable_gl_backpressure|predict_hwc_composition_strategy)$|persist\.vendor\.data\.qms\.|bluetooth\.hfp\.(codec_aptx_voice|swb\.aptx)|bluetooth\.leaudio\.dual_bidirection_swb|media\.settings\.xml|rild\.libpath|ro\.audio\.|ro\.af\.|aaudio\.|audio\.|af\.|tunnel\.audio|use\.voice\.path|qcom\.hw\.aac|media\.aac_51|media\.stagefright\.audio|vendor\.audio[._]|vendor\.qc2audio\.|persist\.vendor\.audio|persist\.vendor\.newAAC|(ro|persist)\.bluetooth\.(a2dp|leaudio)_offload|persist\.vendor\.bt\.a2dp_offload|persist\.vendor\.(bt|btstack)\.aac|persist\.vendor\.qcom\.bluetooth\.(aac_vbr|aptxadaptive|lossless_aptx|dualmode))'
 
 var_for() {
     case "$1" in
