@@ -168,6 +168,8 @@ class RyuArchAudioPkgTests(unittest.TestCase):
             # Copy only the files touched by the patches.
             ar_files = [
                 "audioreach-graphservices/gsl/src/gsl_main.c",
+                "audioreach-graphservices/acdb/Makefile.am",
+                "audioreach-graphservices/acdb/ats/Makefile.am",
                 "audioreach-graphmgr/plugins/tinyalsa/test/agmplay.c",
                 "audioreach-graphmgr/service/src/session_obj.c",
                 "audioreach-graphmgr/ipc/DBus/agm_server/src/agm_server_wrapper_dbus.cpp",
@@ -182,6 +184,10 @@ class RyuArchAudioPkgTests(unittest.TestCase):
 
             subprocess.run(["python3", str(AR_PKG / "patch-audioreach.py"), str(work)], check=True)
             self.assertIn("rc = AR_EOK;", (work / "audioreach-graphservices/gsl/src/gsl_main.c").read_text())
+            self.assertIn("$(top_builddir)/ar_osal/libar-osal.la",
+                          (work / "audioreach-graphservices/acdb/Makefile.am").read_text())
+            self.assertIn("$(top_builddir)/acdb/libar-acdb.la",
+                          (work / "audioreach-graphservices/acdb/ats/Makefile.am").read_text())
             self.assertIn("ryu-voice", (work / "audioreach-graphmgr/plugins/tinyalsa/test/Makefile.am").read_text())
             self.assertIn("AGM_ENABLE_ATS", (work / "audioreach-graphmgr/service/src/agm.c").read_text())
             self.assertIn("AGM_FORMAT_PCM_S32_LE", (work / "audioreach-graphmgr/plugins/alsalib/src/agm_io_plugin.c").read_text())

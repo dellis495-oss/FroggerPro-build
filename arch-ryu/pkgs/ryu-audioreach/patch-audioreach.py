@@ -34,6 +34,23 @@ def patch_graphservices(gs: Path) -> None:
         "gsl dynamic module load",
     )
 
+    # Use in-tree .la paths so libtool DESTDIR relinking resolves staged libs
+    # instead of looking for /usr/local/lib/libar-*.la before package install.
+    replace_once(
+        gs / "acdb/Makefile.am",
+        "libar_acdb_la_LIBADD = -lar-osal -L$(top_builddir)/ar_osal",
+        "libar_acdb_la_LIBADD = $(top_builddir)/ar_osal/libar-osal.la",
+        "acdb in-tree libar-osal.la",
+    )
+    replace_once(
+        gs / "acdb/ats/Makefile.am",
+        "libar_ats_la_LIBADD = -lar-osal -L$(top_builddir)/ar_osal\n"
+        "libar_ats_la_LIBADD += -lar-acdb -L$(top_builddir)/acdb",
+        "libar_ats_la_LIBADD = $(top_builddir)/ar_osal/libar-osal.la\n"
+        "libar_ats_la_LIBADD += $(top_builddir)/acdb/libar-acdb.la",
+        "ats in-tree libar-osal/libar-acdb.la",
+    )
+
 
 def patch_graphmgr(gm: Path) -> None:
     # 1. agmplay: remove Android /data path restriction.
