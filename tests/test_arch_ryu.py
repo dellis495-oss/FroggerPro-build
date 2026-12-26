@@ -37,6 +37,7 @@ class RyuArchTests(unittest.TestCase):
             "arch-ryu/firstboot/ryu-firstboot",
             "arch-ryu/roles/ryu-role-install",
             "nethunter-ryu/stage-slotb-hw.sh",
+            "nethunter-ryu/hw/rootfs/usr/libexec/ryu-bt-attach",
         ):
             subprocess.run(["bash", "-n", FB / rel], check=True)
 
@@ -135,6 +136,46 @@ class RyuArchTests(unittest.TestCase):
             "sshd.service",
         ):
             self.assertIn(expected, customize)
+
+    def test_deep_audit_fixes(self):
+        inputs = (ARCH / "inputs.sh").read_text()
+        for expected in (
+            "NH_MOBILE=$FB/nethunter-ryu/mobile",
+            "ryu-android-confirm",
+            "ryukaeru-gtk4.css",
+            "icons/kaeru-android.svg",
+            "icons/kaeru-heart.svg",
+            "icons/kaeru-search.svg",
+            "icons/kaeru-tools.svg",
+        ):
+            self.assertIn(expected, inputs)
+        customize = (ARCH / "customize.sh").read_text()
+        for expected in (
+            'copy "$WORK/ryu-android-confirm" usr/bin/ryu-android-confirm 755',
+            'copy "$WORK/ryukaeru-gtk4.css" usr/share/ryukaeru/ryukaeru-gtk4.css 644',
+            "/usr/share/ryukaeru/icons/",
+            "/usr/bin/ryu-android-confirm",
+            "ryu-cpu-governor.service.d/ryu-arch.conf",
+            "After=ryu-plasma.service",
+            "platform-ae00000.qcom,mdss_mdp:backlight:panel0-backlight",
+            "modem_deps_ok",
+        ):
+            self.assertIn(expected, customize)
+        self.assertNotIn("for unit in rmtfs.service tqftpserv.service pd-mapper.service ryu-modem.service;", customize)
+        ncm = (ARCH / "ryu-usb-ncm").read_text()
+        self.assertIn("modprobe libcomposite", ncm)
+        self.assertIn("modprobe dwc3-msm", ncm)
+        self.assertIn("seq 1 10", ncm)
+        pkgs = {
+            line.strip()
+            for line in (ARCH / "packages").read_text().splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        }
+        for pkg in ("alsa-utils", "usbutils", "rsync"):
+            self.assertIn(pkg, pkgs)
+        bt_attach = (FB / "nethunter-ryu/hw/rootfs/usr/libexec/ryu-bt-attach").read_text()
+        self.assertIn("command -v hciconfig", bt_attach)
+        self.assertIn("btmgmt --index 0 info", bt_attach)
 
     def test_bootstrap_streams_with_bsdtar(self):
         boot = (ARCH / "bootstrap.sh").read_text()

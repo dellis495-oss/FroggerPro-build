@@ -43,6 +43,7 @@ pipewire
 pipewire-pulse
 pipewire-alsa
 wireplumber
+alsa-utils
 upower
 iio-sensor-proxy
 
@@ -59,6 +60,8 @@ wget
 tmux
 vim
 jq
+rsync
+usbutils
 ca-certificates
 gnupg
 cryptsetup

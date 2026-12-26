@@ -143,6 +143,16 @@ copy "$WORK/ryu-usb-ncm.service" usr/lib/systemd/system/ryu-usb-ncm.service
 copy "$WORK/ryu-usb.nmconnection" etc/NetworkManager/system-connections/ryu-usb.nmconnection 600
 copy "$WORK/95-ryu-arch-display.conf" etc/environment.d/95-ryu-arch-display.conf
 copy "$WORK/ryu-plasma.service" usr/lib/systemd/system/ryu-plasma.service
+copy "$WORK/ryu-android-confirm" usr/bin/ryu-android-confirm 755
+copy "$WORK/ryukaeru-gtk4.css" usr/share/ryukaeru/ryukaeru-gtk4.css 644
+install -d -m 755 "$r/usr/share/ryukaeru/icons"
+for icon in "$WORK"/icons/kaeru-*.svg; do
+    install -m 644 "$icon" "$r/usr/share/ryukaeru/icons/${icon##*/}"
+done
+install -d "$r/etc/systemd/system/ryu-cpu-governor.service.d"
+printf '[Unit]\nAfter=ryu-plasma.service\n' > "$r/etc/systemd/system/ryu-cpu-governor.service.d/ryu-arch.conf"
+install -d "$r/var/lib/systemd/backlight"
+printf '6000\n' > "$r/var/lib/systemd/backlight/platform-ae00000.qcom,mdss_mdp:backlight:panel0-backlight"
 install -d "$r/etc/systemd/system/seatd.service.d"
 printf '[Service]\nEnvironment=SEATD_VTBOUND=0\n' > "$r/etc/systemd/system/seatd.service.d/froggerpro.conf"
 
@@ -234,7 +244,7 @@ printf 'UUID=%s / ext4 defaults 0 1\nUUID=%s /boot ext2 ro,nodev,nosuid,noexec,n
 for exe in /usr/bin/startplasmamobile /usr/bin/startplasma-wayland /usr/bin/kwin_wayland \
            /usr/bin/plasmashell /usr/bin/plasma-keyboard /usr/bin/konsole \
            /usr/libexec/froggerpro-display-setup /usr/libexec/froggerpro-backlight-kick /usr/libexec/ryu-usb-ncm /usr/libexec/froggerpro-wifi-init \
-           /usr/libexec/froggerpro-switch-android /usr/bin/qbootctl \
+           /usr/libexec/froggerpro-switch-android /usr/bin/qbootctl /usr/bin/ryu-android-confirm \
            /usr/bin/ryu-control /usr/bin/ryu-role-install /usr/libexec/ryu-firstboot; do
     [[ -x "$r$exe" ]] || { echo "Missing executable: $exe" >&2; exit 1; }
 done
@@ -260,11 +270,17 @@ systemctl --root="$r" enable \
     ryu-bt.service ryu-haptics.service \
     ryu-cpu-governor.service ryu-mark-boot-successful.service ryu-reboot-marker.service
 # Enable Step-6 modem daemons only when their Arch packages are present.
-for unit in rmtfs.service tqftpserv.service pd-mapper.service ryu-modem.service; do
+modem_deps_ok=1
+for unit in rmtfs.service tqftpserv.service pd-mapper.service; do
     if [[ -e $r/usr/lib/systemd/system/$unit || -e $r/etc/systemd/system/$unit ]]; then
         systemctl --root="$r" enable "$unit" 2>/dev/null || true
+    else
+        modem_deps_ok=0
     fi
 done
+if [[ $modem_deps_ok == 1 && ( -e $r/usr/lib/systemd/system/ryu-modem.service || -e $r/etc/systemd/system/ryu-modem.service ) ]]; then
+    systemctl --root="$r" enable ryu-modem.service 2>/dev/null || true
+fi
 systemctl --root="$r" set-default graphical.target
 
 # Restore systemd-resolved stub symlink (host resolv.conf was copied for build-time pacman).

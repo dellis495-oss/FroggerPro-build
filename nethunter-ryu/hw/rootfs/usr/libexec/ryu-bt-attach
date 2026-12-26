@@ -14,9 +14,14 @@ U=/sys/bus/platform/devices/a94000.qcom,qup_uart
 S=serial0-0
 # Setup done = controller answered with an address and is no longer in INIT.
 ready() {
-    h=$(hciconfig hci0 2>/dev/null) || return 1
-    echo "$h" | grep -q "BD Address: 00:00:00:00:00:00" && return 1
-    echo "$h" | grep -q "INIT" && return 1
+    if command -v hciconfig >/dev/null 2>&1; then
+        h=$(hciconfig hci0 2>/dev/null) || return 1
+        echo "$h" | grep -q "BD Address: 00:00:00:00:00:00" && return 1
+        echo "$h" | grep -q "INIT" && return 1
+        return 0
+    fi
+    h=$(btmgmt --index 0 info 2>/dev/null) || return 1
+    echo "$h" | grep -q "addr 00:00:00:00:00:00" && return 1
     return 0
 }
 /usr/libexec/ryu-btpower on

@@ -6,6 +6,7 @@ set -eu
 CFG=/sys/kernel/config
 G="$CFG/usb_gadget/g1"
 
+modprobe libcomposite 2>/dev/null || true
 mountpoint -q "$CFG" 2>/dev/null || mount -t configfs none "$CFG" 2>/dev/null || true
 [ -d "$CFG/usb_gadget" ] || exit 0
 # Already bound
@@ -13,11 +14,16 @@ if [ -f "$G/UDC" ] && [ -n "$(cat "$G/UDC" 2>/dev/null || true)" ]; then
     exit 0
 fi
 
+modprobe dwc3-msm 2>/dev/null || true
 udc=""
-for cand in /sys/class/udc/a600000.dwc3 /sys/class/udc/*; do
-    [ -e "$cand" ] || continue
-    udc=$(basename "$cand")
-    break
+for _ in $(seq 1 10); do
+    for cand in /sys/class/udc/a600000.dwc3 /sys/class/udc/*; do
+        [ -e "$cand" ] || continue
+        udc=$(basename "$cand")
+        break
+    done
+    [ -n "$udc" ] && break
+    sleep 0.5
 done
 [ -n "$udc" ] || exit 0
 

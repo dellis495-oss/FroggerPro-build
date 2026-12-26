@@ -7,6 +7,7 @@ set -euo pipefail
 CFG_DIR=$(cd "$1" && pwd)
 FB=$(dirname "$CFG_DIR")
 NH_HW=$FB/nethunter-ryu/hw/rootfs
+NH_MOBILE=$FB/nethunter-ryu/mobile
 SLOTB_HW=${SLOTB_HW:-$FB/local-builds/slotb-hw}
 
 # Shared hardware config/scripts from nethunter-ryu/hw/rootfs (no Phosh drop-ins or Debian ELFs).
@@ -74,6 +75,7 @@ SHARED_HW_FILES=(
 
 files=(
     -C "$CFG_DIR" brand.py customize.sh packages ryu-plasma.service froggerpro-display-setup froggerpro-display-setup.service froggerpro-backlight-kick froggerpro-backlight-kick.service ryu-usb-ncm ryu-usb-ncm.service ryu-usb.nmconnection 95-ryu-arch-display.conf 99-ryu-accel.rules firstboot roles
+    -C "$NH_MOBILE" ryu-android-confirm ryukaeru-gtk4.css icons/kaeru-android.svg icons/kaeru-heart.svg icons/kaeru-search.svg icons/kaeru-tools.svg
     -C "$TOP" device/nothing/FroggerPro/branding/{kaeru-emblem-512.png,kaeru-wallpaper-1260x2800.jpg,icons/mipmap-xxxhdpi/ic_launcher.png}
     -C "$LINUX" ryu-linux-base/{install.sh,apps/ryu-control.py,apps/ryuheart_core.py,apps/kaeru-osint-linux.py,bin,etc,systemd,share}
     -C "$HW" "usr/lib/modules/$KVER" usr/lib/firmware usr/bin/qbootctl usr/lib/ld-musl-aarch64.so.1
