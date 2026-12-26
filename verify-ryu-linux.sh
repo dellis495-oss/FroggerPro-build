@@ -16,6 +16,7 @@ BUNDLE=${1:?usage: $0 BUNDLE [--repair]}
 REPAIR=0
 case "${2:-}" in '') ;; --repair) REPAIR=1 ;; *) echo "unknown option: $2" >&2; exit 2 ;; esac
 IMG=$BUNDLE/ryu_linux.img
+SIMG=$BUNDLE/ryu_linux.simg
 SUMS=$IMG.chunks
 CHUNK=$((64 * 1024 * 1024))
 BYTES=$(python3 "$(dirname "${BASH_SOURCE[0]}")/ryu_linux_layout.py" --bytes)
@@ -64,6 +65,56 @@ check_fresh_flash() {
     done <<< "$probes"
 }
 check_fresh_flash
+
+hash_extents_on_phone() {  # args: idx:first:count specs; prints "idx sha256"
+    local specs=("$@") i batch
+    for ((i = 0; i < ${#specs[@]}; i += 25)); do
+        batch="${specs[*]:i:25}"
+        su "set -eo pipefail; for s in $batch; do idx=\${s%%:*}; rest=\${s#*:}; f=\${rest%%:*}; c=\${rest#*:}; if [ \$((f % 1024)) -eq 0 ] && [ \$((c % 1024)) -eq 0 ]; then h=\$(dd if=$DEV bs=4194304 skip=\$((f / 1024)) count=\$((c / 1024)) 2>/dev/null | sha256sum | cut -d\" \" -f1); else h=\$(dd if=$DEV bs=4096 skip=\$f count=\$c 2>/dev/null | sha256sum | cut -d\" \" -f1); fi; printf \"%s %s\n\" \"\$idx\" \"\$h\"; done"
+    done
+}
+
+if [[ -f $SIMG ]]; then
+    extents=$(python3 "$(dirname "$0")/ryu_linux_layout.py" --simg-extents "$SIMG") ||
+        fail "invalid sparse image $SIMG"
+    awk 'NF != 4 || $1 != NR-1 || $1 !~ /^(0|[1-9][0-9]*)$/ ||
+        $2 !~ /^(0|[1-9][0-9]*)$/ || $3 !~ /^[1-9][0-9]*$/ ||
+        length($4) != 64 || $4 ~ /[^0-9a-f]/ {bad=1} END {exit (bad || NR == 0)}' <<< "$extents" ||
+        fail "invalid extent list from $SIMG"
+    ECOUNT=$(wc -l <<< "$extents")
+    RAW_MIB=$(awk '{s+=$3} END {printf "%d", (s*4096)/(1024*1024)}' <<< "$extents")
+    mapfile -t specs < <(awk '{print $1 ":" $2 ":" $3}' <<< "$extents")
+    echo "Hashing $ECOUNT written extents of $DEV on the phone (reads ${RAW_MIB} MiB, skips DONT_CARE holes)…"
+    phone=$(hash_extents_on_phone "${specs[@]}")
+    awk -v count="$ECOUNT" 'NF != 2 || $1 != NR-1 || $1 !~ /^(0|[1-9][0-9]*)$/ ||
+        length($2) != 64 || $2 ~ /[^0-9a-f]/ {bad=1} END {exit (bad || NR != count)}' <<< "$phone" ||
+        fail "invalid or incomplete phone extent list"
+    bad=$(awk 'NR==FNR {want[$1]=$4; next} want[$1] != $2 {print $1}' <(printf '%s\n' "$extents") <(printf '%s\n' "$phone"))
+    if [[ -z $bad ]]; then
+        echo "ryu_linux matches $SIMG in all $ECOUNT written extents (${RAW_MIB} MiB)."
+        exit 0
+    fi
+    echo "Mismatched written extents ($(wc -w <<< "$bad")): $(tr '\n' ' ' <<< "$bad")"
+    (( REPAIR )) || { echo "Read-only run. Re-run with --repair to rewrite only these extents."; exit 1; }
+    read -r -p "Rewrite $(wc -w <<< "$bad") written extent(s) of $DEV on the phone? Type REPAIR: " ans
+    [[ $ans == REPAIR ]] || { echo "aborted"; exit 1; }
+    check_fresh_flash
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    for i in $bad; do
+        read -r _ first count want < <(awk -v i="$i" '$1 == i {print}' <<< "$extents")
+        [[ -n ${first:-} && -n ${count:-} && -n ${want:-} ]] || fail "missing extent $i metadata"
+        dd if="$IMG" of="$tmp/extent" bs=4096 skip="$first" count="$count" status=none
+        [[ $(stat -c %s "$tmp/extent") == "$((count * 4096))" && $(sha256sum "$tmp/extent") == "$want  $tmp/extent" ]] ||
+            fail "bundle extent $i does not match its checksum"
+        adb_target push -q "$tmp/extent" /data/local/tmp/ryu-extent
+        su "test \"\$(sha256sum /data/local/tmp/ryu-extent | cut -c1-64)\" = $want && dd if=/data/local/tmp/ryu-extent of=$DEV bs=4096 seek=$first count=$count conv=notrunc,fsync 2>/dev/null; rc=\$?; rm -f /data/local/tmp/ryu-extent; exit \$rc"
+        got=$(hash_extents_on_phone "$i:$first:$count" | awk '{print $2}')
+        [[ $got == "$want" ]] || fail "extent $i still differs after rewrite"
+        echo "  extent $i repaired (LBA $first, $count blocks)"
+    done
+    echo "All mismatched written extents rewritten and verified."
+    exit 0
+fi
 
 hash_on_phone() {  # args: chunk numbers; prints "n sha256"
     su "set -eo pipefail; for n in $*; do printf \"%s \" \$n; dd if=$DEV bs=4194304 skip=\$((n*16)) count=16 2>/dev/null | sha256sum | cut -d\" \" -f1; done"

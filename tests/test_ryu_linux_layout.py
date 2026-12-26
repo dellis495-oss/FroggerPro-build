@@ -242,5 +242,56 @@ class RyuLinuxLayout(unittest.TestCase):
                 self.assertEqual(back.read_bytes(), img.read_bytes())
 
 
+    def test_simg_extents_lists_raw_only_and_validates(self):
+        import hashlib
+        saved = layout.DISK_BLOCKS, layout.DISK_BYTES, layout.ROOT
+        try:
+            layout.DISK_BLOCKS = 4096
+            layout.DISK_BYTES = 4096 * layout.BLOCK
+            layout.ROOT = (512, 4090)
+            with tempfile.TemporaryDirectory() as tmp:
+                img, simg = Path(tmp) / "img", Path(tmp) / "img.simg"
+                data1 = b"\x11" * (2 * layout.BLOCK)
+                data2 = b"\x22" * (3 * layout.BLOCK)
+                with img.open("wb") as f:
+                    f.truncate(layout.DISK_BYTES)
+                    f.write(data1)
+                    f.seek(2048 * layout.BLOCK)
+                    f.write(data2)
+                layout.write_simg(img, simg, max_raw=2**20)
+                extents = list(layout.simg_extents(simg))
+                self.assertGreaterEqual(len(extents), 2)
+                self.assertEqual(extents[0], (0, 0, 2, hashlib.sha256(data1).hexdigest()))
+                for idx, first, count, digest in extents:
+                    with img.open("rb") as f:
+                        f.seek(first * layout.BLOCK)
+                        self.assertEqual(hashlib.sha256(f.read(count * layout.BLOCK)).hexdigest(), digest)
+                # Ensure a DONT_CARE hole sits between the first and last RAW extents.
+                total_raw = sum(c for _, _, c, _ in extents)
+                self.assertLess(total_raw, layout.DISK_BLOCKS)
+
+                # Reject FILL chunk.
+                bad_fill = Path(tmp) / "fill.simg"
+                bad_fill.write_bytes(
+                    struct.pack("<IHHHHIIII", layout.SPARSE_MAGIC, 1, 0, 28, 12,
+                                layout.BLOCK, layout.DISK_BLOCKS, 1, 0)
+                    + struct.pack("<HHIII", 0xCAC2, 0, layout.DISK_BLOCKS, 16, 0)
+                )
+                with self.assertRaisesRegex(SystemExit, "unexpected sparse chunk"):
+                    list(layout.simg_extents(bad_fill))
+
+                # Reject DONT_CARE overlapping p2's LUKS wipe prefix.
+                bad_hole = Path(tmp) / "hole.simg"
+                bad_hole.write_bytes(
+                    struct.pack("<IHHHHIIII", layout.SPARSE_MAGIC, 1, 0, 28, 12,
+                                layout.BLOCK, layout.DISK_BLOCKS, 1, 0)
+                    + struct.pack("<HHII", layout.CHUNK_DONT_CARE, 0, layout.DISK_BLOCKS, 12)
+                )
+                with self.assertRaisesRegex(SystemExit, "LUKS header"):
+                    list(layout.simg_extents(bad_hole))
+        finally:
+            layout.DISK_BLOCKS, layout.DISK_BYTES, layout.ROOT = saved
+
+
 if __name__ == "__main__":
     unittest.main()

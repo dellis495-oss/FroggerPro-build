@@ -22,6 +22,7 @@ UUIDs match what slot b runs since 2026-12-17 (dualboot-45g/). The partition gre
         verified donor's boot filesystem and a root ext4 of p2 size minus 32 MiB
   ryu_linux_layout.py --verify IMG                     check GPT, filesystems, chunk sums
   ryu_linux_layout.py --simg IMG OUT                   sparse image without FILL chunks
+  ryu_linux_layout.py --simg-extents SIMG              list RAW extents (idx first count sha256)
 """
 import argparse
 import errno
@@ -278,6 +279,43 @@ def sparse_hashes(path):
     return packed.hexdigest(), expanded.hexdigest()
 
 
+def simg_extents(path):
+    """Yield (idx, first_block, block_count, sha256) for every CHUNK_RAW extent in path."""
+    prefix = ROOT[0] * BLOCK
+    idx = 0
+    with path.open("rb") as f:
+        def read(n):
+            buf = f.read(n)
+            require(len(buf) == n, "truncated sparse image")
+            return buf
+
+        header = struct.unpack("<IHHHHIIII", read(28))
+        require(header[:7] == (SPARSE_MAGIC, 1, 0, 28, 12, BLOCK, DISK_BLOCKS)
+                and 0 < header[7] <= DISK_BLOCKS and header[8] == 0, "unexpected sparse header")
+        pos = 0
+        for _ in range(header[7]):
+            kind, reserved, count, total = struct.unpack("<HHII", read(12))
+            size = count * BLOCK
+            require(not reserved and size and pos + size <= DISK_BYTES, "invalid sparse range")
+            if kind == CHUNK_RAW:
+                require(total == 12 + size, "invalid RAW size")
+                h = hashlib.sha256()
+                left = size
+                while left:
+                    n = min(left, 8 * 2**20)
+                    h.update(read(n))
+                    left -= n
+                yield idx, pos // BLOCK, count, h.hexdigest()
+                idx += 1
+            else:
+                require(kind == CHUNK_DONT_CARE and total == 12, "unexpected sparse chunk")
+                require(pos + size <= prefix or pos >= prefix + 2**22 + BLOCK,
+                        "sparse hole could retain a LUKS header")
+            pos += size
+        require(pos == DISK_BYTES and not f.read(1), "sparse image length mismatch")
+    require(idx > 0, "sparse image has no RAW extents")
+
+
 def chunk_sums(path):
     """sha256 per 64 MiB chunk; all-hole chunks are hashed as zeros without reading."""
     lines = []
@@ -395,6 +433,8 @@ def main():
     g.add_argument("--verify", type=Path, metavar="IMG")
     g.add_argument("--simg", nargs=2, type=Path, metavar=("IMG", "OUT"),
                    help="sparse image with RAW/DONT_CARE chunks only (no FILL)")
+    g.add_argument("--simg-extents", type=Path, metavar="SIMG",
+                   help="list CHUNK_RAW extents as: idx first_block block_count sha256")
     a = p.parse_args()
     if a.geometry:
         print(BOOT_ID, ROOT_ID, ROOT_FS_BLOCKS)
@@ -409,6 +449,9 @@ def main():
         chunks = write_simg(*a.simg)
         raw = sum(b for k, _, b in chunks if k == CHUNK_RAW) * BLOCK
         print(f"{a.simg[1]}: {len(chunks)} chunks, {raw >> 20} MiB raw, no FILL")
+    elif a.simg_extents:
+        for idx, first, count, digest in simg_extents(a.simg_extents):
+            print(idx, first, count, digest)
     elif a.assemble:
         assemble(*a.assemble)
     else:

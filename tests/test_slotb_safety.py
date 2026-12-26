@@ -284,3 +284,99 @@ esac
                 result = self.verify(fault)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
+
+
+class SparseRepair(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        (self.root / "LAYOUT.txt").write_text("ryu_linux")
+        self.sums = self.root / "ryu_linux.img.chunks"
+        self.sums.write_text("".join(f"{i} {'a'*64}\n" for i in range(880)))
+        self.image = self.root / "ryu_linux.img"
+        self.badsource_off = (layout.ROOT[0] + 2048) * 4096  # past the 4 MiB + 4 KiB repair probe
+        with self.image.open("wb") as f:
+            f.write(layout.gpt_tables(layout.DISK_GUID)[0])
+            f.seek(layout.ROOT[0] * 4096 + 1024)
+            sb = bytearray(340)
+            struct.pack_into("<I", sb, 4, layout.ROOT_FS_BLOCKS)
+            struct.pack_into("<I", sb, 24, 2)
+            sb[56:58] = b"\x53\xef"
+            sb[104:120] = layout.uuid.UUID(layout.ROOT_ID).bytes
+            sb[120:129] = b"pmOS_root"
+            f.write(sb)
+            f.seek(self.badsource_off)
+            f.write(b"\x99" * 4096)
+            f.truncate(layout.DISK_BYTES)
+        self.simg = self.root / "ryu_linux.simg"
+        layout.write_simg(self.image, self.simg)
+        self.extents = list(layout.simg_extents(self.simg))
+        self.extents_file = self.root / "extents.txt"
+        self.extents_file.write_text("".join(f"{i} {d}\n" for i, _, _, d in self.extents))
+        for at, blocks, digest in layout.repair_probes(self.image):
+            (self.root / str(at)).write_text(digest + "  -\n")
+        # Keep the real image untouched unless a test corrupts it for badsource.
+        adb = self.root / "adb"
+        adb.write_text("""#!/bin/bash
+set -euo pipefail
+cd "$FAKE"
+echo "$*" >> calls
+case "$*" in get-state) echo device; exit;; get-serialno) echo MOCK; exit;; esac
+[[ $1 == -s && $2 == MOCK && $3 == shell ]] || exit 90
+shift 3
+case "$*" in
+  *ro.product.device*) echo FroggerPro ;;
+  *ro.boot.slot_suffix*) echo _a ;;
+  *"id -u"*) echo 0 ;;
+  *readlink*) echo /dev/block/sda14 ;;
+  *blockdev*) echo 59055800320 ;;
+  *losetup*) echo "rootfs / rootfs rw"; if [[ $FAULT == busy ]]; then echo /dev/block/sda14; fi ;;
+  *"skip=0 count=6 "*) cat 0 ;;
+  *"skip=124928 count=1025 "*)
+    if [[ $FAULT == changed && -f hashed ]]; then echo damaged; else cat 124928; fi ;;
+  *"for s in "*)
+    touch hashed
+    case "$FAULT" in
+      duplicate) sed '2s/^1 /0 /' extents.txt ;;
+      changed|badsource) sed '4s/^3 .*/3 0000000000000000000000000000000000000000000000000000000000000000/' extents.txt ;;
+      *) cat extents.txt ;;
+    esac ;;
+  *) exit 91 ;;
+esac
+""")
+        adb.chmod(0o755)
+
+    def verify(self, fault):
+        env = dict(PATH=f"{self.root}:/usr/bin:/bin", FAKE=str(self.root), FAULT=fault)
+        result = subprocess.run(["bash", FB / "verify-ryu-linux.sh", self.root, "--repair"],
+                                env=env, input="REPAIR\n", capture_output=True, text=True, timeout=15)
+        log = (self.root / "calls").read_text()
+        self.assertNotIn("push ", log)
+        self.assertNotIn("of=/dev/", log)
+        return result
+
+    def test_clean_sparse_fixture(self):
+        result = self.verify("none")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"all {len(self.extents)} written extents", result.stdout)
+        self.assertIn("skips DONT_CARE holes", result.stdout)
+
+    def test_sparse_refusals(self):
+        for fault, reason in (("duplicate", "phone extent list"), ("busy", "busy"),
+                              ("changed", "root prefix differs"), ("badsource", "does not match its checksum")):
+            with self.subTest(fault=fault):
+                (self.root / "hashed").unlink(missing_ok=True)
+                if fault == "badsource":
+                    with self.image.open("r+b") as f:
+                        f.seek(self.badsource_off)
+                        f.write(b"\x88" * 4096)
+                try:
+                    result = self.verify(fault)
+                finally:
+                    if fault == "badsource":
+                        with self.image.open("r+b") as f:
+                            f.seek(self.badsource_off)
+                            f.write(b"\x99" * 4096)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
