@@ -1,24 +1,39 @@
 [Unit]
 Description=Ryu Arch Plasma Mobile session on VT 1
 Conflicts=getty@tty1.service
-After=getty@tty1.service seatd.service systemd-user-sessions.service
+Requires=dbus.service systemd-logind.service user@1000.service froggerpro-display-setup.service
+After=getty@tty1.service dbus.service systemd-logind.service systemd-user-sessions.service user@1000.service froggerpro-display-setup.service
 
 [Service]
 Type=simple
 User=ryu
+WorkingDirectory=~
 PAMName=login
 TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
 StandardInput=tty
 StandardOutput=journal
 StandardError=journal
 Environment=XDG_VTNR=1
 Environment=XDG_SEAT=seat0
+Environment=XDG_SESSION_CLASS=user
 Environment=XDG_SESSION_TYPE=wayland
 Environment=XDG_CURRENT_DESKTOP=KDE
 Environment=XDG_SESSION_DESKTOP=plasma-mobile
-Environment=KWIN_COMPOSE=O2ES
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+Environment=KWIN_COMPOSE=Q
+Environment=KWIN_DRM_DEVICES=/dev/dri/card0
+Environment=KWIN_DRM_USE_MODIFIERS=0
+Environment=KWIN_FORCE_SW_CURSOR=1
+Environment=LIBGL_ALWAYS_SOFTWARE=1
+Environment=GALLIUM_DRIVER=llvmpipe
+Environment=MESA_LOADER_DRIVER_OVERRIDE=kms_swrast
+Environment=GSK_RENDERER=cairo
 TimeoutStopSec=8
-ExecStart=/usr/bin/startplasma-mobile
+ExecStart=/usr/bin/startplasmamobile
 Restart=on-failure
 RestartSec=2
 

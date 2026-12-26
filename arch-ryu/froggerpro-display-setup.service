@@ -1,0 +1,12 @@
+[Unit]
+Description=Prepare FroggerPro DRM connectors for Plasma Mobile
+After=systemd-modules-load.service systemd-udevd.service
+Before=ryu-plasma.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/froggerpro-display-setup
+RemainAfterExit=yes
+
+[Install]
+WantedBy=graphical.target

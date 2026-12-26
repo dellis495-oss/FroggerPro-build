@@ -134,7 +134,12 @@ copy "$DEVICE/90-froggerpro-modules.conf" usr/lib/modules-load.d/90-froggerpro.c
 copy "$DEVICE/99-ryu-mdp.rules" usr/lib/udev/rules.d/99-ryu-mdp.rules
 copy "$WORK/99-ryu-accel.rules" usr/lib/udev/rules.d/99-ryu-accel.rules
 copy "$DEVICE/org.froggerpro.bootandroid.desktop" usr/share/applications/org.froggerpro.bootandroid.desktop
+copy "$WORK/froggerpro-display-setup" usr/libexec/froggerpro-display-setup 755
+copy "$WORK/froggerpro-display-setup.service" usr/lib/systemd/system/froggerpro-display-setup.service
+copy "$WORK/95-ryu-arch-display.conf" etc/environment.d/95-ryu-arch-display.conf
 copy "$WORK/ryu-plasma.service" usr/lib/systemd/system/ryu-plasma.service
+install -d "$r/etc/systemd/system/seatd.service.d"
+printf '[Service]\nEnvironment=SEATD_VTBOUND=0\n' > "$r/etc/systemd/system/seatd.service.d/froggerpro.conf"
 
 # First-boot per-phone keyring/machine-id setup + resumable role installer.
 copy "$WORK/firstboot/ryu-firstboot" usr/libexec/ryu-firstboot 755
@@ -185,6 +190,15 @@ chroot "$r" pacman -Q > "$r/usr/share/ryu-arch-packages.tsv"
 printf 'UUID=%s / ext4 defaults 0 1\nUUID=%s /boot ext2 ro,nodev,nosuid,noexec,noauto,nofail 0 0\n' \
     "$ROOT_ID" "$BOOT_ID" > "$r/etc/fstab"
 
+# Verify critical session and hardware binaries exist before finalizing the rootfs.
+for exe in /usr/bin/startplasmamobile /usr/bin/startplasma-wayland /usr/bin/kwin_wayland \
+           /usr/bin/plasmashell /usr/bin/plasma-keyboard /usr/bin/konsole \
+           /usr/libexec/froggerpro-display-setup /usr/libexec/froggerpro-wifi-init \
+           /usr/libexec/froggerpro-switch-android /usr/bin/qbootctl \
+           /usr/bin/ryu-control /usr/bin/ryu-role-install /usr/libexec/ryu-firstboot; do
+    [[ -x "$r$exe" ]] || { echo "Missing executable: $exe" >&2; exit 1; }
+done
+
 # Clean staging inputs (including login hash).
 rm -rf -- "$WORK"
 
@@ -192,11 +206,11 @@ rm -rf -- "$WORK"
 for unit in sshd.service sshd.socket avahi-daemon.service avahi-daemon.socket cups.service; do
     systemctl --root="$r" disable "$unit" 2>/dev/null || true
 done
-systemctl --root="$r" mask systemd-repart.service systemd-firstboot.service
+systemctl --root="$r" mask systemd-repart.service systemd-firstboot.service getty@tty1.service
 
 # Enable Plasma Mobile, core hardware, first-boot keyring, and shared vault shutdown.
 systemctl --root="$r" enable \
-    ryu-plasma.service seatd.service NetworkManager.service systemd-resolved.service \
+    froggerpro-display-setup.service ryu-plasma.service seatd.service NetworkManager.service systemd-resolved.service \
     bluetooth.service ModemManager.service \
     msm-firmware-loader.service msm-firmware-loader-unpack.service \
     froggerpro-wifi.service ryu-adsp.service ryu-firstboot.service \

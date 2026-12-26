@@ -16,7 +16,6 @@ SHARED_HW_FILES=(
     etc/card-defs.xml
     etc/dbus-1/system.d/90-ryu-modemmanager.conf
     etc/dbus-1/system.d/org.Qti.AgmService.conf
-    etc/environment.d/95-froggerpro-gpu.conf
     etc/modules-load.d/froggerpro-audio.conf
     etc/modules-load.d/froggerpro-modem.conf
     etc/pipewire/pipewire.conf.d/60-ryu-speaker.conf
@@ -71,11 +70,10 @@ SHARED_HW_FILES=(
     usr/local/sbin/ryu-mobile-data
     usr/local/sbin/ryu-slotctl
     usr/local/share/dbus-1/services/org.mobian_project.CallAudio.service
-    usr/local/share/vulkan/icd.d/freedreno_icd.aarch64.json
 )
 
 files=(
-    -C "$CFG_DIR" brand.py customize.sh packages ryu-plasma.service 99-ryu-accel.rules firstboot roles
+    -C "$CFG_DIR" brand.py customize.sh packages ryu-plasma.service froggerpro-display-setup froggerpro-display-setup.service 95-ryu-arch-display.conf 99-ryu-accel.rules firstboot roles
     -C "$TOP" device/nothing/FroggerPro/branding/{kaeru-emblem-512.png,kaeru-wallpaper-1260x2800.jpg,icons/mipmap-xxxhdpi/ic_launcher.png}
     -C "$LINUX" ryu-linux-base/{install.sh,apps/ryu-control.py,apps/ryuheart_core.py,apps/kaeru-osint-linux.py,bin,etc,systemd,share}
     -C "$HW" "usr/lib/modules/$KVER" usr/lib/firmware usr/bin/qbootctl usr/lib/ld-musl-aarch64.so.1

@@ -74,6 +74,31 @@ class RyuArchTests(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0, bad)
             self.assertIn("Stopped:", r.stderr)
 
+    def test_plasma_display_wiring(self):
+        service = (ARCH / "ryu-plasma.service").read_text()
+        self.assertIn("ExecStart=/usr/bin/startplasmamobile", service)
+        self.assertNotIn("startplasma-mobile", service)
+        for expected in (
+            "KWIN_COMPOSE=Q",
+            "KWIN_DRM_DEVICES=/dev/dri/card0",
+            "KWIN_DRM_USE_MODIFIERS=0",
+            "KWIN_FORCE_SW_CURSOR=1",
+            "froggerpro-display-setup.service",
+        ):
+            self.assertIn(expected, service)
+        inputs = (ARCH / "inputs.sh").read_text()
+        self.assertNotIn("95-froggerpro-gpu.conf", inputs)
+        self.assertNotIn("freedreno_icd.aarch64.json", inputs)
+        for name in ("froggerpro-display-setup", "froggerpro-display-setup.service", "95-ryu-arch-display.conf"):
+            self.assertIn(name, inputs)
+        customize = (ARCH / "customize.sh").read_text()
+        self.assertIn("getty@tty1.service", customize)
+        self.assertIn("froggerpro-display-setup.service", customize)
+        self.assertIn("SEATD_VTBOUND=0", customize)
+        self.assertIn("/usr/bin/startplasmamobile", customize)
+        self.assertIn('[[ -x "$r$exe" ]]', customize)
+        subprocess.run([sys.executable, "-m", "py_compile", str(ARCH / "froggerpro-display-setup")], check=True)
+
     def test_bootstrap_streams_with_bsdtar(self):
         boot = (ARCH / "bootstrap.sh").read_text()
         self.assertIn('bsdtar --numeric-owner -cf - -C "$stage" .', boot)
