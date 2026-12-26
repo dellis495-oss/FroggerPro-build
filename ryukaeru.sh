@@ -13,6 +13,7 @@
 #   ryukaeru.sh verify --go                 compare the flashed 55 GiB partition with its image;
 #                                           only between a flash and the first Linux start
 #   ryukaeru.sh clean staging|out|partial|images   see "Clean" below
+#   ryukaeru.sh stage                       stage already-built Android OTA and apps into releases/ without rebuilding
 #   ryukaeru.sh publish rom|apps            upload an already built release (rom also uploads the apps)
 #
 # Every command is a dry run until you add --go. With --go it prints the plan again and asks
@@ -206,8 +207,11 @@ interactive_menu() {
                     0) continue ;;
                 esac ;;
             4)
-                menu_pick "Publish staged files to R2" "ROM and apps" "Apps only"
-                case $choice in 1) job=(publish rom) ;; 2) job=(publish apps) ;; 0) continue ;; esac ;;
+                menu_pick "Publish staged files to R2" "ROM and apps" "Apps only" \
+                    "Stage built ROM and apps into releases/ (no rebuild)"
+                case $choice in
+                    1) job=(publish rom) ;; 2) job=(publish apps) ;; 3) job=(stage) ;; 0) continue ;;
+                esac ;;
             5)
                 menu_pick "Verify before first Linux boot" "Check a local image" "Compare phone with bundle" \
                     "Repair mismatched phone chunks - writes to Slot B"
@@ -283,7 +287,7 @@ only_for() {
     fail "$option does nothing for '$JOB'"
 }
 case "$JOB" in
-    status|image|verify) ;;
+    status|image|verify|stage) ;;
     "build android"|"build all"|"build release") ;;
     "flash android"|"flash linux"|"flash both") ;;
     "clean staging"|"clean out"|"clean partial"|"clean images") ;;
@@ -338,7 +342,7 @@ fi
 #   here   this checkout only
 case "$JOB" in
     "build release"|"clean staging"|"clean out"|publish*) AREA=layer ;;
-    image|"build android"|"build all"|"flash android"|"flash both") AREA=both ;;
+    image|stage|"build android"|"build all"|"flash android"|"flash both") AREA=both ;;
     *) AREA=here ;;
 esac
 [[ -n $ROM_LOWER ]] || AREA=here
@@ -571,6 +575,25 @@ do_status() {
     (( ! partials )) || echo "Incomplete     $partials partial run(s) (run 'clean partial' to reclaim space)"
     say "Staged releases ($RELEASES)"
     ls -1t "$RELEASES" 2>/dev/null | head -n 6 || echo "none"
+    local sr="" br="" ba="" sr_ver="" br_ver="" ba_ver="" sa_ver="" unstaged=()
+    sr=$(newest_staged_rom || true)
+    [[ -z $sr ]] || sr_ver=${sr%% *}
+    sa_ver=$(find "$RELEASES" -maxdepth 1 -type d -name 'standalone-*' -printf '%f\n' 2>/dev/null |
+        sed 's/^standalone-//' | grep -E '^[0-9]+(\.[0-9]+)+$' | sort -V | tail -n1 || true)
+    br=$(newest_built_rom || true)
+    if [[ -n $br ]]; then
+        br_ver=${br%% *}
+        [[ -n $sr_ver ]] && ! ver_gt "$br_ver" "$sr_ver" || unstaged+=("ROM $br_ver (${br#* })")
+    fi
+    ba=$(newest_built_apps || true)
+    if [[ -n $ba ]]; then
+        ba_ver=${ba%% *}
+        [[ -n $sa_ver ]] && ! ver_gt "$ba_ver" "$sa_ver" || unstaged+=("apps $ba_ver (${ba#* })")
+    fi
+    if (( ${#unstaged[@]} )); then
+        echo "Unstaged       ${unstaged[*]}"
+        echo "               Run 'ryukaeru.sh stage --go' to stage without rebuilding."
+    fi
 }
 
 do_build() {
@@ -930,16 +953,197 @@ PY
         *) fail "The public $1 feed rules this upload out" ;;
     esac
 }
+ver_gt() {   # returns 0 iff semantic version $1 > $2
+    python3 -I - "$1" "$2" <<'PY'
+import sys
+def key(v): return tuple(int(p) for p in v.split("."))
+raise SystemExit(0 if key(sys.argv[1]) > key(sys.argv[2]) else 1)
+PY
+}
+newest_staged_rom() {   # prints "<ver> <feed_path>" (highest semantic version, then date)
+    python3 -I - "$RELEASES" <<'PY'
+import re, sys
+from pathlib import Path
+base = Path(sys.argv[1])
+found = []
+for feed in base.glob("RyuKaeruOS-*-FroggerPro/FroggerPro.json"):
+    m = re.fullmatch(r"RyuKaeruOS-([0-9]+(?:\.[0-9]+)+)-([0-9]{8})-FroggerPro", feed.parent.name)
+    if m and feed.is_file():
+        ver, date = m.groups()
+        found.append((tuple(int(p) for p in ver.split(".")), date, ver, str(feed)))
+if found:
+    _, _, ver, feed = max(found)
+    print(f"{ver} {feed}")
+PY
+}
+newest_built_rom() {   # prints "<ver> <zip_path>" from $OUT (if any)
+    local zip=""
+    if [[ -f $FB/select-built-ota.sh && -d $OUT ]]; then
+        zip=$(bash "$FB/select-built-ota.sh" "$OUT" 2>/dev/null || true)
+    fi
+    if [[ -z $zip && -d $OUT ]]; then
+        zip=$(python3 -I - "$OUT" <<'PY'
+import re, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+found = []
+for z in out.glob("RyuKaeruOS-*-FroggerPro.zip"):
+    m = re.fullmatch(r"RyuKaeruOS-([0-9]+(?:\.[0-9]+)+)-([0-9]{8})-FroggerPro\.zip", z.name)
+    if m and z.is_file():
+        ver, date = m.groups()
+        found.append((tuple(int(p) for p in ver.split(".")), date, str(z)))
+if found:
+    print(max(found)[2])
+PY
+)
+    fi
+    [[ -n $zip && -f $zip ]] || return 0
+    if [[ $(basename "$zip") =~ ^RyuKaeruOS-([0-9]+(\.[0-9]+)+)-[0-9]{8}-FroggerPro\.zip$ ]]; then
+        printf '%s %s\n' "${BASH_REMATCH[1]}" "$zip"
+    fi
+}
+newest_built_apps() {   # prints "<ver> <apps_dir>" from $BUILDS/RyuKaeru-FroggerPro-*/apps
+    python3 -I - "$BUILDS" <<'PY'
+import json, re, sys
+from pathlib import Path
+base = Path(sys.argv[1])
+if not base.is_dir():
+    raise SystemExit(0)
+found = []
+for feed in base.glob("RyuKaeru-FroggerPro-*/apps/latest.json"):
+    d = feed.parent
+    if not (d / "SHA256SUMS").is_file():
+        continue
+    try:
+        data = json.loads(feed.read_text())
+        vers = {re.search(r"-v([0-9]+(?:\.[0-9]+)+)-arm64\.apk$", a["filename"])[1] for a in data["apps"]}
+    except Exception:
+        continue
+    if len(vers) != 1:
+        continue
+    ver = vers.pop()
+    found.append((tuple(int(p) for p in ver.split(".")), d.parent.name, ver, str(d)))
+if found:
+    _, _, ver, d = max(found)
+    print(f"{ver} {d}")
+PY
+}
+
+do_stage() {
+    local br ba rom_ver="" rom_zip="" app_ver="" src_apps="" rel_tag rel_dir dst_apps
+    local need_rom=0 need_apps=0
+    br=$(newest_built_rom || true)
+    ba=$(newest_built_apps || true)
+    [[ -n $br || -n $ba ]] || fail "No built ROM in $OUT or apps in $BUILDS/*/apps to stage"
+    if [[ -n $br ]]; then
+        rom_ver=${br%% *}
+        rom_zip=${br#* }
+        rel_tag=$(basename "$rom_zip" .zip)
+        rel_dir=$RELEASES/$rel_tag
+        if [[ -s $rel_dir/FroggerPro.json && -s $rel_dir/SHA256SUMS ]] &&
+            (cd "$rel_dir" && sha256sum -c --quiet SHA256SUMS 2>/dev/null) &&
+            cmp -s "$rel_dir/FroggerPro.json" "$FB/ota/FroggerPro.json" &&
+            cmp -s "$rel_dir/FroggerPro.json" "$FB/site/updates.json"; then
+            need_rom=0
+        else
+            need_rom=1
+        fi
+    fi
+    if [[ -n $ba ]]; then
+        app_ver=${ba%% *}
+        src_apps=${ba#* }
+        dst_apps=$RELEASES/standalone-$app_ver
+        (cd "$src_apps" && sha256sum -c --quiet SHA256SUMS) || fail "Source app checksums failed in $src_apps"
+        if [[ -e $dst_apps ]]; then
+            if [[ -s $dst_apps/latest.json && -s $dst_apps/SHA256SUMS ]] &&
+                cmp -s "$src_apps/SHA256SUMS" "$dst_apps/SHA256SUMS"; then
+                need_apps=0
+            else
+                fail "$dst_apps already exists with different files; refusing to overwrite"
+            fi
+        else
+            need_apps=1
+        fi
+    fi
+    say "Plan: stage already-built release artifacts (no rebuild)"
+    if [[ -n $br ]]; then
+        if (( need_rom )); then
+            echo "ROM:   stage $rom_ver from $rom_zip -> $rel_dir"
+            bash "$FB/release.sh" --check-only
+        else
+            echo "ROM:   $rom_ver already staged in $rel_dir"
+        fi
+    else
+        echo "ROM:   none found in $OUT (skipping)"
+    fi
+    if [[ -n $ba ]]; then
+        if (( need_apps )); then
+            echo "Apps:  stage $app_ver from $src_apps -> $dst_apps"
+        else
+            echo "Apps:  $app_ver already staged in $dst_apps"
+        fi
+    else
+        echo "Apps:  none found in $BUILDS/*/apps (skipping)"
+    fi
+    if (( ! need_rom && ! need_apps )); then
+        say "Nothing new to stage."
+        return 0
+    fi
+    dry_run_end
+    require_idle
+    confirm "STAGE RELEASE"
+    if (( need_rom )); then
+        bash "$FB/release.sh" "$rom_zip"
+    fi
+    if (( need_apps )); then
+        (
+            mkdir -p "$RELEASES"
+            tmp_apps=$(mktemp -d "$RELEASES/.standalone-$app_ver.XXXXXXXX")
+            trap 'rm -rf -- "$tmp_apps"' EXIT
+            cp -a "$src_apps/." "$tmp_apps/"
+            (cd "$tmp_apps" && sha256sum -c --quiet SHA256SUMS) || fail "Copied app checksums failed"
+            mv -T -- "$tmp_apps" "$dst_apps"
+            trap - EXIT
+        )
+        echo "Staged apps: $dst_apps"
+    fi
+    say "Staging complete. Nothing was uploaded."
+}
+
 do_publish() {
-    local feed rel="" apps version args=(--no-dualboot)
-    # The same choices build-and-publish.sh makes with SKIP_BUILD=1.
-    feed=$(ls -t "$RELEASES"/RyuKaeruOS-*-FroggerPro/FroggerPro.json 2>/dev/null | head -n1 || true)
-    [[ -n $feed ]] || fail "No staged ROM release. Build one: $0 build release --go"
+    local sr="" feed="" rel="" apps version="" staged_rom_ver="" br="" ba="" br_ver="" ba_ver="" stale=()
+    local args=(--no-dualboot)
+    # Pick highest semantic version (not mtime) from releases/.
+    sr=$(newest_staged_rom || true)
+    [[ -n $sr ]] || fail "No staged ROM release. Run: $0 stage --go (if built) or $0 build release --go"
+    staged_rom_ver=${sr%% *}
+    feed=${sr#* }
     rel=$(dirname "$feed")
-    version=$(find "$RELEASES" -maxdepth 1 -type d -name 'standalone-*' -printf '%f\n' |
+    version=$(find "$RELEASES" -maxdepth 1 -type d -name 'standalone-*' -printf '%f\n' 2>/dev/null |
         sed 's/^standalone-//' | grep -E '^[0-9]+(\.[0-9]+)+$' | sort -V | tail -n1 || true)
-    [[ -n $version ]] || fail "No staged apps. Build them: $0 build release --go"
+    [[ -n $version ]] || fail "No staged apps. Run: $0 stage --go (if built) or $0 build release --go"
     apps=$RELEASES/standalone-$version
+    if [[ $WHAT == rom ]]; then
+        br=$(newest_built_rom || true)
+        if [[ -n $br ]]; then
+            br_ver=${br%% *}
+            if ver_gt "$br_ver" "$staged_rom_ver"; then
+                stale+=("ROM staged $staged_rom_ver < built $br_ver (${br#* })")
+            fi
+        fi
+    fi
+    ba=$(newest_built_apps || true)
+    if [[ -n $ba ]]; then
+        ba_ver=${ba%% *}
+        if ver_gt "$ba_ver" "$version"; then
+            stale+=("apps staged $version < built $ba_ver (${ba#* })")
+        fi
+    fi
+    if (( ${#stale[@]} )); then
+        local stale_msg
+        stale_msg=$(printf '%s; ' "${stale[@]}")
+        fail "Staged release is older than your newest build (${stale_msg%; }). Stage them first (no rebuild): $0 stage --go"
+    fi
     if [[ -n $SLOT_A_SOURCE && -n $ROM_LOWER ]]; then
         local device=$ROOT/device/nothing/FroggerPro rom_version app_version
         rom_version=$(awk '$1=="KAERU_VERSION" {print $3}' "$device/ryukaeruos_FroggerPro.mk")

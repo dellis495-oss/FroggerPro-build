@@ -166,6 +166,7 @@ class Ryukaeru(unittest.TestCase):
     def test_menu_preview_routes_and_never_executes(self):
         self.bundle("A")
         self.release("1.0.6", "new", "1.0.5", "old")
+        (self.out / "RyuKaeruOS-1.0.6-20261224-FroggerPro.zip").write_bytes(b"zip")
         keys = ["bad", "1", "0", "6"]
         for choice in range(1, 7):
             keys.extend(["1", str(choice)])
@@ -173,7 +174,7 @@ class Ryukaeru(unittest.TestCase):
             keys.extend(["2", str(choice)])
             if choice in (2, 3, 5):
                 keys.append("1")
-        keys.extend("3 1 3 2 3 3 3 4 2 4 1 4 2 5 2 1 5 3 1 0".split())
+        keys.extend("3 1 3 2 3 3 3 4 2 4 1 4 2 4 3 5 2 1 5 3 1 0".split())
         result = self.run_it("menu", "--check", answer="\n".join(keys))
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertNotIn("Check failed", result.stdout)
@@ -181,7 +182,7 @@ class Ryukaeru(unittest.TestCase):
         for route in ("build all", "build android", "build release", "image --check",
                       "flash A", "flash B", "flash both", "clean staging", "clean out",
                       "clean partial", "clean images --keep 2", "publish rom", "publish apps",
-                      "verify --repair"):
+                      "stage", "verify --repair"):
             self.assertIn("ryukaeru.sh " + route, result.stdout)
         self.assertEqual(self.writes(), [])
         self.assertTrue(all("--check" in call for call in self.calls()))
@@ -727,6 +728,64 @@ esac
         self.assertEqual(again.returncode, 0, again.stdout)
         self.assertEqual(len(self.calls()), 1)
         self.assertNotEqual(self.run_it("image", "--again").returncode, 0)
+
+    def test_publish_picks_highest_semantic_version_not_mtime(self):
+        self.release("1.0.6", "old", "1.0.5", "pub")
+        newer = self.fb / "releases/RyuKaeruOS-1.0.7-20261226-FroggerPro"
+        newer.mkdir(parents=True)
+        feed = json.dumps([{"version": "1.0.7", "files": [{"sha256": "new"}]}])
+        (newer / "FroggerPro.json").write_text(feed)
+        sums = subprocess.run(["sha256sum", "FroggerPro.json"], cwd=newer, capture_output=True, text=True).stdout
+        (newer / "SHA256SUMS").write_text(sums)
+        older = self.fb / "releases/RyuKaeruOS-1.0.6-20261224-FroggerPro/FroggerPro.json"
+        os.utime(newer / "FroggerPro.json", (1e9, 1e9))
+        os.utime(older, (2e9, 2e9))
+        result = self.run_it("publish", "rom")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(str(newer), result.stdout)
+
+    def test_publish_stops_when_newer_build_is_unstaged_and_stage_works(self):
+        self.release("1.0.6", "old", "1.0.5", "pub")
+        ota = self.out / "RyuKaeruOS-1.0.7-20261226-FroggerPro.zip"
+        ota.write_bytes(b"zip")
+        built_apps = self.fb / "local-builds/RyuKaeru-FroggerPro-20261226T033309Z-AAAAAA/apps"
+        built_apps.mkdir(parents=True)
+        suite = json.dumps({"apps": [{"filename": "KaeruQR-v1.0.10-arm64.apk", "sha256": "q"}]})
+        (built_apps / "latest.json").write_text(suite)
+        (built_apps / "KaeruQR-v1.0.10-arm64.apk").write_bytes(b"apk")
+        sums = subprocess.run(
+            ["sha256sum", "latest.json", "KaeruQR-v1.0.10-arm64.apk"],
+            cwd=built_apps, capture_output=True, text=True, check=True,
+        ).stdout
+        (built_apps / "SHA256SUMS").write_text(sums)
+        # Status highlights unstaged builds.
+        st = self.run_it("status")
+        self.assertIn("Unstaged", st.stdout)
+        self.assertIn("ROM 1.0.7", st.stdout)
+        self.assertIn("apps 1.0.10", st.stdout)
+        # Publish refuses stale 1.0.6/1.0.9 for both rom and apps.
+        for kind in ("rom", "apps"):
+            r = self.run_it("publish", kind)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("stage --go", r.stdout)
+        # Dry-run stage touches nothing.
+        dry = self.run_it("stage", "--check")
+        self.assertEqual(dry.returncode, 0, dry.stdout)
+        self.assertIn(f"stage 1.0.7 from {ota}", dry.stdout)
+        self.assertIn(f"stage 1.0.10 from {built_apps}", dry.stdout)
+        self.assertFalse((self.fb / "releases/standalone-1.0.10").exists())
+        # Stage --go runs release.sh on the OTA zip and stages verified apps.
+        go = self.run_it("stage", "--go", answer="STAGE RELEASE")
+        self.assertEqual(go.returncode, 0, go.stdout)
+        self.assertIn(f"release.sh {ota}", self.calls())
+        dst = self.fb / "releases/standalone-1.0.10"
+        self.assertTrue((dst / "latest.json").is_file())
+        self.assertTrue((dst / "KaeruQR-v1.0.10-arm64.apk").is_file())
+        # Refuses to overwrite mismatched existing staged apps dir.
+        (dst / "SHA256SUMS").write_text("deadbeef  latest.json\n")
+        bad = self.run_it("stage", "--go", answer="STAGE RELEASE")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("refusing to overwrite", bad.stdout)
 
     def test_misplaced_options_stop(self):
         for args in (["flash"], ["flash", "linux", "--wipe"], ["publish", "rom", "--clean"], ["status", "--go"],
