@@ -33,6 +33,7 @@ class RyuArchTests(unittest.TestCase):
             "arch-ryu/bootstrap.sh",
             "arch-ryu/kwin-probe.sh",
             "arch-ryu/froggerpro-backlight-kick",
+            "arch-ryu/ryu-usb-ncm",
             "arch-ryu/firstboot/ryu-firstboot",
             "arch-ryu/roles/ryu-role-install",
             "nethunter-ryu/stage-slotb-hw.sh",
@@ -117,6 +118,23 @@ class RyuArchTests(unittest.TestCase):
         self.assertIn("/usr/bin/startplasmamobile", customize)
         self.assertIn('[[ -x "$r$exe" ]]', customize)
         subprocess.run([sys.executable, "-m", "py_compile", str(ARCH / "froggerpro-display-setup")], check=True)
+
+    def test_wifi_and_usb_ssh_wiring(self):
+        inputs = (ARCH / "inputs.sh").read_text()
+        for name in ("ryu-usb-ncm", "ryu-usb-ncm.service", "ryu-usb.nmconnection"):
+            self.assertIn(name, inputs)
+        customize = (ARCH / "customize.sh").read_text()
+        for expected in (
+            "wpa_supplicant.service",
+            "ryu-usb-ncm.service",
+            "systemd-networkd.service",
+            "49-ryu-network.rules",
+            "49-ryu-power.rules",
+            "etc/NetworkManager/system-connections/ryu-usb.nmconnection 600",
+            "etc/ssh/sshd_config.d/20-ryu-arch.conf",
+            "sshd.service",
+        ):
+            self.assertIn(expected, customize)
 
     def test_bootstrap_streams_with_bsdtar(self):
         boot = (ARCH / "bootstrap.sh").read_text()

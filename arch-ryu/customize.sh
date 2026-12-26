@@ -138,6 +138,9 @@ copy "$WORK/froggerpro-display-setup" usr/libexec/froggerpro-display-setup 755
 copy "$WORK/froggerpro-display-setup.service" usr/lib/systemd/system/froggerpro-display-setup.service
 copy "$WORK/froggerpro-backlight-kick" usr/libexec/froggerpro-backlight-kick 755
 copy "$WORK/froggerpro-backlight-kick.service" usr/lib/systemd/system/froggerpro-backlight-kick.service
+copy "$WORK/ryu-usb-ncm" usr/libexec/ryu-usb-ncm 755
+copy "$WORK/ryu-usb-ncm.service" usr/lib/systemd/system/ryu-usb-ncm.service
+copy "$WORK/ryu-usb.nmconnection" etc/NetworkManager/system-connections/ryu-usb.nmconnection 600
 copy "$WORK/95-ryu-arch-display.conf" etc/environment.d/95-ryu-arch-display.conf
 copy "$WORK/ryu-plasma.service" usr/lib/systemd/system/ryu-plasma.service
 install -d "$r/etc/systemd/system/seatd.service.d"
@@ -162,8 +165,43 @@ CONTAINERS
 fi
 
 # Power key handled by Plasma Mobile / powerdevil; logind ignores it.
-install -d "$r/etc/systemd/logind.conf.d"
+install -d "$r/etc/systemd/logind.conf.d" "$r/etc/polkit-1/rules.d" "$r/etc/ssh/sshd_config.d"
 printf '[Login]\nHandlePowerKey=ignore\n' > "$r/etc/systemd/logind.conf.d/90-froggerpro-power.conf"
+cat > "$r/etc/polkit-1/rules.d/49-ryu-power.rules" <<POLICY
+polkit.addRule(function(action, subject) {
+    if (action.id === "org.freedesktop.login1.inhibit-handle-power-key" &&
+        subject.user === "$LINUX_USER" && (!subject.session || subject.local))
+        return polkit.Result.YES;
+});
+POLICY
+cat > "$r/etc/polkit-1/rules.d/49-ryu-network.rules" <<POLICY
+polkit.addRule(function(action, subject) {
+    if (subject.user !== "$LINUX_USER" || (subject.session && !subject.local))
+        return;
+    var nmAllowed = [
+        "network-control", "wifi.scan", "enable-disable-wifi",
+        "enable-disable-wwan", "enable-disable-network",
+        "settings.modify.own", "settings.modify.system"
+    ];
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 &&
+        nmAllowed.indexOf(action.id.slice("org.freedesktop.NetworkManager.".length)) !== -1)
+        return polkit.Result.YES;
+    var mmAllowed = [
+        "Device.Control", "Voice", "Messaging", "USSD",
+        "Location", "Time", "CellBroadcast", "Contacts"
+    ];
+    if (action.id.indexOf("org.freedesktop.ModemManager1.") === 0 &&
+        mmAllowed.indexOf(action.id.slice("org.freedesktop.ModemManager1.".length)) !== -1)
+        return polkit.Result.YES;
+});
+POLICY
+chmod 644 "$r/etc/polkit-1/rules.d/49-ryu-power.rules" "$r/etc/polkit-1/rules.d/49-ryu-network.rules"
+cat > "$r/etc/ssh/sshd_config.d/20-ryu-arch.conf" <<'SSH'
+PermitRootLogin no
+PubkeyAuthentication yes
+PasswordAuthentication yes
+SSH
+chmod 644 "$r/etc/ssh/sshd_config.d/20-ryu-arch.conf"
 
 # Create login user (minimal hardware groups), lock root, enable wheel sudo.
 # Drop Arch Linux ARM's default 'alarm' user so ryu can take UID/GID 1000 cleanly.
@@ -195,7 +233,7 @@ printf 'UUID=%s / ext4 defaults 0 1\nUUID=%s /boot ext2 ro,nodev,nosuid,noexec,n
 # Verify critical session and hardware binaries exist before finalizing the rootfs.
 for exe in /usr/bin/startplasmamobile /usr/bin/startplasma-wayland /usr/bin/kwin_wayland \
            /usr/bin/plasmashell /usr/bin/plasma-keyboard /usr/bin/konsole \
-           /usr/libexec/froggerpro-display-setup /usr/libexec/froggerpro-backlight-kick /usr/libexec/froggerpro-wifi-init \
+           /usr/libexec/froggerpro-display-setup /usr/libexec/froggerpro-backlight-kick /usr/libexec/ryu-usb-ncm /usr/libexec/froggerpro-wifi-init \
            /usr/libexec/froggerpro-switch-android /usr/bin/qbootctl \
            /usr/bin/ryu-control /usr/bin/ryu-role-install /usr/libexec/ryu-firstboot; do
     [[ -x "$r$exe" ]] || { echo "Missing executable: $exe" >&2; exit 1; }
@@ -204,15 +242,17 @@ done
 # Clean staging inputs (including login hash).
 rm -rf -- "$WORK"
 
-# Keep SSH and server units off by default.
-for unit in sshd.service sshd.socket avahi-daemon.service avahi-daemon.socket cups.service; do
+# Keep SSH and server units off by default, and disable systemd-networkd so NetworkManager owns interfaces.
+for unit in sshd.service sshd.socket avahi-daemon.service avahi-daemon.socket cups.service \
+            systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service; do
     systemctl --root="$r" disable "$unit" 2>/dev/null || true
 done
 systemctl --root="$r" mask systemd-repart.service systemd-firstboot.service getty@tty1.service
 
 # Enable Plasma Mobile, core hardware, first-boot keyring, and shared vault shutdown.
 systemctl --root="$r" enable \
-    froggerpro-display-setup.service froggerpro-backlight-kick.service ryu-plasma.service seatd.service NetworkManager.service systemd-resolved.service \
+    froggerpro-display-setup.service froggerpro-backlight-kick.service ryu-plasma.service seatd.service \
+    NetworkManager.service wpa_supplicant.service ryu-usb-ncm.service systemd-resolved.service \
     bluetooth.service ModemManager.service \
     msm-firmware-loader.service msm-firmware-loader-unpack.service \
     froggerpro-wifi.service ryu-adsp.service ryu-firstboot.service \

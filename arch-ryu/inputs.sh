@@ -73,7 +73,7 @@ SHARED_HW_FILES=(
 )
 
 files=(
-    -C "$CFG_DIR" brand.py customize.sh packages ryu-plasma.service froggerpro-display-setup froggerpro-display-setup.service froggerpro-backlight-kick froggerpro-backlight-kick.service 95-ryu-arch-display.conf 99-ryu-accel.rules firstboot roles
+    -C "$CFG_DIR" brand.py customize.sh packages ryu-plasma.service froggerpro-display-setup froggerpro-display-setup.service froggerpro-backlight-kick froggerpro-backlight-kick.service ryu-usb-ncm ryu-usb-ncm.service ryu-usb.nmconnection 95-ryu-arch-display.conf 99-ryu-accel.rules firstboot roles
     -C "$TOP" device/nothing/FroggerPro/branding/{kaeru-emblem-512.png,kaeru-wallpaper-1260x2800.jpg,icons/mipmap-xxxhdpi/ic_launcher.png}
     -C "$LINUX" ryu-linux-base/{install.sh,apps/ryu-control.py,apps/ryuheart_core.py,apps/kaeru-osint-linux.py,bin,etc,systemd,share}
     -C "$HW" "usr/lib/modules/$KVER" usr/lib/firmware usr/bin/qbootctl usr/lib/ld-musl-aarch64.so.1

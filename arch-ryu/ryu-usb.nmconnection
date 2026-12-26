@@ -1,0 +1,14 @@
+[connection]
+id=Ryu USB NCM
+uuid=8f3f44d2-77a2-4c7f-9f0d-172164200001
+type=ethernet
+interface-name=usb0
+autoconnect=true
+
+[ipv4]
+method=manual
+address1=172.16.42.1/24
+never-default=true
+
+[ipv6]
+method=link-local

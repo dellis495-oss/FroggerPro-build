@@ -1,0 +1,34 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# Bring up configfs USB NCM networking (usb0 -> 172.16.42.1/24) for ryu-pair / USB SSH.
+set -eu
+CFG=/sys/kernel/config
+G="$CFG/usb_gadget/g1"
+
+mountpoint -q "$CFG" 2>/dev/null || mount -t configfs none "$CFG" 2>/dev/null || true
+[ -d "$CFG/usb_gadget" ] || exit 0
+# Already bound
+if [ -f "$G/UDC" ] && [ -n "$(cat "$G/UDC" 2>/dev/null || true)" ]; then
+    exit 0
+fi
+
+udc=""
+for cand in /sys/class/udc/a600000.dwc3 /sys/class/udc/*; do
+    [ -e "$cand" ] || continue
+    udc=$(basename "$cand")
+    break
+done
+[ -n "$udc" ] || exit 0
+
+mkdir -p "$G" "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/ncm.usb0"
+echo 0x1d6b > "$G/idVendor"
+echo 0x0104 > "$G/idProduct"
+echo "RyuKaeru" > "$G/strings/0x409/manufacturer"
+echo "Ryu Arch (FroggerPro)" > "$G/strings/0x409/product"
+echo "froggerpro-ryu-arch" > "$G/strings/0x409/serialnumber"
+echo "USB NCM" > "$G/configs/c.1/strings/0x409/configuration"
+echo "02:00:00:04:AA:02" > "$G/functions/ncm.usb0/dev_addr" 2>/dev/null || true
+echo "02:00:00:04:AA:01" > "$G/functions/ncm.usb0/host_addr" 2>/dev/null || true
+ln -sfn "$G/functions/ncm.usb0" "$G/configs/c.1/ncm.usb0"
+echo "$udc" > "$G/UDC"
