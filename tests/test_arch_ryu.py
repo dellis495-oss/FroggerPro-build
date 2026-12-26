@@ -74,6 +74,14 @@ class RyuArchTests(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0, bad)
             self.assertIn("Stopped:", r.stderr)
 
+    def test_bootstrap_streams_with_bsdtar(self):
+        boot = (ARCH / "bootstrap.sh").read_text()
+        self.assertIn('bsdtar --numeric-owner -cf - -C "$stage" .', boot)
+        self.assertNotIn("tar --create", boot)
+        self.assertIn('[[ $OUT_TAR == - ]]', boot)
+        combined = (FB / "combined-build-only.sh").read_text()
+        self.assertIn('bash "$CFG/bootstrap.sh" "$WORK/inputs.tar" -', combined)
+
     def test_bootstrap_size_cap(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp) / "stage"

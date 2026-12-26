@@ -269,7 +269,7 @@ fi
 cd /tmp
 export TMPDIR="$BOOTSTRAP_TMP"
 if [[ $distro == arch ]]; then
-    bash "$CFG/bootstrap.sh" "$WORK/inputs.tar" "$WORK/root.tar"
+    bash "$CFG/bootstrap.sh" "$WORK/inputs.tar" -
 elif [[ $distro == nethunter ]]; then
     mmdebstrap --mode=unshare --format=tar --variant=minbase --architectures=arm64 \
         "${emu_check[@]}" \

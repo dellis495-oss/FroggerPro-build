@@ -5,7 +5,7 @@
 #
 #   bootstrap.sh --verify-tarball <tarball> <sig>
 #   bootstrap.sh --check-size <dir> [max_bytes]
-#   bootstrap.sh <inputs.tar> <out-root.tar>
+#   bootstrap.sh <inputs.tar> <out-root.tar|->
 set -euo pipefail
 
 ALARM_URL="${RYU_ALARM_URL:-http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz}"
@@ -50,7 +50,7 @@ case "${1:-}" in
         exit 0 ;;
 esac
 
-[[ $# -eq 2 ]] || die "usage: $0 <inputs.tar> <out-root.tar>"
+[[ $# -eq 2 ]] || die "usage: $0 <inputs.tar> <out-root.tar|->"
 INPUTS_TAR=$1
 OUT_TAR=$2
 [[ -r $INPUTS_TAR ]] || die "missing inputs archive: $INPUTS_TAR"
@@ -80,31 +80,45 @@ fi
 verify_tarball "$TARBALL" "$SIG"
 
 export ARCH_CUSTOMIZE_HOOK=1
-unshare --user --map-user=0 --map-group=0 --map-auto --mount --pid --fork --mount-proc bash -euo pipefail -c '
-    stage=$1 inputs=$2 tarball=$3 max_bytes=$4
-    cleanup() {
-        umount -l "$stage/sys" "$stage/proc" "$stage/dev" "$stage" 2>/dev/null || true
-        chmod -R u+w "$stage" 2>/dev/null || true
-        rm -rf "$stage" 2>/dev/null || true
-    }
-    trap cleanup EXIT
-    bsdtar -xpf "$tarball" --no-xattrs --no-fflags --no-acls -C "$stage"
-    mkdir -m 700 -p "$stage/tmp/ryukaeru-input"
-    tar -xf "$inputs" -C "$stage/tmp/ryukaeru-input"
-    rm -f "$stage/etc/resolv.conf"
-    cp -L /etc/resolv.conf "$stage/etc/resolv.conf"
-    mount --bind "$stage" "$stage"
-    mount --rbind /dev "$stage/dev"
-    mount --make-rslave "$stage/dev"
-    mount -t proc proc "$stage/proc"
-    mount --rbind /sys "$stage/sys"
-    mount --make-rslave "$stage/sys"
-    bash "$stage/tmp/ryukaeru-input/customize.sh" "$stage" >&2
-    umount -l "$stage/sys" "$stage/proc" "$stage/dev" "$stage" 2>/dev/null || true
-    used=$(du -sb "$stage" | awk "{print \$1}")
-    if (( used > max_bytes )); then
-        echo "[arch-bootstrap] ERROR: rootfs exceeds size cap ($used > $max_bytes)" >&2
-        exit 1
-    fi
-    tar --create --numeric-owner -C "$stage" .
-' _ "$STAGE" "$INPUTS_TAR" "$TARBALL" "$DEFAULT_MAX_BYTES" > "$OUT_TAR"
+run_unshare() {
+    unshare --user --map-user=0 --map-group=0 --map-auto --mount --pid --fork --mount-proc bash -euo pipefail -c '
+        stage=$1 inputs=$2 tarball=$3 max_bytes=$4
+        unmount_stage() {
+            umount -R "$stage/sys" "$stage/proc" "$stage/dev" 2>/dev/null || \
+                umount -l "$stage/sys" "$stage/proc" "$stage/dev" 2>/dev/null || true
+            umount "$stage" 2>/dev/null || umount -l "$stage" 2>/dev/null || true
+        }
+        cleanup() {
+            unmount_stage
+            chmod -R u+w "$stage" 2>/dev/null || true
+            rm -rf "$stage" 2>/dev/null || true
+        }
+        trap cleanup EXIT
+        bsdtar -xpf "$tarball" --no-xattrs --no-fflags --no-acls -C "$stage"
+        mkdir -m 700 -p "$stage/tmp/ryukaeru-input"
+        tar -xf "$inputs" -C "$stage/tmp/ryukaeru-input"
+        rm -f "$stage/etc/resolv.conf"
+        cp -L /etc/resolv.conf "$stage/etc/resolv.conf"
+        mount --bind "$stage" "$stage"
+        mount --rbind /dev "$stage/dev"
+        mount --make-rslave "$stage/dev"
+        mount -t proc proc "$stage/proc"
+        mount --rbind /sys "$stage/sys"
+        mount --make-rslave "$stage/sys"
+        bash "$stage/tmp/ryukaeru-input/customize.sh" "$stage" >&2
+        unmount_stage
+        used=$(du -sb "$stage" | awk "{print \$1}")
+        if (( used > max_bytes )); then
+            echo "[arch-bootstrap] ERROR: rootfs exceeds size cap ($used > $max_bytes)" >&2
+            exit 1
+        fi
+        echo "[arch-bootstrap] Size OK: $used / $max_bytes bytes" >&2
+        # bsdtar writes directly to FD 1; GNU tar fails reopening "-" across userns.
+        bsdtar --numeric-owner -cf - -C "$stage" .
+    ' _ "$STAGE" "$INPUTS_TAR" "$TARBALL" "$DEFAULT_MAX_BYTES"
+}
+if [[ $OUT_TAR == - ]]; then
+    run_unshare
+else
+    run_unshare > "$OUT_TAR"
+fi
