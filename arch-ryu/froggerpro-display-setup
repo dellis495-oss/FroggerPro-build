@@ -1,20 +1,30 @@
 #!/usr/bin/python3
-"""Keep the nonphysical writeback connector from taking the panel's boot CRTC."""
+"""Keep nonphysical writeback connectors off and MDP/CESTA runtime-active."""
 import time
 from pathlib import Path
 
-panel = Path("/sys/class/drm/card0-DSI-1/status")
+drm = Path("/sys/class/drm")
+panel = drm / "card0-DSI-1/status"
 for _ in range(50):
     if panel.exists():
         break
     time.sleep(0.1)
 
-virtual = Path("/sys/class/drm/card0-Virtual-1/status")
-if virtual.exists():
+for virtual in sorted(drm.glob("card*-Virtual-*/status")):
     virtual.write_text("off\n")
     if virtual.read_text().strip() != "disconnected":
-        raise SystemExit("Virtual writeback connector did not become disconnected")
-    print("Qualcomm writeback connector forced off before compositor startup")
+        raise SystemExit(f"Virtual writeback connector {virtual} did not become disconnected")
+    print(f"Qualcomm writeback connector {virtual.parent.name} forced off before compositor startup")
+
+for pm in (
+    Path("/sys/devices/platform/soc/ae00000.qcom,mdss_mdp/power/control"),
+    Path("/sys/devices/platform/soc/af20000.qcom,sde_cesta/power/control"),
+):
+    if pm.exists():
+        try:
+            pm.write_text("on\n")
+        except OSError:
+            pass
 
 if not panel.exists() or panel.read_text().strip() != "connected":
     raise SystemExit("Expected internal DSI panel is not connected")

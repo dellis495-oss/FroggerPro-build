@@ -1,0 +1,10 @@
+[Unit]
+Description=Re-apply FroggerPro OLED backlight after DRM panel enable
+After=froggerpro-display-setup.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/froggerpro-backlight-kick
+
+[Install]
+WantedBy=graphical.target

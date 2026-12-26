@@ -153,7 +153,7 @@ if [[ $distro != arch ]]; then
     )
 fi
 if [[ $distro == arch ]]; then
-    req_files+=("$CFG/bootstrap.sh" "$CFG/ryu-plasma.service" "$CFG/froggerpro-display-setup" "$CFG/froggerpro-display-setup.service" "$CFG/95-ryu-arch-display.conf" "$CFG/99-ryu-accel.rules")
+    req_files+=("$CFG/bootstrap.sh" "$CFG/ryu-plasma.service" "$CFG/froggerpro-display-setup" "$CFG/froggerpro-display-setup.service" "$CFG/froggerpro-backlight-kick" "$CFG/froggerpro-backlight-kick.service" "$CFG/95-ryu-arch-display.conf" "$CFG/99-ryu-accel.rules")
 elif [[ $distro == nethunter ]]; then
     req_files+=(
         "$KALI_KEYRING" "$CFG/fossfrog.gpg"

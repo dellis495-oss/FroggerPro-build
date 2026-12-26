@@ -2,12 +2,10 @@
 Description=Ryu Arch first-boot per-phone keyring and machine-id setup
 ConditionPathExists=!/var/lib/ryu-firstboot/done
 After=local-fs.target
-Before=multi-user.target
 
 [Service]
-Type=oneshot
+Type=simple
 ExecStart=/usr/libexec/ryu-firstboot
-RemainAfterExit=yes
 
 [Install]
 WantedBy=multi-user.target

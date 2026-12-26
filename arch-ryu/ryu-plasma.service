@@ -24,7 +24,7 @@ Environment=XDG_CURRENT_DESKTOP=KDE
 Environment=XDG_SESSION_DESKTOP=plasma-mobile
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
-Environment=KWIN_COMPOSE=Q
+Environment=KWIN_COMPOSE=O2ES
 Environment=KWIN_DRM_DEVICES=/dev/dri/card0
 Environment=KWIN_DRM_USE_MODIFIERS=0
 Environment=KWIN_FORCE_SW_CURSOR=1
@@ -33,7 +33,7 @@ Environment=GALLIUM_DRIVER=llvmpipe
 Environment=MESA_LOADER_DRIVER_OVERRIDE=kms_swrast
 Environment=GSK_RENDERER=cairo
 TimeoutStopSec=8
-ExecStart=/usr/bin/startplasmamobile
+ExecStart=/bin/sh -c 'systemctl --user import-environment XDG_VTNR XDG_SEAT XDG_SESSION_ID XDG_SESSION_TYPE XDG_SESSION_CLASS 2>/dev/null || true; exec /usr/bin/startplasmamobile'
 Restart=on-failure
 RestartSec=2
 

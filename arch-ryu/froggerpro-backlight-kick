@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# Re-apply RM69260 OLED backlight once KWin enables DSI-1 (sde_backlight drops writes
+# made while the panel is off and ignores writes equal to its cached brightness).
+set -eu
+BACKLIGHT=/sys/class/backlight/panel0-backlight/brightness
+BL_POWER=/sys/class/backlight/panel0-backlight/bl_power
+
+kick() {
+    [ -w "$BL_POWER" ] && echo 0 > "$BL_POWER" || true
+    if [ -w "$BACKLIGHT" ]; then
+        cur=$(cat "$BACKLIGHT" 2>/dev/null || echo 0)
+        case "$cur" in ''|*[!0-9]*|0) cur=4000 ;; esac
+        [ "$cur" -gt 1 ] && echo $((cur - 1)) > "$BACKLIGHT" || true
+        echo "$cur" > "$BACKLIGHT" || true
+    fi
+}
+
+n=0
+while [ "$n" -lt 300 ]; do
+    for e in /sys/class/drm/card*-DSI-*/enabled; do
+        [ -r "$e" ] && [ "$(cat "$e" 2>/dev/null)" = enabled ] && break 2
+    done
+    n=$((n + 1))
+    sleep 0.1
+done
+sleep 0.2
+kick
+sleep 0.5
+kick
