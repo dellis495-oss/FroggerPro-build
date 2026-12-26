@@ -46,8 +46,8 @@ for arg in "$@"; do
         --build|--check|--plan)
             [[ -z ${selected:-} ]] || fail "Choose one of --build, --check or --plan"
             mode=${arg#--}; selected=yes ;;
-        --debian|--nethunter)
-            (( ! distro_set )) || fail "Choose one of --debian or --nethunter"
+        --arch|--debian|--nethunter)
+            (( ! distro_set )) || fail "Choose one of --arch, --debian or --nethunter"
             distro=${arg#--}; distro_set=1 ;;
         --reuse-android) reuse=1 ;;
         --clean) clean=1 ;;
@@ -56,11 +56,12 @@ for arg in "$@"; do
         --layout=super|--layout=ryu_linux)
             [[ -z $layout ]] || fail "Choose one --layout"
             layout=${arg#--layout=} ;;
-        --help|-h) echo "Usage: $0 [--plan | --check | --build] [--debian | --nethunter [--plain] [--public]] [--reuse-android] [--clean] [--layout=ryu_linux|super]"
+        --help|-h) echo "Usage: $0 [--plan | --check | --build] [--arch | --debian | --nethunter [--plain] [--public]] [--reuse-android] [--clean] [--layout=ryu_linux|super]"
+            echo "  --arch    Ryu Arch: Arch Linux ARM + Plasma Mobile (55 GiB ryu_linux layout only)"
             echo "  --plain   stock NetHunter Pro: Kali name, look and user (kali), no RyuKaeru apps or Android switch"
             echo "  --public  safe to share: no login (the installer asks for one), device keys, phone calibration or vendor firmware"
             echo "  --clean   full m clean (deletes out/) before the Android build, after every preflight passes"
-            echo "  --layout  ryu_linux: 55 GiB sda14 partition (NetHunter default); super: ryu_rootfs in super (Debian default)"
+            echo "  --layout  ryu_linux: 55 GiB sda14 partition (Arch/NetHunter default); super: ryu_rootfs in super (Debian default)"
             exit 0 ;;
         *) fail "Unknown option: $arg" ;;
     esac
@@ -73,13 +74,19 @@ export LINUX_USER RYU_PLAIN=$plain RYU_PUBLIC=$public
 if [[ $distro == nethunter ]]; then
     CFG=$FB/nethunter-ryu
     KALI_KEYRING=$KALI_NH_PRO/kali-archive-keyring.gpg
+elif [[ $distro == arch ]]; then
+    CFG=$FB/arch-ryu
 fi
-[[ -n $layout ]] || { [[ $distro == nethunter ]] && layout=ryu_linux || layout=super; }
+[[ -n $layout ]] || { [[ $distro == debian ]] && layout=super || layout=ryu_linux; }
+[[ $distro != arch || $layout == ryu_linux ]] || fail "--arch requires --layout=ryu_linux (super is too small)"
 (( ! (clean && reuse) )) || fail "--clean rebuilds Android; it cannot be combined with --reuse-android"
 if (( reuse )); then echo "RyuKaeru Android: use existing product images, skip ROM and APK builds"
 elif (( clean )); then echo "RyuKaeru Android: FULL CLEAN (m clean deletes out/), then user OTA and standalone apps"
 else echo "RyuKaeru Android: user OTA and standalone apps at current source versions"; fi
-if [[ $distro == nethunter ]]; then
+if [[ $distro == arch ]]; then
+    echo "Ryu Arch: Arch Linux ARM + Plasma Mobile, $KVER, signed boot chain"
+    echo "Read-only donor: $DONOR"
+elif [[ $distro == nethunter ]]; then
     if (( plain )); then echo "Linux: plain Kali NetHunter Pro (user kali, no RyuKaeru branding or apps), $KVER, signed boot chain"
     else echo "RyuKaeru Linux: NetHunter Pro (Kali Rolling arm64 + Phosh), $KVER, signed boot chain"; fi
     echo "Read-only donors: $DONOR, $OVERLAY and $KALI_NH_PRO"
@@ -103,8 +110,13 @@ cd "$TOP"
 # The binfmt check below is what matters.
 emu_check=()
 command -v arch-test >/dev/null || emu_check=(--skip=check/qemu)
-for tool in python3 mmdebstrap newuidmap newgidmap openssl mkfs.ext4 e2fsck dumpe2fs \
-            flock cpio lz4 zstd systemctl sha256sum; do
+host_tools=(python3 newuidmap newgidmap openssl mkfs.ext4 e2fsck dumpe2fs flock cpio lz4 zstd systemctl sha256sum)
+if [[ $distro == arch ]]; then
+    host_tools+=(bsdtar gpg curl unshare)
+else
+    host_tools+=(mmdebstrap)
+fi
+for tool in "${host_tools[@]}"; do
     command -v "$tool" >/dev/null || fail "Missing host tool: $tool"
 done
 if [[ $(uname -m) != aarch64 ]]; then
@@ -130,12 +142,19 @@ req_files=(
     "$packer"
     "$LINUX/ryu-linux-base"/{install.sh,apps/ryu-control.py} "$AVB_KEY" "$DTBO" "$VENDOR_BOOT"
     "$HW"/{boot/boot.img,boot/initramfs-extra,usr/bin/qbootctl,lib/ld-musl-aarch64.so.1}
-    "$HW/usr/lib/modules/$KVER/modules.dep" "$DEVICE"/{phoc.ini,ryu-adsp,froggerpro-wifi-init}
-    "$OVERLAY"/etc/systemd/system/phosh.service.d/{device-layout,froggerpro,native-session}.conf
-    "$OVERLAY"/etc/systemd/system/{seatd.service.d/froggerpro.conf,froggerpro-display-setup.service}
-    "$OVERLAY/usr/libexec/froggerpro-display-setup" "$OVERLAY/usr/share/froggerpro/display-panels/nothing,froggerpro.json"
+    "$HW/usr/lib/modules/$KVER/modules.dep" "$DEVICE"/{ryu-adsp,froggerpro-wifi-init}
 )
-if [[ $distro == nethunter ]]; then
+if [[ $distro != arch ]]; then
+    req_files+=(
+        "$DEVICE/phoc.ini"
+        "$OVERLAY"/etc/systemd/system/phosh.service.d/{device-layout,froggerpro,native-session}.conf
+        "$OVERLAY"/etc/systemd/system/{seatd.service.d/froggerpro.conf,froggerpro-display-setup.service}
+        "$OVERLAY/usr/libexec/froggerpro-display-setup" "$OVERLAY/usr/share/froggerpro/display-panels/nothing,froggerpro.json"
+    )
+fi
+if [[ $distro == arch ]]; then
+    req_files+=("$CFG/bootstrap.sh" "$CFG/ryu-plasma.service" "$CFG/99-ryu-accel.rules")
+elif [[ $distro == nethunter ]]; then
     req_files+=(
         "$KALI_KEYRING" "$CFG/fossfrog.gpg"
         "$KALI_NH_PRO/overlays/kali-motd/disable-minimal-warning"
@@ -249,7 +268,9 @@ fi
 (
 cd /tmp
 export TMPDIR="$BOOTSTRAP_TMP"
-if [[ $distro == nethunter ]]; then
+if [[ $distro == arch ]]; then
+    bash "$CFG/bootstrap.sh" "$WORK/inputs.tar" "$WORK/root.tar"
+elif [[ $distro == nethunter ]]; then
     mmdebstrap --mode=unshare --format=tar --variant=minbase --architectures=arm64 \
         "${emu_check[@]}" \
         --keyring="$KEYDIR" \
@@ -288,6 +309,7 @@ if (( public )); then
 fi
 pkg_tsv="./usr/share/ryu-debian-packages.tsv"
 [[ $distro == nethunter ]] && pkg_tsv="./usr/share/ryu-nethunter-packages.tsv"
+[[ $distro == arch ]] && pkg_tsv="./usr/share/ryu-arch-packages.tsv"
 tar -xOf "$WORK/root.tar" "$pkg_tsv" > "$RUN/packages.tsv"
 mkfs.ext4 -q -b 4096 -m 1 -L pmOS_root -U "$ROOT_ID" -d "$WORK/root.tar" "$WORK/root.ext4" "$blocks"
 e2fsck -fn "$WORK/root.ext4"
@@ -329,7 +351,9 @@ for img in boot init_boot vendor_boot dtbo pvmfw recovery vbmeta vbmeta_system v
 done
 (cd "$candidate" && "$avb" verify_image --image vbmeta.img --follow_chain_partitions &&
     sha256sum *.img $( [[ $layout == ryu_linux ]] && echo ryu_linux.simg ) > SHA256SUMS && sha256sum -c SHA256SUMS)
-if [[ $distro == nethunter ]]; then
+if [[ $distro == arch ]]; then
+    printf 'Ryu Arch · FroggerPro\nArch Linux ARM · Plasma Mobile\nKernel %s\n' "$KVER" > "$candidate/PRODUCT.txt"
+elif [[ $distro == nethunter ]]; then
     product='RyuKaeru NetHunter Pro'
     (( ! plain )) || product='Kali NetHunter Pro'
     printf '%s · FroggerPro\nKali Rolling ARM64 · Phosh\nKernel %s\n' "$product" "$KVER" > "$candidate/PRODUCT.txt"

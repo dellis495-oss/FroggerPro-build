@@ -1,0 +1,10 @@
+# Ryu Arch role: OSINT & passive reconnaissance
+whois
+bind
+traceroute
+mtr
+amass
+subfinder
+tor
+proxychains-ng
+exiftool

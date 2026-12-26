@@ -178,10 +178,12 @@ interactive_menu() {
                 menu_pick "Build" "Full build - Android, apps and 55 GiB Linux image" \
                     "Slot A - Android only" "Slot B - create 55 GiB .img and .simg using existing Android" \
                     "Stage a ROM and apps release without publishing" \
-                    "Clean full build - delete Android out/ first" "Clean Android build - delete out/ first"
+                    "Clean full build - delete Android out/ first" "Clean Android build - delete out/ first" \
+                    "Slot B - create 55 GiB Ryu Arch image using existing Android"
                 case $choice in
                     1) job=(build all) ;; 2) job=(build android) ;; 3) job=(image) ;;
                     4) job=(build release) ;; 5) job=(build all --clean) ;; 6) job=(build android --clean) ;;
+                    7) job=(image --linux arch) ;;
                     0) continue ;;
                 esac ;;
             2)

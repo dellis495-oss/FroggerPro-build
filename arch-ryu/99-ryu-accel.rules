@@ -1,0 +1,2 @@
+# Nothing Phone (4a) Pro (FroggerPro) accelerometer orientation for Plasma Mobile auto-rotation.
+ACTION=="add|change", SUBSYSTEM=="iio", KERNEL=="iio:device*", ENV{IIO_SENSOR_PROXY_TYPE}=="accel", ENV{ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, 1"

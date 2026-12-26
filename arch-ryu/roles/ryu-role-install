@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# Resumable role toolset installer for Ryu Arch (mirrors kali-full-tools rules).
+# Installs signed pacman packages in small batches, never runs downloaded scripts,
+# checks free space/charge/mobile-data before starting, and keeps servers off.
+#
+#   ryu-role-install list
+#   ryu-role-install status
+#   ryu-role-install install <role> [--allow-mobile-data] [--yes]
+#   ryu-role-install resume [--allow-mobile-data]
+set -euo pipefail
+
+ROLES_DIR="${RYU_ROLES_DIR:-/usr/share/ryu-roles}"
+STATE_DIR="${RYU_ROLES_STATE:-/var/lib/ryu-roles}"
+STATE_FILE="$STATE_DIR/state"
+FAILED_FILE="$STATE_DIR/failed"
+PACMAN="${RYU_PACMAN:-pacman}"
+SYSTEMCTL="${RYU_SYSTEMCTL:-systemctl}"
+POWER_DIR="${RYU_POWER_DIR:-/sys/class/power_supply}"
+MIN_FREE_KIB="${RYU_MIN_FREE_KIB:-2097152}"   # 2 GiB
+MIN_BAT_PCT="${RYU_MIN_BAT_PCT:-25}"
+BATCH_SIZE=4
+
+SERVER_UNITS=(
+    sshd.service nginx.service apache2.service httpd.service smbd.service nmbd.service
+    mariadb.service postgresql.service redis.service docker.service docker.socket
+    avahi-daemon.service avahi-daemon.socket cups.service cups.socket
+    rpcbind.service rpcbind.socket snmpd.service openvpn.service
+)
+
+die() { echo "[ryu-role-install] ERROR: $*" >&2; exit 1; }
+log() { echo "[ryu-role-install] $*"; }
+
+read_role_pkgs() {
+    local role=$1 file="$ROLES_DIR/$role.list"
+    [[ $role =~ ^[a-z0-9-]+$ ]] || die "invalid role name: $role"
+    [[ -r $file ]] || die "unknown role '$role' (missing $file)"
+    grep -vE '^\s*(#|$)' "$file" | xargs -n1
+}
+
+check_preflight() {
+    local allow_mobile=$1 free_kib bat="" ac=0 cap status conn_type
+    free_kib=$(df -Pk "${RYU_SPACE_PATH:-/}" | awk 'NR==2 {print $4}')
+    [[ $free_kib =~ ^[0-9]+$ ]] && (( free_kib >= MIN_FREE_KIB )) \
+        || die "need at least $((MIN_FREE_KIB / 1024)) MiB free (have $((free_kib / 1024)) MiB)"
+
+    for ps in "$POWER_DIR"/*; do
+        [[ -d $ps ]] || continue
+        if [[ -r $ps/online ]] && [[ $(cat "$ps/online" 2>/dev/null) == 1 ]]; then ac=1; fi
+        if [[ -r $ps/capacity ]]; then
+            cap=$(cat "$ps/capacity" 2>/dev/null || echo "")
+            status=$(cat "$ps/status" 2>/dev/null || echo "")
+            [[ $status == Charging || $status == Full ]] && ac=1
+            [[ $cap =~ ^[0-9]+$ ]] && bat=$cap
+        fi
+    done
+    if (( ! ac )) && [[ -n $bat ]] && (( bat < MIN_BAT_PCT )); then
+        die "battery at ${bat}% and not charging (need >= ${MIN_BAT_PCT}%)"
+    fi
+
+    if [[ -n ${RYU_CONNECTION_TYPE:-} ]]; then
+        conn_type=$RYU_CONNECTION_TYPE
+    elif command -v nmcli >/dev/null 2>&1; then
+        conn_type=$(nmcli -t -f TYPE,STATE dev 2>/dev/null | awk -F: '$2=="connected"{print $1; exit}')
+    else
+        conn_type=""
+    fi
+    if [[ $conn_type == gsm || $conn_type == cdma || $conn_type == mobile ]] && (( ! allow_mobile )); then
+        die "active connection is mobile data ($conn_type); pass --allow-mobile-data to continue"
+    fi
+}
+
+disable_servers() {
+    local unit
+    for unit in "${SERVER_UNITS[@]}"; do
+        "$SYSTEMCTL" disable "$unit" >/dev/null 2>&1 || true
+    done
+}
+
+install_role() {
+    local role=$1 allow_mobile=$2
+    local -a pkgs=() batch=() done_pkgs=()
+    local p completed
+
+    mapfile -t pkgs < <(read_role_pkgs "$role")
+    (( ${#pkgs[@]} > 0 )) || die "role '$role' has no packages"
+
+    check_preflight "$allow_mobile"
+    mkdir -p "$STATE_DIR"
+    touch "$STATE_FILE"
+    mapfile -t done_pkgs < "$STATE_FILE"
+
+    # Full system update first (rolling release rule).
+    log "Updating system packages before installing role '$role'..."
+    "$PACMAN" -Syu --noconfirm || die "system update failed"
+
+    local -a todo=()
+    for p in "${pkgs[@]}"; do
+        completed=0
+        for d in "${done_pkgs[@]}"; do
+            [[ $d == "$role:$p" ]] && { completed=1; break; }
+        done
+        (( completed )) || todo+=("$p")
+    done
+
+    if (( ${#todo[@]} == 0 )); then
+        log "Role '$role' is already fully installed."
+        return 0
+    fi
+
+    echo "$role" > "$STATE_DIR/current"
+    local i=0
+    while (( i < ${#todo[@]} )); do
+        batch=("${todo[@]:i:BATCH_SIZE}")
+        log "Installing batch: ${batch[*]}"
+        if "$PACMAN" -S --noconfirm --needed "${batch[@]}"; then
+            for p in "${batch[@]}"; do
+                echo "$role:$p" >> "$STATE_FILE"
+            done
+        else
+            for p in "${batch[@]}"; do
+                if "$PACMAN" -S --noconfirm --needed "$p"; then
+                    echo "$role:$p" >> "$STATE_FILE"
+                else
+                    echo "$role:$p" >> "$FAILED_FILE"
+                    log "WARN: failed to install $p (recorded in $FAILED_FILE)"
+                fi
+            done
+        fi
+        disable_servers
+        i=$((i + BATCH_SIZE))
+    done
+    rm -f "$STATE_DIR/current"
+    log "Finished role '$role'."
+}
+
+cmd="${1:-list}"
+shift || true
+case "$cmd" in
+    list)
+        for f in "$ROLES_DIR"/*.list; do
+            [[ -r $f ]] || continue
+            name=$(basename "$f" .list)
+            count=$(grep -cvE '^\s*(#|$)' "$f" || echo 0)
+            printf '%-12s %s packages\n' "$name" "$count"
+        done ;;
+    status)
+        [[ -f $STATE_FILE ]] && { echo "Installed:"; cat "$STATE_FILE"; } || echo "Installed: none"
+        [[ -f $FAILED_FILE ]] && { echo "Failed:"; cat "$FAILED_FILE"; } || true
+        [[ -f $STATE_DIR/current ]] && echo "In progress: $(cat "$STATE_DIR/current")" || true ;;
+    install)
+        role="${1:-}"
+        [[ -n $role ]] || die "usage: $0 install <role> [--allow-mobile-data] [--yes]"
+        shift
+        allow_mobile=0
+        for a in "$@"; do
+            case "$a" in
+                --allow-mobile-data) allow_mobile=1 ;;
+                --yes) ;;
+                *) die "unknown option: $a" ;;
+            esac
+        done
+        install_role "$role" "$allow_mobile" ;;
+    resume)
+        allow_mobile=0
+        for a in "$@"; do
+            case "$a" in
+                --allow-mobile-data) allow_mobile=1 ;;
+                *) die "unknown option: $a" ;;
+            esac
+        done
+        [[ -f $STATE_DIR/current ]] || { log "Nothing to resume."; exit 0; }
+        install_role "$(cat "$STATE_DIR/current")" "$allow_mobile" ;;
+    *)
+        die "usage: $0 {list|status|install <role> [--allow-mobile-data] [--yes]|resume [--allow-mobile-data]}" ;;
+esac

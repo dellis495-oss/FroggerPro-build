@@ -1,0 +1,10 @@
+# Ryu Arch role: Digital forensics & password auditing
+sleuthkit
+binwalk
+exiftool
+foremost
+yara
+tcpdump
+tshark
+hashcat
+john

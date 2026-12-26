@@ -1,0 +1,10 @@
+# Ryu Arch role: Web application security
+ffuf
+gobuster
+nikto
+sqlmap
+mitmproxy
+nuclei
+httpx
+whatweb
+sslscan

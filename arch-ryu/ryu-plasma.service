@@ -1,0 +1,26 @@
+[Unit]
+Description=Ryu Arch Plasma Mobile session on VT 1
+Conflicts=getty@tty1.service
+After=getty@tty1.service seatd.service systemd-user-sessions.service
+
+[Service]
+Type=simple
+User=ryu
+PAMName=login
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+Environment=XDG_VTNR=1
+Environment=XDG_SEAT=seat0
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XDG_CURRENT_DESKTOP=KDE
+Environment=XDG_SESSION_DESKTOP=plasma-mobile
+Environment=KWIN_COMPOSE=O2ES
+TimeoutStopSec=8
+ExecStart=/usr/bin/startplasma-mobile
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical.target

@@ -1,0 +1,12 @@
+# Ryu Arch role: Reverse engineering & malware analysis (first role)
+ghidra
+radare2
+gdb
+jadx
+android-apktool
+yara
+binwalk
+strace
+ltrace
+python-capstone
+python-pwntools

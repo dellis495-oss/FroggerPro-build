@@ -1,0 +1,33 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# First-boot offline setup for Ryu Arch: generate unique per-phone pacman keyring and machine-id.
+# No shared private key ever ships inside the image.
+set -eu
+
+STATE_DIR="${RYU_FIRSTBOOT_STATE:-/var/lib/ryu-firstboot}"
+DONE_FILE="$STATE_DIR/done"
+MACHINE_ID="${RYU_MACHINE_ID:-/etc/machine-id}"
+PACMAN_KEY="${RYU_PACMAN_KEY:-pacman-key}"
+
+if [ -f "$DONE_FILE" ]; then
+    exit 0
+fi
+
+mkdir -p "$STATE_DIR"
+
+# Ensure unique machine-id on first boot (empty file in the image).
+if [ ! -s "$MACHINE_ID" ]; then
+    if command -v systemd-machine-id-setup >/dev/null 2>&1; then
+        systemd-machine-id-setup || true
+    elif [ -r /proc/sys/kernel/random/uuid ]; then
+        tr -d '-' < /proc/sys/kernel/random/uuid > "$MACHINE_ID"
+    fi
+fi
+
+# Generate this phone's own pacman GPG keyring offline.
+"$PACMAN_KEY" --init
+"$PACMAN_KEY" --populate archlinuxarm
+
+date -u +%Y-%m-%dT%H:%M:%SZ > "$DONE_FILE"
+echo "[ryu-firstboot] Initialized per-phone pacman keyring and machine-id."

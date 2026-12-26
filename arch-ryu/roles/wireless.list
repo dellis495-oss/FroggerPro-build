@@ -1,0 +1,10 @@
+# Ryu Arch role: Wireless security & auditing
+aircrack-ng
+hcxdumptool
+hcxtools
+mdk4
+macchanger
+wifite
+reaver
+kismet
+wireshark-cli

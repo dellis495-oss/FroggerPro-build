@@ -1,0 +1,80 @@
+# Minimal core packages for Ryu Arch (Arch Linux ARM / Plasma Mobile, FroggerPro).
+# Large pentest role toolsets install later via ryu-role-install (keeps base image < 5 GiB).
+
+# Plasma Mobile 6 + KDE essentials
+plasma-mobile
+kwin
+plasma-workspace
+plasma-nm
+plasma-pa
+plasma-settings
+powerdevil
+breeze
+breeze-icons
+konsole
+dolphin
+discover
+maliit-keyboard
+polkit-kde-agent
+xdg-desktop-portal
+xdg-desktop-portal-kde
+qt6-wayland
+
+# Graphics & display seat
+seatd
+mesa
+vulkan-freedreno
+vulkan-icd-loader
+wayland
+xorg-xwayland
+
+# Connectivity, modem, Bluetooth, audio, sensors
+networkmanager
+wpa_supplicant
+iw
+wireless-regdb
+bluez
+bluez-utils
+modemmanager
+libqmi
+libmbim
+pipewire
+pipewire-pulse
+pipewire-alsa
+wireplumber
+upower
+iio-sensor-proxy
+
+# Security, core CLI, storage, containers
+sudo
+polkit
+openssh
+git
+nftables
+nmap
+tcpdump
+curl
+wget
+tmux
+vim
+jq
+ca-certificates
+gnupg
+cryptsetup
+e2fsprogs
+dosfstools
+parted
+gptfdisk
+podman
+crun
+fuse-overlayfs
+slirp4netns
+
+# Kaeru GTK4 apps + fonts
+gtk4
+libadwaita
+python
+python-gobject
+python-dbus
+noto-fonts
+ttf-dejavu
