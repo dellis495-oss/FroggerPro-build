@@ -255,7 +255,7 @@ unshare --user --map-user=0 --map-group=0 --map-auto --mount --pid --fork --moun
         sed -i "/^\[options\]/a IgnorePkg = linux-aarch64 linux-firmware* mkinitcpio" "$stage/etc/pacman.conf"
     fi
 
-    mkdir -p "$stage/work/src" "$stage/work/out" "$stage/work/pre" "$stage/work/bin"
+    mkdir -p "$stage/work/src" "$stage/work/out" "$stage/work/pre"
     for p in "${build_list[@]}"; do
         cp -a --no-preserve=ownership "$pkgs_src/$p" "$stage/work/src/$p"
     done
@@ -265,13 +265,6 @@ unshare --user --map-user=0 --map-group=0 --map-auto --mount --pid --fork --moun
         cp -a --no-preserve=ownership "$f" "$stage/work/pre/"
     done
     shopt -u nullglob
-
-    # Wrapper so makepkg --syncdeps runs pacman with --disable-sandbox under qemu-aarch64.
-    cat > "$stage/work/bin/pacman-nosandbox" <<WRAP
-#!/bin/sh
-exec /usr/bin/pacman --disable-sandbox "\$@"
-WRAP
-    chmod 755 "$stage/work/bin/pacman-nosandbox"
 
     mount --bind "$stage" "$stage"
     mount --rbind /dev "$stage/dev"
@@ -290,10 +283,8 @@ WRAP
         pacman -Syu --noconfirm --disable-sandbox
         pacman -S --noconfirm --needed --disable-sandbox base-devel git meson ninja cmake pkgconf python
 
-        # Non-root builder user for makepkg (pacman-only NOPASSWD sudo).
+        # Non-root builder user for makepkg (deps are pre-installed as chroot uid 0 so no sudo is needed).
         id builder >/dev/null 2>&1 || useradd -m -u 1001 -s /bin/bash builder
-        echo \"builder ALL=(root) NOPASSWD: /usr/bin/pacman, /work/bin/pacman-nosandbox\" > /etc/sudoers.d/10-builder
-        chmod 0440 /etc/sudoers.d/10-builder
         chown -R builder:builder /work/src /work/out
 
         pkg_local_deps() {
@@ -304,6 +295,13 @@ WRAP
             esac
         }
 
+        is_local_pkg() {
+            case \"\$1\" in
+                qrtr|rmtfs|tqftpserv|pd-mapper|ryu-hexagonrpcd|ryu-audioreach|libssc|iio-sensor-proxy-ssc) return 0 ;;
+                *) return 1 ;;
+            esac
+        }
+
         shopt -s nullglob
         for p in ${build_list[*]}; do
             echo \"[ryu-pkgs] === Building \$p ===\" >&2
@@ -311,19 +309,40 @@ WRAP
             for d in \$deps; do
                 if ! pacman -Qq \"\$d\" >/dev/null 2>&1; then
                     cand=(\"/work/out/\${d}\"-[0-9]*.pkg.tar.zst \"/work/pre/\${d}\"-[0-9]*.pkg.tar.zst)
-                    if [[ \${#cand[@]} -gt 0 ]]; then
-                        echo \"[ryu-pkgs] Installing local dependency: \${cand[0]}\" >&2
-                        pacman -U --noconfirm --disable-sandbox \"\${cand[0]}\"
+                    if [[ \${#cand[@]} -eq 0 ]]; then
+                        echo \"[ryu-pkgs] ERROR: missing built local dependency '\$d' for '\$p'\" >&2
+                        exit 1
                     fi
+                    echo \"[ryu-pkgs] Installing local dependency: \${cand[0]}\" >&2
+                    pacman -U --noconfirm --disable-sandbox \"\${cand[0]}\"
                 fi
             done
             if [[ \$p == iio-sensor-proxy-ssc ]] && pacman -Qq iio-sensor-proxy >/dev/null 2>&1; then
                 pacman -Rdd --noconfirm iio-sensor-proxy
             fi
-            su - builder -c \"cd /work/src/\$p && PACMAN=/work/bin/pacman-nosandbox PKGDEST=/work/out makepkg --noconfirm --syncdeps --cleanbuild\"
+            # Pre-install repo depends/makedepends as chroot uid 0 (rootless unshare cannot sudo back to root).
+            mapfile -t repo_deps < <(
+                bash -eu -c '
+                    depends=()
+                    makedepends=()
+                    source \"\$1\"
+                    for dep in \"\${depends[@]}\" \"\${makedepends[@]}\"; do
+                        dep=\${dep%%[<>=]*}
+                        [[ -n \$dep ]] && printf \"%s\\n\" \"\$dep\"
+                    done
+                ' _ \"/work/src/\$p/PKGBUILD\" | sort -u | while IFS= read -r dep; do
+                    is_local_pkg \"\$dep\" || printf \"%s\\n\" \"\$dep\"
+                done
+            )
+            if [[ \${#repo_deps[@]} -gt 0 ]]; then
+                echo \"[ryu-pkgs] Installing deps for \$p: \${repo_deps[*]}\" >&2
+                pacman -S --noconfirm --needed --disable-sandbox \"\${repo_deps[@]}\"
+            fi
+            su - builder -c \"cd /work/src/\$p && PKGDEST=/work/out PKGEXT=.pkg.tar.zst makepkg --noconfirm --cleanbuild\"
             built=(\"/work/out/\${p}\"-[0-9]*.pkg.tar.zst)
             if [[ \${#built[@]} -eq 0 ]]; then
-                built=(/work/out/*.pkg.tar.zst)
+                echo \"[ryu-pkgs] ERROR: no \${p}-*.pkg.tar.zst produced in /work/out\" >&2
+                exit 1
             fi
             # Install newly built package so downstream deps (rmtfs->qrtr, iio-sensor-proxy-ssc->libssc) resolve.
             if [[ \$p == qrtr || \$p == libssc ]]; then

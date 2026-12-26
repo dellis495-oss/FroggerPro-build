@@ -355,6 +355,11 @@ class RyuArchTests(unittest.TestCase):
                                     env=sign_env, capture_output=True, text=True)
             self.assertNotEqual(no_key.returncode, 0)
             self.assertIn("RYU_GPG_KEY", no_key.stdout)
+        text = script.read_text()
+        self.assertIn("PKGEXT=.pkg.tar.zst", text)
+        self.assertNotIn("--syncdeps", text)
+        self.assertNotIn("pacman-nosandbox", text)
+        self.assertNotIn("sudoers.d/10-builder", text)
 
     def test_inputs_wait_agm_and_ryu_arch_repo(self):
         inputs_text = (ARCH / "inputs.sh").read_text()
