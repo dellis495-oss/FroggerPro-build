@@ -62,7 +62,7 @@ build() {
     local _stage="$srcdir/stage"
     local _cpp="-I$_stage$_p/include"
     local _ldf="-L$_stage$_p/lib -Wl,-rpath,$_p/lib -Wl,-rpath-link,$_stage$_p/lib"
-    local _cflags="${CFLAGS:-} -Wno-error=incompatible-pointer-types"
+    local _cflags="${CFLAGS:-} -Wno-error=incompatible-pointer-types -Wno-error=stringop-truncation -Wno-error=format-truncation -Wno-error=int-conversion"
 
     rm -rf "$_stage"
     mkdir -p "$_stage"
@@ -76,7 +76,7 @@ build() {
     # 1. TinyALSA 2.0 with plugin support (not in official Arch Linux ARM repos).
     make -C "$srcdir/tinyalsa" \
         PREFIX="$_p" \
-        CFLAGS="$_cflags -fPIC -DTINYALSA_USES_PLUGINS" \
+        CFLAGS="$_cflags -Wno-error -fPIC -DTINYALSA_USES_PLUGINS" \
         all
     make -C "$srcdir/tinyalsa" \
         PREFIX="$_p" \
