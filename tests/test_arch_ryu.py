@@ -548,11 +548,12 @@ class RyuArchTests(unittest.TestCase):
     def test_customize_step6_wiring(self):
         customize = (ARCH / "customize.sh").read_text()
         for expected in (
-            "[ryu-local]",
+            "[ryu]",
+            'ln -sfn ryu.db.tar.gz "$WORK/ryu-repo/ryu.db"',
             "SigLevel = Optional TrustAll",
             "Server = file:///tmp/ryukaeru-input/ryu-repo",
             "pacman -Rdd --noconfirm iio-sensor-proxy",
-            "ryu-local.db*",
+            "ryu.db*",
             'mv -f "$RYU_PACMAN_CONF_BACKUP" "$r/etc/pacman.conf"',
             "etc/dbus-1/system.d/org.Qti.AgmService.conf",
             "etc/dbus-1/system.d/90-ryu-modemmanager.conf",
@@ -573,7 +574,7 @@ class RyuArchTests(unittest.TestCase):
             "systemd-sysusers",
             "chown -R fastrpc:fastrpc /var/lib/droid-juicer/sensors",
             "qrtr-ns.service",
-            "ryu-local/kaeru-keyboard",
+            "ryu/kaeru-keyboard",
             "step6_pkgs+=(kaeru-keyboard)",
             "$r/usr/bin/kaeru-keyboard",
             "$r/usr/share/applications/org.froggerpro.kaerukeyboard-kwin.desktop",
@@ -583,6 +584,25 @@ class RyuArchTests(unittest.TestCase):
             "VirtualKeyboardEnabled=true",
         ):
             self.assertIn(expected, customize)
+        self.assertNotIn("ryu-local", customize)
+
+    def test_inputs_transfer_preserves_ryu_db_symlink(self):
+        inputs = (ARCH / "inputs.sh").read_text()
+        transform = "flags=r;s|^\\./|ryu-repo/|;s|^\\.$|ryu-repo|"
+        self.assertIn(f"--transform='{transform}'", inputs)
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            repo.mkdir()
+            (repo / "ryu.db.tar.gz").write_bytes(b"db")
+            (repo / "ryu.db").symlink_to("ryu.db.tar.gz")
+            archive = Path(td) / "out.tar"
+            subprocess.run(
+                ["tar", "--create", f"--transform={transform}", "-C", str(repo), "--file", str(archive), "."],
+                check=True,
+            )
+            listing = subprocess.check_output(["tar", "-tvf", str(archive)], text=True)
+            self.assertIn("ryu-repo/ryu.db -> ryu.db.tar.gz", listing)
+            self.assertNotIn("ryu-repo/ryu.db -> ryu-repo/", listing)
 
 
 if __name__ == "__main__":

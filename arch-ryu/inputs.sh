@@ -132,16 +132,16 @@ case ${2:-} in
         tar --create --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" --exclude=__pycache__ \
             "${files[@]}" -C "$WORK" credential
         tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" --exclude=__pycache__ \
-            --transform='s|^|hw-overlay/|' -C "$NH_HW" "${SHARED_HW_FILES[@]}"
+            --transform='flags=r;s|^|hw-overlay/|' -C "$NH_HW" "${SHARED_HW_FILES[@]}"
         if [[ -d $SLOTB_HW ]]; then
             # Calibration only — never transfer Debian-built ELF binaries into Arch.
             tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \
-                --transform='s|^|calibration/|' -C "$SLOTB_HW" \
+                --transform='flags=r;s|^|calibration/|' -C "$SLOTB_HW" \
                 etc/acdbdata usr/lib/firmware/qca var/lib/droid-juicer/sensors
         fi
         if [[ -r $RYU_ARCH_REPO/ryu.db.tar.gz ]]; then
             tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \
-                --transform='s|^|ryu-repo/|' -C "$RYU_ARCH_REPO" .
+                --transform='flags=r;s|^\./|ryu-repo/|;s|^\.$|ryu-repo|' -C "$RYU_ARCH_REPO" .
         fi ;;
     *) exit 2 ;;
 esac

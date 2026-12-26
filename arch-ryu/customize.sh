@@ -59,12 +59,14 @@ HAS_RYU_REPO=0
 RYU_PACMAN_CONF_BACKUP=""
 if [[ -r $WORK/ryu-repo/ryu.db.tar.gz ]]; then
     HAS_RYU_REPO=1
+    ln -sfn ryu.db.tar.gz "$WORK/ryu-repo/ryu.db"
+    [[ ! -r $WORK/ryu-repo/ryu.files.tar.gz ]] || ln -sfn ryu.files.tar.gz "$WORK/ryu-repo/ryu.files"
     RYU_PACMAN_CONF_BACKUP=$(mktemp)
     cp -a "$r/etc/pacman.conf" "$RYU_PACMAN_CONF_BACKUP"
-    # Build-time only: shipped /etc/pacman.conf remains signed-only (no [ryu-local]).
+    # Build-time only: shipped /etc/pacman.conf remains signed-only (no active [ryu]).
     cat >> "$r/etc/pacman.conf" <<'LOCALREPO'
 
-[ryu-local]
+[ryu]
 SigLevel = Optional TrustAll
 Server = file:///tmp/ryukaeru-input/ryu-repo
 LOCALREPO
@@ -84,9 +86,9 @@ pacman -Syu --noconfirm --disable-sandbox
 pacman -S --noconfirm --needed --disable-sandbox ${PKGS[*]}
 if [[ $HAS_RYU_REPO == 1 ]]; then
     pacman -Sy --noconfirm --disable-sandbox
-    mapfile -t step6_pkgs < <(pacman -Slq ryu-local 2>/dev/null || true)
-    # Include kaeru-keyboard explicitly whenever present in [ryu-local].
-    if pacman -Si ryu-local/kaeru-keyboard >/dev/null 2>&1 && \
+    mapfile -t step6_pkgs < <(pacman -Slq ryu 2>/dev/null || true)
+    # Include kaeru-keyboard explicitly whenever present in [ryu].
+    if pacman -Si ryu/kaeru-keyboard >/dev/null 2>&1 && \
        ! printf '%s\n' "\${step6_pkgs[@]}" | grep -qx 'kaeru-keyboard'; then
         step6_pkgs+=(kaeru-keyboard)
     fi
@@ -95,7 +97,7 @@ if [[ $HAS_RYU_REPO == 1 ]]; then
         if printf '%s\n' "\${step6_pkgs[@]}" | grep -qx 'iio-sensor-proxy-ssc' && pacman -Qq iio-sensor-proxy >/dev/null 2>&1; then
             pacman -Rdd --noconfirm iio-sensor-proxy
         fi
-        pacman -S --noconfirm --needed --disable-sandbox "\${step6_pkgs[@]/#/ryu-local/}"
+        pacman -S --noconfirm --needed --disable-sandbox "\${step6_pkgs[@]/#/ryu/}"
     fi
 fi
 pacman -Scc --noconfirm
@@ -105,7 +107,7 @@ rm -rf /etc/pacman.d/gnupg
 GUEST
 if [[ $HAS_RYU_REPO == 1 ]]; then
     mv -f "$RYU_PACMAN_CONF_BACKUP" "$r/etc/pacman.conf"
-    rm -f "$r"/var/lib/pacman/sync/ryu-local.db* "$r"/var/lib/pacman/sync/ryu-local.files*
+    rm -f "$r"/var/lib/pacman/sync/ryu.db* "$r"/var/lib/pacman/sync/ryu.files*
 fi
 if (( chroot_status != 0 )); then
     exit "$chroot_status"
@@ -318,7 +320,7 @@ GUEST
 { printf '%s:' "$LINUX_USER"; cat "$WORK/credential"; } | chroot "$r" chpasswd -e
 install -Dm644 /dev/null "$r/var/lib/systemd/linger/$LINUX_USER"
 
-# Wire kaeru-keyboard as KWin 6 Wayland InputMethod when packaged in [ryu-local].
+# Wire kaeru-keyboard as KWin 6 Wayland InputMethod when packaged in [ryu].
 if [[ -x $r/usr/bin/kaeru-keyboard && -f $r/usr/share/applications/org.froggerpro.kaerukeyboard-kwin.desktop ]]; then
     install -d -m 755 "$r/etc/skel/.config"
     cat > "$r/etc/skel/.config/kwinrc" <<'KWINRC'
