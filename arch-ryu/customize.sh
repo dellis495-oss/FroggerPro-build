@@ -41,23 +41,40 @@ if ! grep -q '^#\[blackarch\]' "$r/etc/pacman.conf"; then
 PAC
 fi
 
-# Initialize a temporary build-time keyring, update, drop ALARM kernel/firmware, install core pkgs.
+# Never install ALARM's own kernel, firmware, or mkinitcpio (signed boot chain supplies ours).
+if ! grep -q '^IgnorePkg = .*linux-aarch64' "$r/etc/pacman.conf"; then
+    sed -i '/^\[options\]/a IgnorePkg = linux-aarch64 linux-firmware* mkinitcpio' "$r/etc/pacman.conf"
+fi
+
+# Initialize a temporary build-time keyring, drop ALARM kernel/firmware/mkinitcpio BEFORE
+# upgrading (saves ~350 MiB download and avoids emulated mkinitcpio), then install core pkgs.
+# Disable CheckSpace only during the chroot build (bind-mounted /var/tmp confuses space checks).
+CHECKSPACE_WAS_ON=0
+if grep -q '^CheckSpace$' "$r/etc/pacman.conf"; then
+    CHECKSPACE_WAS_ON=1
+    sed -i 's/^CheckSpace$/#CheckSpace/' "$r/etc/pacman.conf"
+fi
 readarray -t PKGS < <(grep -vE '^\s*(#|$)' "$WORK/packages")
 chroot "$r" /bin/bash -eu <<GUEST
 pacman-key --init
 pacman-key --populate archlinuxarm
+# Remove ALARM kernel, linux-firmware*, and mkinitcpio before -Syu.
+drop_pkgs=\$(pacman -Qq 2>/dev/null | grep -E '^(linux-aarch64|linux-firmware|mkinitcpio)' || true)
+if [[ -n \$drop_pkgs ]]; then
+    pacman -Rdd --noconfirm \$drop_pkgs
+fi
 # qemu-aarch64 on x86_64 cannot load aarch64 seccomp BPF (EINVAL 22), so pass --disable-sandbox
 # only at build time; the shipped /etc/pacman.conf keeps only DisableSandboxFilesystem.
 pacman -Syu --noconfirm --disable-sandbox
-for drop in linux-aarch64 linux-firmware linux-firmware-whence; do
-    pacman -Qq "\$drop" >/dev/null 2>&1 && pacman -Rdd --noconfirm "\$drop" || true
-done
 pacman -S --noconfirm --needed --disable-sandbox ${PKGS[*]}
 pacman -Scc --noconfirm
 # Remove build-time keyring so no shared private key ships in the image;
 # ryu-firstboot.service generates a unique per-phone keyring on first start.
 rm -rf /etc/pacman.d/gnupg
 GUEST
+if [[ $CHECKSPACE_WAS_ON == 1 ]]; then
+    sed -i 's/^#CheckSpace$/CheckSpace/' "$r/etc/pacman.conf"
+fi
 
 # Install ryu-linux-base tools, control app, and shared vault units.
 DESTDIR="$r" sh "$LINUX/ryu-linux-base/install.sh"
@@ -88,18 +105,17 @@ p.write_text(text.replace(old, new, 1))
 PY
 
 # Shared hardware scripts & configs (udev, modem, bt, haptics, charger, slot switcher).
-for sub in etc usr; do
-    if [[ -d $WORK/$sub ]]; then
-        (cd "$WORK/$sub" && find . -mindepth 1 -type d -printf '%P\0') |
-            while IFS= read -r -d '' d; do install -d -m 755 "$r/$sub/$d"; done
-        (cd "$WORK/$sub" && find . -mindepth 1 ! -type d -printf '%P\0') |
-            while IFS= read -r -d '' f; do
-                if [[ -L $WORK/$sub/$f ]]; then ln -sfn "$(readlink "$WORK/$sub/$f")" "$r/$sub/$f"
-                elif [[ -x $WORK/$sub/$f ]]; then install -m 755 "$WORK/$sub/$f" "$r/$sub/$f"
-                else install -m 644 "$WORK/$sub/$f" "$r/$sub/$f"; fi
-            done
-    fi
-done
+# Copied from hw-overlay/ so the patched msm-firmware-loader.sh and $HW firmware are untouched.
+if [[ -d $WORK/hw-overlay ]]; then
+    (cd "$WORK/hw-overlay" && find . -mindepth 1 -type d -printf '%P\0') |
+        while IFS= read -r -d '' d; do install -d -m 755 "$r/$d"; done
+    (cd "$WORK/hw-overlay" && find . -mindepth 1 ! -type d -printf '%P\0') |
+        while IFS= read -r -d '' f; do
+            if [[ -L $WORK/hw-overlay/$f ]]; then ln -sfn "$(readlink "$WORK/hw-overlay/$f")" "$r/$f"
+            elif [[ -x $WORK/hw-overlay/$f ]]; then install -m 755 "$WORK/hw-overlay/$f" "$r/$f"
+            else install -m 644 "$WORK/hw-overlay/$f" "$r/$f"; fi
+        done
+fi
 
 # Optional calibration files (ACDB, BT firmware, SSC sensors — never Debian ELFs).
 if [[ -d $WORK/calibration ]]; then
@@ -107,7 +123,8 @@ if [[ -d $WORK/calibration ]]; then
 fi
 
 # Device-specific Wi-Fi, ADSP, modules, MDP PM, accelerometer, Plasma Mobile session.
-for name in froggerpro-wifi-init ryu-adsp froggerpro-switch-android; do
+# Keep hw-overlay's usr/libexec/froggerpro-switch-android (uses ryu-slotctl); do not overwrite it.
+for name in froggerpro-wifi-init ryu-adsp; do
     copy "$DEVICE/$name" "usr/libexec/$name" 755
 done
 for unit in froggerpro-wifi ryu-adsp; do
@@ -142,7 +159,10 @@ install -d "$r/etc/systemd/logind.conf.d"
 printf '[Login]\nHandlePowerKey=ignore\n' > "$r/etc/systemd/logind.conf.d/90-froggerpro-power.conf"
 
 # Create login user (minimal hardware groups), lock root, enable wheel sudo.
+# Drop Arch Linux ARM's default 'alarm' user so ryu can take UID/GID 1000 cleanly.
 chroot "$r" /bin/bash -eu <<GUEST
+id alarm >/dev/null 2>&1 && userdel -r alarm || true
+getent group alarm >/dev/null 2>&1 && groupdel alarm || true
 for g in wheel video input render audio network rfkill; do
     getent group "\$g" >/dev/null || groupadd --system "\$g"
 done

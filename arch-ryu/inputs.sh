@@ -4,7 +4,7 @@
 # Explicit input list for Ryu Arch (Arch Linux ARM / Plasma Mobile).
 # Never pulls Phosh overlays, Kali keyrings, or Debian-built AudioReach ELFs.
 set -euo pipefail
-CFG_DIR=$1
+CFG_DIR=$(cd "$1" && pwd)
 FB=$(dirname "$CFG_DIR")
 NH_HW=$FB/nethunter-ryu/hw/rootfs
 SLOTB_HW=${SLOTB_HW:-$FB/local-builds/slotb-hw}
@@ -76,12 +76,11 @@ SHARED_HW_FILES=(
 
 files=(
     -C "$CFG_DIR" brand.py customize.sh packages ryu-plasma.service 99-ryu-accel.rules firstboot roles
-    -C "$NH_HW" "${SHARED_HW_FILES[@]}"
     -C "$TOP" device/nothing/FroggerPro/branding/{kaeru-emblem-512.png,kaeru-wallpaper-1260x2800.jpg,icons/mipmap-xxxhdpi/ic_launcher.png}
     -C "$LINUX" ryu-linux-base/{install.sh,apps/ryu-control.py,apps/ryuheart_core.py,apps/kaeru-osint-linux.py,bin,etc,systemd,share}
     -C "$HW" "usr/lib/modules/$KVER" usr/lib/firmware usr/bin/qbootctl usr/lib/ld-musl-aarch64.so.1
     usr/sbin/msm-firmware-loader{,-unpack}.sh usr/lib/systemd/system/msm-firmware-loader{,-unpack}.service
-    -C "$DEVICE" froggerpro-wifi-init ryu-adsp froggerpro-switch-android froggerpro-wifi.service ryu-adsp.service
+    -C "$DEVICE" froggerpro-wifi-init ryu-adsp froggerpro-wifi.service ryu-adsp.service
     90-froggerpro-modules.conf 99-ryu-mdp.rules org.froggerpro.bootandroid.desktop
 )
 
@@ -99,7 +98,7 @@ check_calibration() {
 case ${2:-} in
     --check)
         check_calibration
-        check_files=("${files[@]}")
+        check_files=("${files[@]}" -C "$NH_HW" "${SHARED_HW_FILES[@]}")
         for ((i=0; i<${#check_files[@]}; ++i)); do
             if [[ ${check_files[i]} == -C ]]; then
                 cd "${check_files[++i]}"
@@ -112,6 +111,8 @@ case ${2:-} in
         umask 077
         tar --create --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" --exclude=__pycache__ \
             "${files[@]}" -C "$WORK" credential
+        tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" --exclude=__pycache__ \
+            --transform='s|^|hw-overlay/|' -C "$NH_HW" "${SHARED_HW_FILES[@]}"
         if [[ -d $SLOTB_HW ]]; then
             # Calibration only — never transfer Debian-built ELF binaries into Arch.
             tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \

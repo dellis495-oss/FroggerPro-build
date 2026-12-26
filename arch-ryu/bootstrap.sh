@@ -83,7 +83,7 @@ export ARCH_CUSTOMIZE_HOOK=1
 unshare --user --map-user=0 --map-group=0 --map-auto --mount --pid --fork --mount-proc bash -euo pipefail -c '
     stage=$1 inputs=$2 tarball=$3 max_bytes=$4
     cleanup() {
-        umount -l "$stage/sys" "$stage/proc" "$stage/dev" 2>/dev/null || true
+        umount -l "$stage/sys" "$stage/proc" "$stage/dev" "$stage" 2>/dev/null || true
         chmod -R u+w "$stage" 2>/dev/null || true
         rm -rf "$stage" 2>/dev/null || true
     }
@@ -93,13 +93,14 @@ unshare --user --map-user=0 --map-group=0 --map-auto --mount --pid --fork --moun
     tar -xf "$inputs" -C "$stage/tmp/ryukaeru-input"
     rm -f "$stage/etc/resolv.conf"
     cp -L /etc/resolv.conf "$stage/etc/resolv.conf"
+    mount --bind "$stage" "$stage"
     mount --rbind /dev "$stage/dev"
     mount --make-rslave "$stage/dev"
     mount -t proc proc "$stage/proc"
     mount --rbind /sys "$stage/sys"
     mount --make-rslave "$stage/sys"
     bash "$stage/tmp/ryukaeru-input/customize.sh" "$stage" >&2
-    umount -l "$stage/sys" "$stage/proc" "$stage/dev" 2>/dev/null || true
+    umount -l "$stage/sys" "$stage/proc" "$stage/dev" "$stage" 2>/dev/null || true
     used=$(du -sb "$stage" | awk "{print \$1}")
     if (( used > max_bytes )); then
         echo "[arch-bootstrap] ERROR: rootfs exceeds size cap ($used > $max_bytes)" >&2
