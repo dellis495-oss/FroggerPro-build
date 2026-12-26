@@ -175,6 +175,7 @@ class RyuArchAudioPkgTests(unittest.TestCase):
                 "audioreach-graphmgr/ipc/DBus/agm_server/src/agm_server_wrapper_dbus.cpp",
                 "audioreach-graphmgr/plugins/alsalib/src/agm_io_plugin.c",
                 "audioreach-graphmgr/service/src/agm.c",
+                "audioreach-graphmgr/service/src/device.c",
                 "audioreach-graphmgr/plugins/tinyalsa/test/Makefile.am",
             ]
             for rel in ar_files:
@@ -195,6 +196,8 @@ class RyuArchAudioPkgTests(unittest.TestCase):
             self.assertIn("aif_obj->state = AIF_OPEN;", (work / "audioreach-graphmgr/service/src/session_obj.c").read_text())
             self.assertNotIn("Ensure the filename is within /data directory",
                              (work / "audioreach-graphmgr/plugins/tinyalsa/test/agmplay.c").read_text())
+            self.assertNotIn("mixer_get_ctl_by_name_and_device",
+                             (work / "audioreach-graphmgr/service/src/device.c").read_text())
 
             # Test hexagonrpc patches cleanly.
             hrpc_work = work / "hexagonrpc/hexagonrpcd"

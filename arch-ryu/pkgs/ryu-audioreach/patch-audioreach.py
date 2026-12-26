@@ -201,6 +201,18 @@ def patch_graphmgr(gm: Path) -> None:
     t = t.replace("root_etc_SCRIPTS", "#root_etc_SCRIPTS").replace("\tchmod go-x", "#\tchmod go-x")
     makefile_am.write_text(t)
 
+    # 7. tinyalsa v2.0.0 lacks mixer_get_ctl_by_name_and_device (present only in
+    #    Android's newer tinyalsa_new fork). Fall back to mixer_get_ctl_by_name.
+    replace_once(
+        gm / "service/src/device.c",
+        '        ctl = mixer_get_ctl_by_name_and_device(mixer, (dev_obj->hw_ep_info.dir == AUDIO_OUTPUT) ?\n'
+        '                    "Playback Channel Map" : "Capture Channel Map", dev_obj->pcm_id);',
+        '        /* Fall back to lookup by control name for tinyalsa v2.0.0. */\n'
+        '        ctl = mixer_get_ctl_by_name(mixer, (dev_obj->hw_ep_info.dir == AUDIO_OUTPUT) ?\n'
+        '                    "Playback Channel Map" : "Capture Channel Map");',
+        "device.c tinyalsa v2 mixer fallback",
+    )
+
 
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
