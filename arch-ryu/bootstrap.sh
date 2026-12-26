@@ -61,7 +61,7 @@ cleanup_outer() {
     if [[ -d $TMP_ROOT ]]; then
         chmod -R u+w "$TMP_ROOT" 2>/dev/null || true
         rm -rf "$TMP_ROOT" 2>/dev/null || \
-            unshare --user --map-auto bash -c 'chmod -R u+w "$1" 2>/dev/null || true; rm -rf "$1"' _ "$TMP_ROOT" 2>/dev/null || true
+            unshare --user --map-user=0 --map-group=0 --map-auto bash -c 'chmod -R u+w "$1" 2>/dev/null || true; rm -rf "$1"' _ "$TMP_ROOT" 2>/dev/null || true
     fi
 }
 trap cleanup_outer EXIT
@@ -80,7 +80,7 @@ fi
 verify_tarball "$TARBALL" "$SIG"
 
 export ARCH_CUSTOMIZE_HOOK=1
-unshare --user --map-auto --mount --pid --fork --mount-proc bash -euo pipefail -c '
+unshare --user --map-user=0 --map-group=0 --map-auto --mount --pid --fork --mount-proc bash -euo pipefail -c '
     stage=$1 inputs=$2 tarball=$3 max_bytes=$4
     cleanup() {
         umount -l "$stage/sys" "$stage/proc" "$stage/dev" 2>/dev/null || true
