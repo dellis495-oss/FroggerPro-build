@@ -31,6 +31,7 @@ class RyuArchTests(unittest.TestCase):
             "arch-ryu/inputs.sh",
             "arch-ryu/customize.sh",
             "arch-ryu/bootstrap.sh",
+            "arch-ryu/pkgs/build-ryu-pkgs.sh",
             "arch-ryu/kwin-probe.sh",
             "arch-ryu/froggerpro-backlight-kick",
             "arch-ryu/ryu-usb-ncm",
@@ -171,7 +172,7 @@ class RyuArchTests(unittest.TestCase):
             for line in (ARCH / "packages").read_text().splitlines()
             if line.strip() and not line.strip().startswith("#")
         }
-        for pkg in ("alsa-utils", "usbutils", "rsync"):
+        for pkg in ("alsa-utils", "usbutils", "rsync", "iproute2", "procps-ng"):
             self.assertIn(pkg, pkgs)
         bt_attach = (FB / "nethunter-ryu/hw/rootfs/usr/libexec/ryu-bt-attach").read_text()
         self.assertIn("command -v hciconfig", bt_attach)
@@ -308,6 +309,203 @@ class RyuArchTests(unittest.TestCase):
                                  env=env, capture_output=True, text=True)
             self.assertEqual(cal.returncode, 0, cal.stderr)
             self.assertIn("calibration inputs OK", cal.stdout)
+
+    def test_build_ryu_pkgs_check_and_order(self):
+        script = ARCH / "pkgs/build-ryu-pkgs.sh"
+        self.assertTrue(os.access(script, os.X_OK))
+        expected_pkgs = (
+            "qrtr",
+            "rmtfs",
+            "tqftpserv",
+            "pd-mapper",
+            "ryu-hexagonrpcd",
+            "ryu-audioreach",
+            "libssc",
+            "iio-sensor-proxy-ssc",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            pkgs_dir = t / "pkgs"
+            for pkg in expected_pkgs:
+                d = pkgs_dir / pkg
+                d.mkdir(parents=True)
+                (d / "PKGBUILD").write_text(f"pkgname={pkg}\npkgver=1.0\npkgrel=1\narch=('aarch64')\n")
+            repo_dir = t / "nonexistent-repo"
+            env = {**os.environ, "RYU_PKGS_DIR": str(pkgs_dir), "RYU_ARCH_REPO": str(repo_dir)}
+            r = subprocess.run(["bash", str(script), "--check"], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertIn("Check passed (read-only)", r.stdout)
+            # Dependency order appears in output.
+            positions = [r.stdout.index(f"  - {p}") for p in expected_pkgs]
+            self.assertEqual(positions, sorted(positions))
+            # Strictly read-only: must not create RYU_ARCH_REPO.
+            self.assertFalse(repo_dir.exists())
+            # --only selects a single package and rejects unknown names.
+            only = subprocess.run(["bash", str(script), "--check", "--only", "rmtfs"],
+                                  env=env, capture_output=True, text=True)
+            self.assertEqual(only.returncode, 0, only.stderr + only.stdout)
+            self.assertIn("local dep: qrtr", only.stdout)
+            bad = subprocess.run(["bash", str(script), "--check", "--only", "nope"],
+                                 env=env, capture_output=True, text=True)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("unknown package", bad.stderr)
+            # --sign without RYU_GPG_KEY fails cleanly in --check.
+            sign_env = {k: v for k, v in env.items() if k != "RYU_GPG_KEY"}
+            no_key = subprocess.run(["bash", str(script), "--check", "--sign"],
+                                    env=sign_env, capture_output=True, text=True)
+            self.assertNotEqual(no_key.returncode, 0)
+            self.assertIn("RYU_GPG_KEY", no_key.stdout)
+
+    def test_inputs_wait_agm_and_ryu_arch_repo(self):
+        inputs_text = (ARCH / "inputs.sh").read_text()
+        self.assertIn("etc/systemd/user/pipewire.service.d/60-ryu-wait-agm.conf", inputs_text)
+        self.assertTrue((FB / "nethunter-ryu/hw/rootfs/etc/systemd/user/pipewire.service.d/60-ryu-wait-agm.conf").is_file())
+        self.assertIn("RYU_ARCH_REPO=${RYU_ARCH_REPO:-$FB/local-builds/ryu-arch-repo}", inputs_text)
+        self.assertIn("RYU_ARCH_REQUIRE_STEP6", inputs_text)
+
+        # Build minimal stubs so inputs.sh --check executes end-to-end.
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            kver = "6.6.test"
+            top, linux, hw, dev = t / "top", t / "linux", t / "hw", t / "dev"
+            for rel in (
+                "device/nothing/FroggerPro/branding/kaeru-emblem-512.png",
+                "device/nothing/FroggerPro/branding/kaeru-wallpaper-1260x2800.jpg",
+                "device/nothing/FroggerPro/branding/icons/mipmap-xxxhdpi/ic_launcher.png",
+            ):
+                p = top / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("x")
+            for rel in (
+                "ryu-linux-base/install.sh",
+                "ryu-linux-base/apps/ryu-control.py",
+                "ryu-linux-base/apps/ryuheart_core.py",
+                "ryu-linux-base/apps/kaeru-osint-linux.py",
+                "ryu-linux-base/bin",
+                "ryu-linux-base/etc",
+                "ryu-linux-base/systemd",
+                "ryu-linux-base/share",
+            ):
+                p = linux / rel
+                if p.suffix:
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text("x")
+                else:
+                    p.mkdir(parents=True, exist_ok=True)
+            for rel in (
+                f"usr/lib/modules/{kver}",
+                "usr/lib/firmware",
+            ):
+                (hw / rel).mkdir(parents=True, exist_ok=True)
+            for rel in (
+                "usr/bin/qbootctl",
+                "usr/lib/ld-musl-aarch64.so.1",
+                "usr/sbin/msm-firmware-loader.sh",
+                "usr/sbin/msm-firmware-loader-unpack.sh",
+                "usr/lib/systemd/system/msm-firmware-loader.service",
+                "usr/lib/systemd/system/msm-firmware-loader-unpack.service",
+            ):
+                p = hw / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("x")
+            for rel in (
+                "froggerpro-wifi-init",
+                "ryu-adsp",
+                "froggerpro-wifi.service",
+                "ryu-adsp.service",
+                "90-froggerpro-modules.conf",
+                "99-ryu-mdp.rules",
+                "org.froggerpro.bootandroid.desktop",
+            ):
+                p = dev / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("x")
+
+            missing_repo = t / "missing-repo"
+            base_env = {
+                **os.environ,
+                "TOP": str(top),
+                "LINUX": str(linux),
+                "HW": str(hw),
+                "DEVICE": str(dev),
+                "KVER": kver,
+                "SLOTB_HW": str(t / "no-slotb-hw"),
+                "RYU_ARCH_REPO": str(missing_repo),
+                "RYU_ARCH_REQUIRE_CALIBRATION": "0",
+            }
+            # Missing repo is allowed with a note when RYU_ARCH_REQUIRE_STEP6=0.
+            ok_missing = subprocess.run(
+                ["bash", str(ARCH / "inputs.sh"), str(ARCH), "--check"],
+                env={**base_env, "RYU_ARCH_REQUIRE_STEP6": "0"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(ok_missing.returncode, 0, ok_missing.stderr)
+            self.assertIn("without Step-6 packages", ok_missing.stderr)
+
+            # Missing repo fails cleanly when RYU_ARCH_REQUIRE_STEP6=1.
+            fail_missing = subprocess.run(
+                ["bash", str(ARCH / "inputs.sh"), str(ARCH), "--check"],
+                env={**base_env, "RYU_ARCH_REQUIRE_STEP6": "1"},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(fail_missing.returncode, 0)
+            self.assertIn("Missing Step-6 local package repo", fail_missing.stderr)
+
+            # Valid repo with SHA256SUMS passes; tampered repo fails.
+            repo = t / "repo"
+            repo.mkdir()
+            (repo / "ryu.db.tar.gz").write_bytes(b"db")
+            (repo / "qrtr-1.0-1-aarch64.pkg.tar.zst").write_bytes(b"pkg")
+            sums = subprocess.check_output(
+                ["sha256sum", "ryu.db.tar.gz", "qrtr-1.0-1-aarch64.pkg.tar.zst"],
+                cwd=repo, text=True,
+            )
+            (repo / "SHA256SUMS").write_text(sums)
+            ok_repo = subprocess.run(
+                ["bash", str(ARCH / "inputs.sh"), str(ARCH), "--check"],
+                env={**base_env, "RYU_ARCH_REPO": str(repo), "RYU_ARCH_REQUIRE_STEP6": "1"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(ok_repo.returncode, 0, ok_repo.stderr)
+            (repo / "qrtr-1.0-1-aarch64.pkg.tar.zst").write_bytes(b"tampered")
+            bad_repo = subprocess.run(
+                ["bash", str(ARCH / "inputs.sh"), str(ARCH), "--check"],
+                env={**base_env, "RYU_ARCH_REPO": str(repo), "RYU_ARCH_REQUIRE_STEP6": "1"},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(bad_repo.returncode, 0)
+            self.assertIn("SHA256SUMS verification failed", bad_repo.stderr)
+
+    def test_customize_step6_wiring(self):
+        customize = (ARCH / "customize.sh").read_text()
+        for expected in (
+            "[ryu-local]",
+            "SigLevel = Optional TrustAll",
+            "Server = file:///tmp/ryukaeru-input/ryu-repo",
+            "pacman -Rdd --noconfirm iio-sensor-proxy",
+            "ryu-local.db*",
+            'mv -f "$RYU_PACMAN_CONF_BACKUP" "$r/etc/pacman.conf"',
+            "etc/dbus-1/system.d/org.Qti.AgmService.conf",
+            "etc/dbus-1/system.d/90-ryu-modemmanager.conf",
+            'ln -sfn /run/msm-firmware-loader/mnt/modem_b/image/modem_pr "$r/usr/lib/firmware/modem_pr"',
+            'ln -sfn /run/msm-firmware-loader/mnt/dsp_b "$r/var/lib/ryu-audio/dsproot/dsp"',
+            'ln -sfn /etc/acdbdata "$r/var/lib/ryu-audio/dsproot/acdb"',
+            "/etc/ryu-pd-path",
+            "/etc/systemd/system/pd-mapper.service.d/froggerpro.conf",
+            "BindReadOnlyPaths=/etc/ryu-pd-path:/sys/module/firmware_class/parameters/path",
+            "iio-sensor-proxy.service.d/90-froggerpro.conf",
+            "ryu-audiopd.service ryu-agm.service ryu-adsp-recovery.service",
+            "systemctl --root=\"$r\" --global enable ryu-call-audio.service",
+            "ryu-modem.service ryu-mobile-data-watch.service ryu-modem-ready.service",
+            "systemctl --root=\"$r\" add-wants sysinit.target hexagonrpcd.service",
+            "systemctl --root=\"$r\" enable iio-sensor-proxy.service",
+            "61-froggerpro-accel-mount.rules",
+            'SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp-secure", ENV{ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, 1"',
+            "systemd-sysusers",
+            "chown -R fastrpc:fastrpc /var/lib/droid-juicer/sensors",
+            "qrtr-ns.service",
+        ):
+            self.assertIn(expected, customize)
 
 
 if __name__ == "__main__":

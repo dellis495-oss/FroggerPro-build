@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# Native Arch Linux ARM build of the FroggerPro AudioReach stack into /usr/local.
+# Builds without Debian android-lib* packages: both audioreach-graphservices and
+# audioreach-graphmgr guard all cutils/log includes behind --with-cutils=no and
+# --with-syslog. Only the 37-line FroggerPro 6.6 UAPI linux/msm_audio.h header
+# is supplied via --with-sanitized-headers.
+# TinyALSA v2.0.0 is built from source into /usr/local/lib with plugin support
+# enabled because tinyalsa is not packaged in official Arch Linux ARM repos.
+
+pkgname=ryu-audioreach
+pkgver=1.1.1
+pkgrel=1
+pkgdesc='FroggerPro AudioReach graph services, AGM D-Bus server, ALSA/TinyALSA plugins, and voice-call helper'
+arch=('aarch64')
+url='https://github.com/AudioReach/audioreach-graphmgr'
+license=('BSD-3-Clause' 'GPL-3.0-only' 'LGPL-2.1-or-later')
+depends=('glibc' 'gcc-libs' 'glib2' 'dbus' 'expat' 'alsa-lib' 'alsa-utils')
+makedepends=('autoconf' 'automake' 'libtool' 'make' 'gcc' 'pkgconf' 'git' 'python' 'linux-api-headers')
+install=ryu-audioreach.install
+
+_tinyalsa_tag=v2.0.0
+_gs_commit=49cabef6adee2939530591220537d563519866dc
+_conf_commit=755b59c1f07219b1b5a07ff97b3921c5673d8460
+_gm_commit=5070609de4a1e9befce0bc079906657724cfc6db
+
+source=(
+    "tinyalsa::git+https://github.com/tinyalsa/tinyalsa.git#tag=${_tinyalsa_tag}"
+    "audioreach-graphservices::git+https://github.com/AudioReach/audioreach-graphservices.git#commit=${_gs_commit}"
+    "audioreach-conf::git+https://github.com/AudioReach/audioreach-conf.git#commit=${_conf_commit}"
+    "audioreach-graphmgr::git+https://github.com/AudioReach/audioreach-graphmgr.git#commit=${_gm_commit}"
+    'patch-audioreach.py'
+    'msm_audio.h'
+    'ryu-agm-route.c'
+    'ryu-voice.c'
+    'ryu-audioreach.conf'
+)
+sha256sums=(
+    'SKIP'
+    'SKIP'
+    'SKIP'
+    'SKIP'
+    'e644d7805fbb0f74db60b60eb959a0c64da72550cd99defd96c5af84137d5658'
+    '2a4734576a3697e1540e59c409c1d5dde615fbcbf428a40b12c01a1ad7c97c66'
+    'bcc99fb563d93fd614f02f895a4c4006ac1faea6e326354ef4cd11479b6a748b'
+    '97f31b11192dbf96215d5afff28223dd9fabfb2d7f0a2f1baf5d48a8327aadd6'
+    'f283a326962a77447bcb562fe2c4a81ca556ae2ffaacc35375207fd378574ccd'
+)
+
+prepare() {
+    mkdir -p "$srcdir/sanitized-headers/linux"
+    install -m 644 "$srcdir/msm_audio.h" "$srcdir/sanitized-headers/linux/msm_audio.h"
+
+    cp "$srcdir/ryu-agm-route.c" "$srcdir/ryu-voice.c" \
+        "$srcdir/audioreach-graphmgr/plugins/tinyalsa/test/"
+
+    python3 "$srcdir/patch-audioreach.py" "$srcdir"
+}
+
+build() {
+    local _p=/usr/local
+    local _stage="$srcdir/stage"
+    local _cpp="-I$_stage$_p/include"
+    local _ldf="-L$_stage$_p/lib -Wl,-rpath,$_p/lib -Wl,-rpath-link,$_stage$_p/lib"
+    local _cflags="${CFLAGS:-} -Wno-error=incompatible-pointer-types"
+
+    rm -rf "$_stage"
+    mkdir -p "$_stage"
+
+    export PKG_CONFIG_PATH="$_stage$_p/lib/pkgconfig"
+
+    _stage_pc() {
+        find "$_stage" -name '*.pc' -exec sed -i "s|^prefix=$_p\$|prefix=$_stage$_p|" {} +
+    }
+
+    # 1. TinyALSA 2.0 with plugin support (not in official Arch Linux ARM repos).
+    make -C "$srcdir/tinyalsa" \
+        PREFIX="$_p" \
+        CFLAGS="$_cflags -fPIC -DTINYALSA_USES_PLUGINS" \
+        all
+    make -C "$srcdir/tinyalsa" \
+        PREFIX="$_p" \
+        DESTDIR="$_stage" \
+        install
+    find "$_stage" -name '*.la' -delete
+    _stage_pc
+
+    # 2. AudioReach graph services (pure Linux: --with-cutils=no --with-syslog).
+    cd "$srcdir/audioreach-graphservices"
+    autoreconf -fi
+    ./configure \
+        --prefix="$_p" \
+        --libdir="$_p/lib" \
+        --with-qcom \
+        --with-syslog \
+        --with-glib \
+        --with-dummy_diag \
+        --with-audio_dma_support \
+        --with-cutils=no \
+        --with-sanitized-headers="$srcdir/sanitized-headers" \
+        CFLAGS="$_cflags" \
+        CPPFLAGS="$_cpp" \
+        LDFLAGS="$_ldf"
+    make -j"$(nproc)"
+    make install DESTDIR="$_stage"
+    find "$_stage" -name '*.la' -delete
+    _stage_pc
+
+    # 3. kvh2xml headers.
+    cd "$srcdir/audioreach-conf/qcom"
+    autoreconf -fi
+    ./configure --prefix="$_p" --libdir="$_p/lib"
+    make -j"$(nproc)"
+    make install DESTDIR="$_stage"
+    _stage_pc
+
+    # 4. AudioReach graph manager (AGM D-Bus server, ALSA plugin, tinyalsa plugins,
+    #    agmplay, agmcap, ryu-agm-route, ryu-voice).
+    cd "$srcdir/audioreach-graphmgr"
+    autoreconf -fi
+    ./configure \
+        --prefix="$_p" \
+        --libdir="$_p/lib" \
+        --with-syslog \
+        --with-glib \
+        --with-ipc_dbus \
+        --with-cutils=no \
+        --with-use_default_acdb_path \
+        --enable-alsalib \
+        CFLAGS="$_cflags" \
+        CPPFLAGS="$_cpp" \
+        LDFLAGS="$_ldf"
+    make -j"$(nproc)"
+    make install DESTDIR="$_stage"
+    find "$_stage" -name '*.la' -delete
+}
+
+package() {
+    local _p=/usr/local
+    local _stage="$srcdir/stage"
+
+    # Restore installed prefixes in pkg-config files before copying to $pkgdir.
+    find "$_stage" -name '*.pc' -exec sed -i "s|^prefix=$_stage$_p\$|prefix=$_p|" {} +
+
+    install -d "$pkgdir$_p"
+    cp -a "$_stage$_p/." "$pkgdir$_p/"
+
+    # Arch does not include /usr/local/lib in ld.so.conf by default.
+    install -Dm 644 "$srcdir/ryu-audioreach.conf" \
+        "$pkgdir/etc/ld.so.conf.d/ryu-audioreach.conf"
+}

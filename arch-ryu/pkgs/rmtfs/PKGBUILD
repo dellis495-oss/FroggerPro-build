@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# Maintainer: ReapinOnline <reaper@reapingonline.org>
+
+pkgname=rmtfs
+pkgver=1.3
+pkgrel=1
+pkgdesc='Qualcomm Remote Filesystem Service implementation for Linux'
+arch=('aarch64')
+url='https://github.com/linux-msm/rmtfs'
+license=('BSD-3-Clause')
+depends=('glibc' 'qrtr' 'systemd-libs')
+makedepends=('systemd')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('4b6c398806a1046e2256a685d592833de0f37b7245b8adc4797e1791f0e117ee')
+
+build() {
+    cd "${pkgname}-${pkgver}"
+    make \
+        prefix=/usr \
+        bindir=/usr/bin \
+        servicedir=/usr/lib/systemd/system
+}
+
+package() {
+    cd "${pkgname}-${pkgver}"
+    make \
+        DESTDIR="${pkgdir}" \
+        prefix=/usr \
+        bindir=/usr/bin \
+        servicedir=/usr/lib/systemd/system \
+        install
+    # Ensure binary and systemd unit live at the paths expected by FroggerPro drop-ins:
+    #   rmtfs.service.d/froggerpro.conf        (ExecStart=/usr/bin/rmtfs -r -P)
+    #   rmtfs.service.d/zz-ryu-modem-ready.conf
+    if [[ -d "${pkgdir}/lib/systemd/system" ]]; then
+        install -d "${pkgdir}/usr/lib/systemd/system"
+        mv "${pkgdir}/lib/systemd/system/"* "${pkgdir}/usr/lib/systemd/system/"
+        rmdir -p --ignore-fail-on-non-empty "${pkgdir}/lib/systemd/system"
+    fi
+    test -x "${pkgdir}/usr/bin/rmtfs"
+    test -f "${pkgdir}/usr/lib/systemd/system/rmtfs.service"
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

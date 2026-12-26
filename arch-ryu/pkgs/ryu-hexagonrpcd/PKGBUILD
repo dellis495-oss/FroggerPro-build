@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# Native Arch Linux ARM build of linux-msm/hexagonrpc with the FroggerPro -a
+# static audio PD patch and listener.c keep-serving patch.
+# Installs hexagonrpcd to /usr/local/bin/hexagonrpcd (matching ryu-audiopd.service),
+# symlinks /usr/bin/hexagonrpcd -> /usr/local/bin/hexagonrpcd, and ships
+# /usr/lib/systemd/system/hexagonrpcd.service (matching hexagonrpcd.service.d/froggerpro.conf).
+
+pkgname=ryu-hexagonrpcd
+pkgver=0.5.0
+pkgrel=1
+pkgdesc='FastRPC daemon (hexagonrpcd) with FroggerPro static audio PD (-a) and keep-serving patches'
+arch=('aarch64')
+url='https://github.com/linux-msm/hexagonrpc'
+license=('GPL-3.0-or-later')
+depends=('glibc')
+makedepends=('meson' 'ninja' 'gcc' 'git' 'python' 'linux-api-headers')
+provides=('hexagonrpc' 'hexagonrpcd')
+conflicts=('hexagonrpc' 'hexagonrpcd')
+install=ryu-hexagonrpcd.install
+
+_commit=3702396f3ef64a9e56af3aabc4d926f7007dd7ea
+
+source=(
+    "hexagonrpc::git+https://github.com/linux-msm/hexagonrpc.git#commit=${_commit}"
+    'hexagonrpcd-audiopd-patch.py'
+    'hexagonrpcd-listener-keep-serving.patch'
+    'hexagonrpcd.service'
+    'hexagonrpcd.sysusers'
+    'ryu-hexagonrpcd.conf'
+)
+sha256sums=(
+    'SKIP'
+    '4b768ff1aad8801b9bb180b8cf8a7fb77442139a5a5cd36edd8eb2d3f0d714e1'
+    'acfc7c4a2484b529901aec0a2fb33200ad31556c2cab8e18f10483403d34abf0'
+    '3faa1310847618d34c536fca019ea92597be579e21063b497ec353a884c6dd8a'
+    '1905afed1c5f1ff351db119162d4a22daca4f59c7535a3907ce51fd850a072f4'
+    'f283a326962a77447bcb562fe2c4a81ca556ae2ffaacc35375207fd378574ccd'
+)
+
+prepare() {
+    python3 "$srcdir/hexagonrpcd-audiopd-patch.py" "$srcdir/hexagonrpc"
+    patch -Np1 -d "$srcdir/hexagonrpc" -i "$srcdir/hexagonrpcd-listener-keep-serving.patch"
+}
+
+build() {
+    meson setup "$srcdir/hexagonrpc/build" "$srcdir/hexagonrpc" \
+        --prefix=/usr/local \
+        --libdir=lib \
+        --buildtype=plain
+    ninja -C "$srcdir/hexagonrpc/build"
+}
+
+package() {
+    DESTDIR="$pkgdir" ninja -C "$srcdir/hexagonrpc/build" install
+
+    install -d "$pkgdir/usr/bin"
+    ln -sfn /usr/local/bin/hexagonrpcd "$pkgdir/usr/bin/hexagonrpcd"
+
+    install -Dm 644 "$srcdir/hexagonrpcd.service" \
+        "$pkgdir/usr/lib/systemd/system/hexagonrpcd.service"
+    install -Dm 644 "$srcdir/hexagonrpcd.sysusers" \
+        "$pkgdir/usr/lib/sysusers.d/hexagonrpcd.conf"
+    install -Dm 644 "$srcdir/ryu-hexagonrpcd.conf" \
+        "$pkgdir/etc/ld.so.conf.d/ryu-hexagonrpcd.conf"
+}

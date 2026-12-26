@@ -1,0 +1,15 @@
+[Unit]
+Description=FastRPC daemon for Qualcomm DSPs (sensorspd)
+After=local-fs.target
+
+[Service]
+Environment=hexagonrpcd_device=/dev/fastrpc-adsp
+Environment=hexagonrpcd_dsp=adsp
+ExecStart=/usr/bin/hexagonrpcd -s -f ${hexagonrpcd_device} -d ${hexagonrpcd_dsp}
+Restart=always
+RestartSec=3
+User=fastrpc
+Group=fastrpc
+
+[Install]
+WantedBy=multi-user.target

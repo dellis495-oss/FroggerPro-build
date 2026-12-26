@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# Maintainer: ReapinOnline <reaper@reapingonline.org>
+
+pkgname=tqftpserv
+pkgver=1.2
+pkgrel=1
+pkgdesc='Trivial File Transfer Protocol server over AF_QIPCRTR (QRTR)'
+arch=('aarch64')
+url='https://github.com/linux-msm/tqftpserv'
+license=('BSD-3-Clause')
+depends=('glibc' 'qrtr' 'zstd')
+makedepends=('meson' 'ninja' 'pkgconf' 'systemd')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+# Upstream publishes no detached checksum manifest; pin via updpkgsums on first online build.
+sha256sums=('SKIP')
+
+build() {
+    meson setup "${pkgname}-${pkgver}" build \
+        --prefix=/usr \
+        --libdir=lib \
+        --sbindir=bin \
+        --buildtype=plain \
+        -Dsystemd-unit-prefix=/usr/lib/systemd/system
+    meson compile -C build
+}
+
+package() {
+    meson install -C build --destdir "${pkgdir}"
+    # Ensure systemd unit lives under /usr/lib/systemd/system for compatibility with
+    # tqftpserv.service.d/froggerpro.conf and Arch's merged-/usr packaging rules.
+    if [[ -d "${pkgdir}/lib/systemd/system" ]]; then
+        install -d "${pkgdir}/usr/lib/systemd/system"
+        mv "${pkgdir}/lib/systemd/system/"* "${pkgdir}/usr/lib/systemd/system/"
+        rmdir -p --ignore-fail-on-non-empty "${pkgdir}/lib/systemd/system"
+    fi
+    test -x "${pkgdir}/usr/bin/tqftpserv"
+    test -f "${pkgdir}/usr/lib/systemd/system/tqftpserv.service"
+    install -Dm644 "${pkgname}-${pkgver}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

@@ -55,7 +55,22 @@ if grep -q '^CheckSpace$' "$r/etc/pacman.conf"; then
     sed -i 's/^CheckSpace$/#CheckSpace/' "$r/etc/pacman.conf"
 fi
 readarray -t PKGS < <(grep -vE '^\s*(#|$)' "$WORK/packages")
-chroot "$r" /bin/bash -eu <<GUEST
+HAS_RYU_REPO=0
+RYU_PACMAN_CONF_BACKUP=""
+if [[ -r $WORK/ryu-repo/ryu.db.tar.gz ]]; then
+    HAS_RYU_REPO=1
+    RYU_PACMAN_CONF_BACKUP=$(mktemp)
+    cp -a "$r/etc/pacman.conf" "$RYU_PACMAN_CONF_BACKUP"
+    # Build-time only: shipped /etc/pacman.conf remains signed-only (no [ryu-local]).
+    cat >> "$r/etc/pacman.conf" <<'LOCALREPO'
+
+[ryu-local]
+SigLevel = Optional TrustAll
+Server = file:///tmp/ryukaeru-input/ryu-repo
+LOCALREPO
+fi
+chroot_status=0
+chroot "$r" /bin/bash -eu <<GUEST || chroot_status=$?
 pacman-key --init
 pacman-key --populate archlinuxarm
 # Remove ALARM kernel, linux-firmware*, and mkinitcpio before -Syu.
@@ -67,11 +82,29 @@ fi
 # only at build time; the shipped /etc/pacman.conf keeps only DisableSandboxFilesystem.
 pacman -Syu --noconfirm --disable-sandbox
 pacman -S --noconfirm --needed --disable-sandbox ${PKGS[*]}
+if [[ $HAS_RYU_REPO == 1 ]]; then
+    pacman -Sy --noconfirm --disable-sandbox
+    mapfile -t step6_pkgs < <(pacman -Slq ryu-local 2>/dev/null || true)
+    if (( \${#step6_pkgs[@]} > 0 )); then
+        # iio-sensor-proxy-ssc replaces stock iio-sensor-proxy cleanly without conflict prompts.
+        if printf '%s\n' "\${step6_pkgs[@]}" | grep -qx 'iio-sensor-proxy-ssc' && pacman -Qq iio-sensor-proxy >/dev/null 2>&1; then
+            pacman -Rdd --noconfirm iio-sensor-proxy
+        fi
+        pacman -S --noconfirm --needed --disable-sandbox "\${step6_pkgs[@]/#/ryu-local/}"
+    fi
+fi
 pacman -Scc --noconfirm
 # Remove build-time keyring so no shared private key ships in the image;
 # ryu-firstboot.service generates a unique per-phone keyring on first start.
 rm -rf /etc/pacman.d/gnupg
 GUEST
+if [[ $HAS_RYU_REPO == 1 ]]; then
+    mv -f "$RYU_PACMAN_CONF_BACKUP" "$r/etc/pacman.conf"
+    rm -f "$r"/var/lib/pacman/sync/ryu-local.db* "$r"/var/lib/pacman/sync/ryu-local.files*
+fi
+if (( chroot_status != 0 )); then
+    exit "$chroot_status"
+fi
 if [[ $CHECKSPACE_WAS_ON == 1 ]]; then
     sed -i 's/^#CheckSpace$/CheckSpace/' "$r/etc/pacman.conf"
 fi
@@ -122,6 +155,37 @@ if [[ -d $WORK/calibration ]]; then
     cp -a --no-preserve=ownership "$WORK/calibration/." "$r/"
 fi
 
+# Ensure sysusers (e.g., fastrpc from ryu-hexagonrpcd) exist, then give hexagonrpcd
+# read/write ownership of the SSC sensor registry.
+if [[ -f $r/usr/lib/sysusers.d/hexagonrpcd.conf ]]; then
+    chroot "$r" systemd-sysusers 2>/dev/null || systemd-sysusers --root="$r" 2>/dev/null || true
+fi
+chroot "$r" /bin/sh -eu -c 'if getent passwd fastrpc >/dev/null && [ -d /var/lib/droid-juicer/sensors ]; then chown -R fastrpc:fastrpc /var/lib/droid-juicer/sensors; fi'
+
+# FroggerPro D-Bus user policy substitution, runtime firmware/DSP symlinks, and pd-mapper path override.
+if [[ -f $r/etc/dbus-1/system.d/org.Qti.AgmService.conf ]]; then
+    sed -i "s/<policy user=\"ryu\">/<policy user=\"$LINUX_USER\">/;s/ryu by name too/$LINUX_USER by name too/" \
+        "$r/etc/dbus-1/system.d/org.Qti.AgmService.conf"
+fi
+if [[ -f $r/etc/dbus-1/system.d/90-ryu-modemmanager.conf ]]; then
+    sed -i "s/<policy user=\"ryu\">/<policy user=\"$LINUX_USER\">/" \
+        "$r/etc/dbus-1/system.d/90-ryu-modemmanager.conf"
+fi
+install -d "$r/usr/lib/firmware" "$r/var/lib/ryu-audio/dsproot"
+ln -sfn /run/msm-firmware-loader/mnt/modem_b/image/modem_pr "$r/usr/lib/firmware/modem_pr"
+ln -sfn /run/msm-firmware-loader/mnt/dsp_b "$r/var/lib/ryu-audio/dsproot/dsp"
+ln -sfn /etc/acdbdata "$r/var/lib/ryu-audio/dsproot/acdb"
+install -d "$r/etc/systemd/system/pd-mapper.service.d"
+printf '/run/msm-firmware-loader/target\n' > "$r/etc/ryu-pd-path"
+cat > "$r/etc/systemd/system/pd-mapper.service.d/froggerpro.conf" <<'PD'
+[Unit]
+After=msm-firmware-loader.service msm-firmware-loader-unpack.service
+Wants=msm-firmware-loader.service msm-firmware-loader-unpack.service
+
+[Service]
+BindReadOnlyPaths=/etc/ryu-pd-path:/sys/module/firmware_class/parameters/path
+PD
+
 # Device-specific Wi-Fi, ADSP, modules, MDP PM, accelerometer, Plasma Mobile session.
 # Keep hw-overlay's usr/libexec/froggerpro-switch-android (uses ryu-slotctl); do not overwrite it.
 for name in froggerpro-wifi-init ryu-adsp; do
@@ -133,6 +197,10 @@ done
 copy "$DEVICE/90-froggerpro-modules.conf" usr/lib/modules-load.d/90-froggerpro.conf
 copy "$DEVICE/99-ryu-mdp.rules" usr/lib/udev/rules.d/99-ryu-mdp.rules
 copy "$WORK/99-ryu-accel.rules" usr/lib/udev/rules.d/99-ryu-accel.rules
+# The SSC accelerometer is mounted rotated 180 degrees relative to the panel.
+install -Dm644 /dev/stdin "$r/usr/lib/udev/rules.d/61-froggerpro-accel-mount.rules" <<'ACCEL'
+SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp-secure", ENV{ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, 1"
+ACCEL
 copy "$DEVICE/org.froggerpro.bootandroid.desktop" usr/share/applications/org.froggerpro.bootandroid.desktop
 copy "$WORK/froggerpro-display-setup" usr/libexec/froggerpro-display-setup 755
 copy "$WORK/froggerpro-display-setup.service" usr/lib/systemd/system/froggerpro-display-setup.service
@@ -163,10 +231,14 @@ copy "$WORK/roles/ryu-role-install" usr/bin/ryu-role-install 755
 install -d "$r/usr/share/ryu-roles"
 install -m 644 "$WORK"/roles/*.list "$r/usr/share/ryu-roles/"
 
-# Without user namespaces: UPower PrivateUsers=no and Podman host PID/no pids limit.
+# Without user namespaces: UPower / iio-sensor-proxy PrivateUsers=no and Podman host PID/no pids limit.
 if [[ ${KERNEL_NS:-0} == 0 ]]; then
     install -d "$r/etc/systemd/system/upower.service.d" "$r/etc/containers/containers.conf.d"
     printf '[Service]\nPrivateUsers=no\n' > "$r/etc/systemd/system/upower.service.d/90-froggerpro.conf"
+    if [[ -e $r/usr/lib/systemd/system/iio-sensor-proxy.service || -e $r/etc/systemd/system/iio-sensor-proxy.service ]]; then
+        install -d "$r/etc/systemd/system/iio-sensor-proxy.service.d"
+        printf '[Service]\nPrivateUsers=no\n' > "$r/etc/systemd/system/iio-sensor-proxy.service.d/90-froggerpro.conf"
+    fi
     cat > "$r/etc/containers/containers.conf.d/50-froggerpro.conf" <<'CONTAINERS'
 [containers]
 pidns = "host"
@@ -253,7 +325,9 @@ done
 rm -rf -- "$WORK"
 
 # Keep SSH and server units off by default, and disable systemd-networkd so NetworkManager owns interfaces.
+# Keep qrtr-ns.service disabled because the FroggerPro 6.6 kernel provides in-kernel QRTR NS.
 for unit in sshd.service sshd.socket avahi-daemon.service avahi-daemon.socket cups.service \
+            qrtr-ns.service \
             systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service; do
     systemctl --root="$r" disable "$unit" 2>/dev/null || true
 done
@@ -269,17 +343,39 @@ systemctl --root="$r" enable \
     ryu-ids.timer ryu-posture.service ryu-shared-shutdown.service \
     ryu-bt.service ryu-haptics.service \
     ryu-cpu-governor.service ryu-mark-boot-successful.service ryu-reboot-marker.service
-# Enable Step-6 modem daemons only when their Arch packages are present.
+# Enable Step-6 AudioReach / Call Audio units only when their binaries are installed.
+if [[ ( -x $r/usr/local/bin/agm_server || -x $r/usr/bin/agm_server ) && \
+      ( -x $r/usr/local/bin/hexagonrpcd || -x $r/usr/bin/hexagonrpcd ) ]]; then
+    for unit in ryu-audiopd.service ryu-agm.service ryu-adsp-recovery.service; do
+        if [[ -e $r/usr/lib/systemd/system/$unit || -e $r/etc/systemd/system/$unit ]]; then
+            systemctl --root="$r" enable "$unit" 2>/dev/null || true
+        fi
+    done
+    if [[ -e $r/usr/local/lib/systemd/user/ryu-call-audio.service || -e $r/usr/lib/systemd/user/ryu-call-audio.service ]]; then
+        systemctl --root="$r" --global enable ryu-call-audio.service 2>/dev/null || true
+    fi
+fi
+# Enable Step-6 modem daemons only when all three daemon units are installed.
 modem_deps_ok=1
 for unit in rmtfs.service tqftpserv.service pd-mapper.service; do
-    if [[ -e $r/usr/lib/systemd/system/$unit || -e $r/etc/systemd/system/$unit ]]; then
-        systemctl --root="$r" enable "$unit" 2>/dev/null || true
-    else
+    if [[ ! -e $r/usr/lib/systemd/system/$unit && ! -e $r/etc/systemd/system/$unit ]]; then
         modem_deps_ok=0
     fi
 done
-if [[ $modem_deps_ok == 1 && ( -e $r/usr/lib/systemd/system/ryu-modem.service || -e $r/etc/systemd/system/ryu-modem.service ) ]]; then
-    systemctl --root="$r" enable ryu-modem.service 2>/dev/null || true
+if [[ $modem_deps_ok == 1 ]]; then
+    systemctl --root="$r" enable rmtfs.service tqftpserv.service pd-mapper.service 2>/dev/null || true
+    for unit in ryu-modem.service ryu-mobile-data-watch.service ryu-modem-ready.service; do
+        if [[ -e $r/usr/lib/systemd/system/$unit || -e $r/etc/systemd/system/$unit ]]; then
+            systemctl --root="$r" enable "$unit" 2>/dev/null || true
+        fi
+    done
+fi
+# Enable Step-6 sensors units only when installed.
+if [[ -e $r/usr/lib/systemd/system/hexagonrpcd.service || -e $r/etc/systemd/system/hexagonrpcd.service ]]; then
+    systemctl --root="$r" add-wants sysinit.target hexagonrpcd.service 2>/dev/null || true
+    if [[ -e $r/usr/lib/systemd/system/iio-sensor-proxy.service || -e $r/etc/systemd/system/iio-sensor-proxy.service ]]; then
+        systemctl --root="$r" enable iio-sensor-proxy.service 2>/dev/null || true
+    fi
 fi
 systemctl --root="$r" set-default graphical.target
 

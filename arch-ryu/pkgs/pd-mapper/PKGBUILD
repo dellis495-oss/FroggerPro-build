@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# Maintainer: ReapinOnline <reaper@reapingonline.org>
+
+pkgname=pd-mapper
+pkgver=1.2
+pkgrel=1
+pkgdesc='Qualcomm Protection Domain Mapper service over QRTR'
+arch=('aarch64')
+url='https://github.com/linux-msm/pd-mapper'
+license=('BSD-3-Clause')
+depends=('glibc' 'qrtr' 'xz')
+makedepends=('systemd')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+# Upstream publishes no detached checksum manifest; pin via updpkgsums on first online build.
+sha256sums=('SKIP')
+
+build() {
+    cd "${pkgname}-${pkgver}"
+    make \
+        prefix=/usr \
+        bindir=/usr/bin \
+        servicedir=/usr/lib/systemd/system
+}
+
+package() {
+    cd "${pkgname}-${pkgver}"
+    make \
+        DESTDIR="${pkgdir}" \
+        prefix=/usr \
+        bindir=/usr/bin \
+        servicedir=/usr/lib/systemd/system \
+        install
+    # Note: /etc/ryu-pd-path and pd-mapper.service.d/froggerpro.conf are installed by
+    # arch-ryu/customize.sh (not this package) to avoid pacman file conflicts.
+    # Compatible with both pd-mapper.service.d/{froggerpro,zz-ryu-modem-ready}.conf.
+    if [[ -d "${pkgdir}/lib/systemd/system" ]]; then
+        install -d "${pkgdir}/usr/lib/systemd/system"
+        mv "${pkgdir}/lib/systemd/system/"* "${pkgdir}/usr/lib/systemd/system/"
+        rmdir -p --ignore-fail-on-non-empty "${pkgdir}/lib/systemd/system"
+    fi
+    test -x "${pkgdir}/usr/bin/pd-mapper"
+    test -f "${pkgdir}/usr/lib/systemd/system/pd-mapper.service"
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

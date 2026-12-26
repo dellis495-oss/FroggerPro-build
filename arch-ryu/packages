@@ -51,6 +51,8 @@ iio-sensor-proxy
 sudo
 polkit
 openssh
+iproute2
+procps-ng
 git
 nftables
 nmap

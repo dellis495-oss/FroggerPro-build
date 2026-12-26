@@ -1,0 +1,20 @@
+--- a/hexagonrpcd/listener.c
++++ b/hexagonrpcd/listener.c
+@@ -592,8 +592,15 @@
+ 		ret = invoke_requested_procedure(n_ifaces, ifaces,
+ 						 handle, sc, &result,
+ 						 decoded, &returned);
+-		if (ret)
+-			break;
++		if (ret) {
++			/* FroggerPro: answer with the error and keep serving, so the
++			 * DSP can fall back (e.g. to apps_std_fopen_with_env). */
++			fprintf(stderr, "Replying with error 0x%x and continuing\n", result);
++			returned = NULL;
++			sc = REMOTE_SCALARS_MAKE(REMOTE_SCALARS_METHOD(sc),
++						 REMOTE_SCALARS_INBUFS(sc), 0);
++			ret = 0;
++		}
+ 
+ 		if (decoded != NULL)
+ 			iobuf_free(REMOTE_SCALARS_INBUFS(sc), decoded);

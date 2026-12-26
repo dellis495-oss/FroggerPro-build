@@ -9,6 +9,7 @@ FB=$(dirname "$CFG_DIR")
 NH_HW=$FB/nethunter-ryu/hw/rootfs
 NH_MOBILE=$FB/nethunter-ryu/mobile
 SLOTB_HW=${SLOTB_HW:-$FB/local-builds/slotb-hw}
+RYU_ARCH_REPO=${RYU_ARCH_REPO:-$FB/local-builds/ryu-arch-repo}
 
 # Shared hardware config/scripts from nethunter-ryu/hw/rootfs (no Phosh drop-ins or Debian ELFs).
 SHARED_HW_FILES=(
@@ -41,6 +42,7 @@ SHARED_HW_FILES=(
     etc/systemd/system/ryu-modem.service.d/ipa.conf
     etc/systemd/system/ryu-modem.service.d/zz-ryu-modem-ready.conf
     etc/systemd/system/tqftpserv.service.d/froggerpro.conf
+    etc/systemd/user/pipewire.service.d/60-ryu-wait-agm.conf
     etc/udev/rules.d/59-froggerpro-ssc.rules
     etc/udev/rules.d/65-froggerpro-rmtfs.rules
     etc/udev/rules.d/70-froggerpro-kgsl.rules
@@ -95,9 +97,26 @@ check_calibration() {
     fi
 }
 
+check_ryu_repo() {
+    if [[ -r $RYU_ARCH_REPO/ryu.db.tar.gz ]]; then
+        if [[ -r $RYU_ARCH_REPO/SHA256SUMS ]]; then
+            (cd "$RYU_ARCH_REPO" && sha256sum -c --quiet SHA256SUMS) || {
+                echo "Step-6 repo SHA256SUMS verification failed: $RYU_ARCH_REPO" >&2
+                exit 1
+            }
+        fi
+    elif [[ ${RYU_ARCH_REQUIRE_STEP6:-0} == 1 ]]; then
+        echo "Missing Step-6 local package repo: $RYU_ARCH_REPO/ryu.db.tar.gz" >&2
+        exit 1
+    else
+        echo "Note: $RYU_ARCH_REPO/ryu.db.tar.gz not present; base image will build without Step-6 packages." >&2
+    fi
+}
+
 case ${2:-} in
     --check)
         check_calibration
+        check_ryu_repo
         check_files=("${files[@]}" -C "$NH_HW" "${SHARED_HW_FILES[@]}")
         for ((i=0; i<${#check_files[@]}; ++i)); do
             if [[ ${check_files[i]} == -C ]]; then
@@ -108,6 +127,7 @@ case ${2:-} in
         done ;;
     --transfer)
         check_calibration
+        check_ryu_repo
         umask 077
         tar --create --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" --exclude=__pycache__ \
             "${files[@]}" -C "$WORK" credential
@@ -118,6 +138,10 @@ case ${2:-} in
             tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \
                 --transform='s|^|calibration/|' -C "$SLOTB_HW" \
                 etc/acdbdata usr/lib/firmware/qca var/lib/droid-juicer/sensors
+        fi
+        if [[ -r $RYU_ARCH_REPO/ryu.db.tar.gz ]]; then
+            tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \
+                --transform='s|^|ryu-repo/|' -C "$RYU_ARCH_REPO" .
         fi ;;
     *) exit 2 ;;
 esac

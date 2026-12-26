@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# Maintainer: ReapinOnline <reaper@reapingonline.org>
+
+pkgname=qrtr
+pkgver=1.2
+pkgrel=1
+pkgdesc='Userspace library and tools for net/qrtr (Qualcomm IPC Router)'
+arch=('aarch64')
+url='https://github.com/linux-msm/qrtr'
+license=('BSD-3-Clause')
+depends=('glibc')
+makedepends=('meson' 'ninja' 'pkgconf' 'systemd')
+provides=('libqrtr')
+# v1.2 is the final upstream release containing qrtr-ns (kept for tools/debugging;
+# FroggerPro's 6.6 kernel provides in-kernel QRTR NS so qrtr-ns.service stays disabled).
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('7a82bf80246fe71287b13c66c0466208822e8337fcd4aaf302eee6c5fcb48a52')
+
+build() {
+    meson setup "${pkgname}-${pkgver}" build \
+        --prefix=/usr \
+        --libdir=lib \
+        --sbindir=bin \
+        --buildtype=plain \
+        -Dqrtr-ns=enabled \
+        -Dsystemd-service=enabled
+    meson compile -C build
+}
+
+package() {
+    meson install -C build --destdir "${pkgdir}"
+    # Arch forbids packages installing directly under /lib (merged /usr layout).
+    if [[ -d "${pkgdir}/lib/systemd/system" ]]; then
+        install -d "${pkgdir}/usr/lib/systemd/system"
+        mv "${pkgdir}/lib/systemd/system/"* "${pkgdir}/usr/lib/systemd/system/"
+        rmdir -p --ignore-fail-on-non-empty "${pkgdir}/lib/systemd/system"
+    fi
+    install -Dm644 "${pkgname}-${pkgver}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

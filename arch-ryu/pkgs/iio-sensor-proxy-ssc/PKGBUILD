@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# Maintainer: ReapinOnline <reaper@reapingonline.org>
+
+pkgname=iio-sensor-proxy-ssc
+pkgver=3.9
+pkgrel=1
+pkgdesc='IIO accelerometer sensor to input device proxy (with Qualcomm SSC support)'
+arch=('aarch64')
+url='https://gitlab.freedesktop.org/hadess/iio-sensor-proxy/'
+license=('GPL-3.0-only')
+depends=(
+  'glib2'
+  'glibc'
+  'libgudev'
+  'libssc'
+  'polkit'
+  'systemd-libs'
+)
+makedepends=(
+  'git'
+  'meson'
+  'ninja'
+  'pkgconf'
+  'systemd'
+)
+provides=('iio-sensor-proxy')
+conflicts=('iio-sensor-proxy')
+source=(
+  "git+https://gitlab.freedesktop.org/hadess/iio-sensor-proxy.git#tag=${pkgver}"
+  '50-ssc.conf'
+)
+sha256sums=(
+  'SKIP'
+  'dcd0cf0154968865dbf43ce049005d8ed427c163a3b9148faad0e35cfaf542da'
+)
+
+build() {
+  meson setup build iio-sensor-proxy \
+    --prefix=/usr \
+    --libdir=lib \
+    --libexecdir=lib \
+    --buildtype=plain \
+    -Dwrap_mode=nodownload \
+    -Dssc-support=enabled \
+    -Dsystemdsystemunitdir=/usr/lib/systemd/system \
+    -Dudevrulesdir=/usr/lib/udev/rules.d
+  meson compile -C build
+}
+
+package() {
+  meson install -C build --destdir "$pkgdir"
+  # Ensure QRTR sockets and /dev/fastrpc-adsp-secure remain accessible for libssc.
+  # On KERNEL_NS=0, arch-ryu/customize.sh adds PrivateUsers=no in /etc/systemd/system/.
+  install -Dm644 "$srcdir/50-ssc.conf" \
+    "$pkgdir/usr/lib/systemd/system/iio-sensor-proxy.service.d/50-ssc.conf"
+  [[ -f "$pkgdir/usr/lib/systemd/system/iio-sensor-proxy.service" ]]
+  [[ -f "$pkgdir/usr/lib/udev/rules.d/80-iio-sensor-proxy.rules" ]]
+}
