@@ -171,7 +171,7 @@ class RyuLinuxLayout(unittest.TestCase):
         # In ryu_linux layout, super must not carry a ryu_rootfs.
         self.assertIn('if [[ $LAYOUT == super ]]; then\n    lp_args+=(', flash)
         verify = (FB / "verify-ryu-linux.sh").read_text()
-        self.assertIn("Type REPAIR", verify)
+        self.assertIn("[y/N]", verify)
         self.assertIn('packer=$FB/slotb-crypt/pack.sh', build)
         self.assertIn('bash "$packer" --build', build)
         pack = (FB / "slotb-crypt/pack.sh").read_text()

@@ -365,8 +365,8 @@ if [ "$WIPE" -eq 0 ]; then
 fi
 echo
 echo "About to flash device $SERIAL on slot $SLOT, wipe super$( [ "$WIPE" -eq 1 ] && echo ', and FORMAT userdata + metadata (erases the phone)')."
-read -r -p "Type FLASH to continue: " ans
-[ "$ans" = FLASH ] || { echo "aborted"; exit 1; }
+read -r -p "Continue flashing? [y/N]: " ans
+case "$ans" in y|Y) ;; *) echo "aborted"; exit 1 ;; esac
 
 VB=vendor_boot.img; [ "$DEBUG" -eq 1 ] && VB=vendor_boot-debug.img
 

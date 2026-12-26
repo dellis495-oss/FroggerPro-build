@@ -265,7 +265,7 @@ esac
         # The subprocess can only select our adb stub, even with a host adb on PATH.
         env = dict(PATH=f"{self.root}:/usr/bin:/bin", FAKE=str(self.root), FAULT=fault)
         result = subprocess.run(["bash", FB / "verify-ryu-linux.sh", self.root, "--repair"],
-                                env=env, input="REPAIR\n", capture_output=True, text=True, timeout=8)
+                                env=env, input="y\n", capture_output=True, text=True, timeout=8)
         log = (self.root / "calls").read_text()
         self.assertNotIn("push ", log)
         self.assertNotIn("of=/dev/", log)
@@ -350,7 +350,7 @@ esac
     def verify(self, fault):
         env = dict(PATH=f"{self.root}:/usr/bin:/bin", FAKE=str(self.root), FAULT=fault)
         result = subprocess.run(["bash", FB / "verify-ryu-linux.sh", self.root, "--repair"],
-                                env=env, input="REPAIR\n", capture_output=True, text=True, timeout=15)
+                                env=env, input="y\n", capture_output=True, text=True, timeout=15)
         log = (self.root / "calls").read_text()
         self.assertNotIn("push ", log)
         self.assertNotIn("of=/dev/", log)

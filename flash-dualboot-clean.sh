@@ -289,8 +289,8 @@ if [ "$WIPE" -eq 1 ]; then
 else
     echo "  - WIPE:   no (--wipe not set; userdata preserved)"
 fi
-read -r -p "Type DUALBOOT to continue: " ans
-[ "$ans" = DUALBOOT ] || { echo "aborted"; exit 1; }
+read -r -p "Continue flashing dualboot? [y/N]: " ans
+case "$ans" in y|Y) ;; *) echo "aborted"; exit 1 ;; esac
 
 VB_ANDROID=vendor_boot.img
 [ "$DEBUG" -eq 1 ] && VB_ANDROID=vendor_boot-debug.img

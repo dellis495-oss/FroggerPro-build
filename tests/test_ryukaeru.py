@@ -178,7 +178,7 @@ class Ryukaeru(unittest.TestCase):
         result = self.run_it("menu", "--check", answer="\n".join(keys))
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertNotIn("Check failed", result.stdout)
-        self.assertNotIn("Type RUN", result.stdout)
+        self.assertNotIn("Continue? [y/N]", result.stdout)
         for route in ("build all", "build android", "build release", "image --check",
                       "flash A", "flash B", "flash both", "clean staging", "clean out",
                       "clean partial", "clean images --keep 2", "publish rom", "publish apps",
@@ -188,7 +188,7 @@ class Ryukaeru(unittest.TestCase):
         self.assertTrue(all("--check" in call for call in self.calls()))
 
     def test_menu_default_cancel_and_no_approval_reuse(self):
-        result = self.run_it(answer="1\n3\n\n1\n3\nRUN\nwrong\n1\n3\nRUN\nBUILD IMAGE\n1\n3\n\n0")
+        result = self.run_it(answer="1\n3\n\n1\n3\ny\nwrong\n1\n3\ny\ny\n1\n3\n\n0")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("Not confirmed", result.stdout)
         self.assertEqual(result.stdout.count("Cancelled."), 2)
@@ -197,17 +197,17 @@ class Ryukaeru(unittest.TestCase):
 
     def test_menu_failed_check_blocks_execution(self):
         self.script(self.fb / "combined-build-only.sh", '#!/bin/sh\necho "$*" >> "$FAKE/calls"\nexit 9\n')
-        result = self.run_it(answer="1\n3\nRUN\n0")
+        result = self.run_it(answer="1\n3\ny\n0")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("Check failed", result.stdout)
-        self.assertNotIn("Type RUN", result.stdout)
+        self.assertNotIn("Continue? [y/N]", result.stdout)
         self.assertEqual(self.calls(), ["--nethunter --layout=ryu_linux --check --reuse-android"])
         self.assertNotEqual(self.run_it("menu", "--go", answer="0").returncode, 0)
 
     def test_menu_pins_selected_bundle_and_requires_flash_phrase(self):
         first = self.bundle("A")
         self.bundle("B")
-        result = self.run_it(answer="2\n2\n2\nRUN\nno\n0")
+        result = self.run_it(answer="2\n2\n2\ny\nno\n0")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("Not confirmed", result.stdout)
         self.assertEqual(self.calls(), [f"flash-dualboot-clean.sh --nethunter --ryu-dir {first} --slot-b-only --check"] * 2)
@@ -318,7 +318,7 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         self.bundle("A")
         for product in ("unknown", "", "NotFroggerPro"):
             self.state(product=product)
-            result = self.run_it("flash", "B", "--go", answer="FLASH LINUX")
+            result = self.run_it("flash", "B", "--go", answer="y")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Expected FroggerPro", result.stdout)
         self.assertEqual(self.writes(), [])
@@ -335,11 +335,11 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
 
     def test_builds_call_the_right_script(self):
         for args, phrase, want in (
-                (["image"], "BUILD IMAGE",
+                (["image"], "y",
                  "combined-build-only.sh --nethunter --layout=ryu_linux --build --reuse-android"),
-                (["build", "all", "--clean"], "BUILD ALL", "combined-build-only.sh --nethunter --build --clean"),
-                (["build", "android"], "BUILD ANDROID", "combined-build.sh"),
-                (["build", "release", "-j", "4"], "BUILD RELEASE",
+                (["build", "all", "--clean"], "y", "combined-build-only.sh --nethunter --build --clean"),
+                (["build", "android"], "y", "combined-build.sh"),
+                (["build", "release", "-j", "4"], "y",
                  "build-and-publish.sh --build --no-dualboot -j 4 PUBLISH=0")):
             result = self.run_it(*args, "--go", answer=phrase)
             self.assertEqual(result.returncode, 0, result.stdout)
@@ -349,7 +349,7 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
     def test_flash_linux_writes_slot_b_only(self):
         self.state(slot="b", refuse="once\n")
         new, _ = self.bundle("NEW"), self.bundle("OLD", age=100)
-        result = self.run_it("flash", "linux", "--go", answer="FLASH LINUX")
+        result = self.run_it("flash", "linux", "--go", answer="y")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn(f"flash-dualboot-clean.sh --nethunter --ryu-dir {new} --slot-b-only --check", self.calls())
         self.assertEqual(self.writes(), ["fastboot set_active a"] * 2 +
@@ -358,18 +358,18 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
 
     def test_flash_linux_stops_before_writing(self):
         self.bundle("SUPER", layout="super")
-        self.assertIn("inside super", self.run_it("flash", "linux", "--go", answer="FLASH LINUX").stdout)
+        self.assertIn("inside super", self.run_it("flash", "linux", "--go", answer="y").stdout)
         self.bundle("PART", age=-100)
         self.state(size="0xB40000000")
-        self.assertIn("no 55 GiB ryu_linux", self.run_it("flash", "linux", "--go", answer="FLASH LINUX").stdout)
+        self.assertIn("no 55 GiB ryu_linux", self.run_it("flash", "linux", "--go", answer="y").stdout)
         self.state(size=hex(BYTES), refuse="1\n2\n3\n")
-        self.assertIn("Nothing was written", self.run_it("flash", "linux", "--go", answer="FLASH LINUX").stdout)
+        self.assertIn("Nothing was written", self.run_it("flash", "linux", "--go", answer="y").stdout)
         self.assertFalse([c for c in self.writes() if " flash " in c])
 
     def test_interrupted_linux_flash_says_so(self):
         self.bundle("A")
         self.state(**{"break": "flash dtbo_b"})
-        result = self.run_it("flash", "linux", "--go", answer="FLASH LINUX")
+        result = self.run_it("flash", "linux", "--go", answer="y")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Slot B is incomplete", result.stdout)
         self.assertNotIn("ryu_linux.simg", " ".join(self.writes()))
@@ -377,24 +377,24 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
     def test_flash_android_protects_linux(self):
         self.bundle("A")
         self.state(slot="b")
-        self.assertIn("overwrite Linux", self.run_it("flash", "android", "--go", answer="FLASH ANDROID").stdout)
+        self.assertIn("overwrite Linux", self.run_it("flash", "android", "--go", answer="y").stdout)
         self.state(slot="a", size="")
-        self.assertIn("--replace-linux", self.run_it("flash", "android", "--go", answer="FLASH ANDROID").stdout)
+        self.assertIn("--replace-linux", self.run_it("flash", "android", "--go", answer="y").stdout)
         self.assertNotIn("flash-lineage.sh", self.calls())
         self.state(size=hex(BYTES))
-        result = self.run_it("flash", "android", "--wipe", "--go", answer="FLASH ANDROID AND WIPE")
+        result = self.run_it("flash", "android", "--wipe", "--go", answer="y")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.calls()[-1], "flash-lineage.sh --wipe")
 
     def test_flash_android_needs_matching_rollback(self):
         self.bundle("A", rollback="8")
-        result = self.run_it("flash", "android", "--go", answer="FLASH ANDROID")
+        result = self.run_it("flash", "android", "--go", answer="y")
         self.assertIn("Rollback index differs", result.stdout)
         self.assertEqual(self.calls(), [])
 
     def test_flash_both_pins_the_bundle(self):
         path = self.bundle("A")
-        result = self.run_it("flash", "both", "--wipe", "--go", answer="FLASH BOTH AND WIPE")
+        result = self.run_it("flash", "both", "--wipe", "--go", answer="y")
         self.assertEqual(result.returncode, 0, result.stdout)
         base = f"flash-dualboot-clean.sh --nethunter --ryu-dir {path}"
         self.assertEqual(self.calls(), [base + " --check", base + " --wipe --flash"])
@@ -412,15 +412,15 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
     def test_arch_flash_writes_the_arch_image(self):
         self.bundle("KALI")
         arch = self.bundle("ARCH", distro="arch", age=100)
-        result = self.run_it("flash", "linux", "--linux", "arch", "--go", answer="FLASH LINUX")
+        result = self.run_it("flash", "linux", "--linux", "arch", "--go", answer="y")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.writes()[-1], f"fastboot flash ryu_linux {arch}/ryu_linux.simg")
         self.assertNotIn("KALI", " ".join(self.writes()))
 
     def test_arch_build_commands(self):
         for args, phrase, want in (
-                (["image"], "BUILD IMAGE", "combined-build-only.sh --arch --layout=ryu_linux --build --reuse-android"),
-                (["build", "all"], "BUILD ALL", "combined-build-only.sh --arch --build")):
+                (["image"], "y", "combined-build-only.sh --arch --layout=ryu_linux --build --reuse-android"),
+                (["build", "all"], "y", "combined-build-only.sh --arch --build")):
             result = self.run_it(*args, "--linux", "arch", "--go", answer=phrase)
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertEqual(self.calls()[-1], want)
@@ -459,7 +459,7 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         path = self.bundle("A")
         self.state(busy="42 /mnt/data/out/soong_ui --build-mode\n43 bash /x/combined-build-only.sh --nethunter --build\n")
         # Slot B flash and verify read only finished bundles, so a running build must not block them.
-        fb_res = self.run_it("flash", "B", "--go", answer="FLASH LINUX")
+        fb_res = self.run_it("flash", "B", "--go", answer="y")
         self.assertEqual(fb_res.returncode, 0, fb_res.stdout)
         self.assertIn(f"fastboot flash ryu_linux {path}/ryu_linux.simg", self.writes())
         self.flashed(path)
@@ -467,15 +467,15 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         self.assertEqual(v_res.returncode, 0, v_res.stdout)
         self.assertIn(f"verify-ryu-linux.sh {path}", self.calls())
         # Slot A and both still refuse to read a mutating out/ during an Android build.
-        fa_res = self.run_it("flash", "A", "--go", answer="FLASH ANDROID")
+        fa_res = self.run_it("flash", "A", "--go", answer="y")
         self.assertNotEqual(fa_res.returncode, 0)
         self.assertIn("is running", fa_res.stdout)
-        both_res = self.run_it("flash", "both", "--go", answer="FLASH BOTH")
+        both_res = self.run_it("flash", "both", "--go", answer="y")
         self.assertNotEqual(both_res.returncode, 0)
         self.assertIn("is running", both_res.stdout)
         # Another phone flash MUST still block Slot B flash.
         self.state(busy="99 /init fastboot.exe -s SER1 flash super current.img\n")
-        blocked = self.run_it("flash", "B", "--go", answer="FLASH LINUX")
+        blocked = self.run_it("flash", "B", "--go", answer="y")
         self.assertNotEqual(blocked.returncode, 0)
         self.assertIn("using the phone", blocked.stdout)
 
@@ -509,7 +509,7 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         for content in (root, bytes(len(root))):
             (self.fake / "root").write_bytes(content)
             for args, answer, reads in ((("verify", "--go"), None, 1),
-                                        (("verify", "--repair", "--go"), "REPAIR LINUX", 2)):
+                                        (("verify", "--repair", "--go"), "y", 2)):
                 (self.fake / "calls").unlink(missing_ok=True)
                 result = self.run_it(*args, answer=answer)
                 self.assertEqual(result.returncode, 0, result.stdout)
@@ -549,12 +549,12 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         }
         for name, (content, message) in cases.items():
             (self.fake / "root").write_bytes(content)
-            for args, answer in ((("verify", "--go"), None), (("verify", "--repair", "--go"), "REPAIR LINUX")):
+            for args, answer in ((("verify", "--go"), None), (("verify", "--repair", "--go"), "y")):
                 with self.subTest(name, args=args):
                     result = self.run_it(*args, answer=answer)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(message, result.stdout)
-                    self.assertNotIn("Type REPAIR LINUX", result.stdout)
+                    self.assertNotIn("Confirm REPAIR LINUX? [y/N]", result.stdout)
         self.assertEqual(self.verify_calls(), [])
 
     def test_verify_refuses_when_adb_fails(self):
@@ -563,7 +563,7 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         for text in ("#!/bin/sh\nexit 1\n", "#!/bin/sh\n" + identify + "exit 1\n",
                      "#!/bin/sh\n" + identify + 'cat "$FAKE/root"\nexit 1\n'):
             self.script(self.fake / "bin/adb", text)
-            for args, answer in ((("verify", "--go"), None), (("verify", "--repair", "--go"), "REPAIR LINUX")):
+            for args, answer in ((("verify", "--go"), None), (("verify", "--repair", "--go"), "y")):
                 self.assertNotEqual(self.run_it(*args, answer=answer).returncode, 0)
         self.assertEqual(self.verify_calls(), [])
 
@@ -571,7 +571,7 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         root = self.flashed(self.bundle("20261224T010101Z-AAAAAA"))
         root[:6] = b"LUKS\xba\xbe"
         (self.fake / "root.2").write_bytes(root)
-        result = self.run_it("verify", "--repair", "--go", answer="REPAIR LINUX")
+        result = self.run_it("verify", "--repair", "--go", answer="y")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("already encrypted", result.stdout)
         self.assertEqual(len([c for c in self.calls() if c.startswith("adb")]), 2)
@@ -586,13 +586,13 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
     def test_busy_machine_stops_the_job(self):
         self.bundle("A")
         self.state(busy="42 bash /x/combined-build-only.sh\n")
-        result = self.run_it("image", "--go", answer="BUILD IMAGE")
+        result = self.run_it("image", "--go", answer="y")
         self.assertIn("is running", result.stdout)
         self.assertEqual(self.calls(), [])
 
     def test_legacy_layout_refused_for_both(self):
         self.bundle("OLD", layout="super")
-        result = self.run_it("flash", "both", "--go", answer="FLASH BOTH")
+        result = self.run_it("flash", "both", "--go", answer="y")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("inside super", result.stdout)
         self.assertEqual(self.calls(), [])
@@ -607,7 +607,7 @@ get-serialno) echo SER1 ;;
 *) echo "unexpected adb $*" >> "$FAKE/calls"; exit 1 ;;
 esac
 """)
-        result = self.run_it("flash", "B", "--go", answer="FLASH LINUX")
+        result = self.run_it("flash", "B", "--go", answer="y")
         self.assertIn("Expected FroggerPro", result.stdout)
         self.assertNotIn("unexpected adb", " ".join(self.calls()))
 
@@ -619,7 +619,7 @@ esac
         marker = subprocess.check_output(["python3", self.fb / "solo/login_slot.py", "--empty"])
         (path / "ryu_linux.simg").write_bytes(marker)
         for side in ("B", "both"):
-            result = self.run_it("flash", side, "--go", answer="FLASH LINUX")
+            result = self.run_it("flash", side, "--go", answer="y")
             self.assertIn("needs login setup", result.stdout)
             self.assertEqual(self.calls(), [])
 
@@ -630,10 +630,10 @@ esac
         decoy = partial.parent.parent / "RyuKaeru-FroggerPro-notes\nother"
         decoy.mkdir()
         self.assertNotEqual(self.run_it("clean", "images", "--keep", "18446744073709551616").returncode, 0)
-        self.assertEqual(self.run_it("clean", "images", "--go", answer="DELETE 1").returncode, 0)
+        self.assertEqual(self.run_it("clean", "images", "--go", answer="y").returncode, 0)
         self.assertEqual([r.exists() for r in runs], [True, True, False])
         self.assertTrue(partial.exists())
-        self.assertEqual(self.run_it("clean", "partial", "--go", answer="DELETE 1").returncode, 0)
+        self.assertEqual(self.run_it("clean", "partial", "--go", answer="y").returncode, 0)
         self.assertFalse(partial.parent.exists())
         self.assertTrue(decoy.exists())
         self.assertEqual([r.exists() for r in runs], [True, True, False])
@@ -648,7 +648,7 @@ esac
         self.assertIn(str(old), result.stdout)
         for path in (middle, new, *odd):
             self.assertNotIn(str(path), result.stdout)
-        self.assertEqual(self.run_it("clean", "images", "--go", answer="DELETE 1").returncode, 0)
+        self.assertEqual(self.run_it("clean", "images", "--go", answer="y").returncode, 0)
         self.assertEqual([p.exists() for p in (old, middle, new, *odd)], [False] + [True] * 5)
 
     def test_clean_partial_keeps_what_someone_may_want(self):
@@ -675,7 +675,7 @@ esac
             self.assertIn(f"{path}  kept: {why}", result.stdout)
         self.assertNotIn(str(bad), result.stdout)
         self.assertIn("2 partial run(s)", self.run_it("status").stdout)
-        self.assertEqual(self.run_it("clean", "partial", "--go", answer="DELETE 2").returncode, 0)
+        self.assertEqual(self.run_it("clean", "partial", "--go", answer="y").returncode, 0)
         self.assertEqual([p.exists() for p in (empty, cut, bad, *kept)], [False, False] + [True] * 6)
         result = self.run_it("clean", "partial")
         self.assertIn("Kept: 5", result.stdout)
@@ -704,7 +704,7 @@ esac
 
     def test_publish_uploads_only_what_is_built(self):
         self.release("1.0.6", "new", "1.0.5", "old")
-        result = self.run_it("publish", "rom", "--go", answer="PUBLISH ROM 1.0.6")
+        result = self.run_it("publish", "rom", "--go", answer="y")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.calls(), ["build-and-publish.sh --no-dualboot --apps 1.0.9 SKIP_BUILD=1 PUBLISH=1"])
 
@@ -720,11 +720,11 @@ esac
         self.release("1.0.6", "same", "1.0.6", "same")
         apps = self.fb / "releases/standalone-1.0.9/latest.json"
         self.state(**{"apps.json": apps.read_text()})
-        first = self.run_it("publish", "rom", "--go", answer="PUBLISH ROM 1.0.6")
+        first = self.run_it("publish", "rom", "--go", answer="y")
         self.assertEqual(first.returncode, 0, first.stdout)
         self.assertIn("Nothing new to publish", first.stdout)
         self.assertEqual(self.calls(), [])
-        again = self.run_it("publish", "rom", "--again", "--go", answer="PUBLISH ROM 1.0.6")
+        again = self.run_it("publish", "rom", "--again", "--go", answer="y")
         self.assertEqual(again.returncode, 0, again.stdout)
         self.assertEqual(len(self.calls()), 1)
         self.assertNotEqual(self.run_it("image", "--again").returncode, 0)
@@ -775,7 +775,7 @@ esac
         self.assertIn(f"stage 1.0.10 from {built_apps}", dry.stdout)
         self.assertFalse((self.fb / "releases/standalone-1.0.10").exists())
         # Stage --go runs release.sh on the OTA zip and stages verified apps.
-        go = self.run_it("stage", "--go", answer="STAGE RELEASE")
+        go = self.run_it("stage", "--go", answer="y")
         self.assertEqual(go.returncode, 0, go.stdout)
         self.assertIn(f"release.sh {ota}", self.calls())
         dst = self.fb / "releases/standalone-1.0.10"
@@ -783,7 +783,7 @@ esac
         self.assertTrue((dst / "KaeruQR-v1.0.10-arm64.apk").is_file())
         # Refuses to overwrite mismatched existing staged apps dir.
         (dst / "SHA256SUMS").write_text("deadbeef  latest.json\n")
-        bad = self.run_it("stage", "--go", answer="STAGE RELEASE")
+        bad = self.run_it("stage", "--go", answer="y")
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("refusing to overwrite", bad.stdout)
 

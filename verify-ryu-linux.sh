@@ -96,8 +96,8 @@ if [[ -f $SIMG ]]; then
     fi
     echo "Mismatched written extents ($(wc -w <<< "$bad")): $(tr '\n' ' ' <<< "$bad")"
     (( REPAIR )) || { echo "Read-only run. Re-run with --repair to rewrite only these extents."; exit 1; }
-    read -r -p "Rewrite $(wc -w <<< "$bad") written extent(s) of $DEV on the phone? Type REPAIR: " ans
-    [[ $ans == REPAIR ]] || { echo "aborted"; exit 1; }
+    read -r -p "Rewrite $(wc -w <<< "$bad") written extent(s) of $DEV on the phone? [y/N]: " ans
+    [[ $ans == [yY] ]] || { echo "aborted"; exit 1; }
     check_fresh_flash
     tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
     for i in $bad; do
@@ -129,8 +129,8 @@ if [[ -z $bad ]]; then
 fi
 echo "Mismatched chunks ($(wc -w <<< "$bad")): $(tr '\n' ' ' <<< "$bad")"
 (( REPAIR )) || { echo "Read-only run. Re-run with --repair to rewrite only these chunks."; exit 1; }
-read -r -p "Rewrite $(wc -w <<< "$bad") chunk(s) of $DEV on the phone? Type REPAIR: " ans
-[[ $ans == REPAIR ]] || { echo "aborted"; exit 1; }
+read -r -p "Rewrite $(wc -w <<< "$bad") chunk(s) of $DEV on the phone? [y/N]: " ans
+[[ $ans == [yY] ]] || { echo "aborted"; exit 1; }
 # Recheck after the long hash pass and the interactive prompt.
 check_fresh_flash
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT

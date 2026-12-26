@@ -207,7 +207,7 @@ if Path(__file__).with_name('reject').exists():
     def test_flash_refuses_wrong_partition(self):
         for size in ("getvar:partition-size:ryu_linux FAILED (remote: 'Variable Not found')",
                      "partition-size:ryu_linux: 0xB40000000"):  # missing, then 45 GiB
-            result, log = self.flash_with_partition(size, "DUALBOOT\n")
+            result, log = self.flash_with_partition(size, "y\n")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("no 55 GiB ryu_linux partition", result.stderr)
             self.assertEqual(log, "")
@@ -217,14 +217,14 @@ if Path(__file__).with_name('reject').exists():
         result, log = self.flash_with_partition(size, "no\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(log, "")
-        result, log = self.flash_with_partition(size, "DUALBOOT\n")
+        result, log = self.flash_with_partition(size, "y\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("flash ryu_linux ", log)
         self.assertIn("flash super ", log)
         self.assertNotIn("ryu_rootfs", log)
         self.assertTrue(log.endswith("set_active a\n"))
         # Verify order: wipe -> physical partitions -> reboot bootloader -> erase super -> flash super -> ryu_linux
-        res_w, log_w = self.flash_with_partition(size, "DUALBOOT\n", extra=("--wipe",))
+        res_w, log_w = self.flash_with_partition(size, "y\n", extra=("--wipe",))
         self.assertEqual(res_w.returncode, 0, res_w.stderr)
         steps = [
             log_w.index("-w\n"),

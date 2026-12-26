@@ -17,7 +17,7 @@
 #   ryukaeru.sh publish rom|apps            upload an already built release (rom also uploads the apps)
 #
 # Every command is a dry run until you add --go. With --go it prints the plan again and asks
-# you to type a phrase. One --go is one job: a build never flashes, and nothing publishes itself.
+# you to confirm [y/N]. One --go is one job: a build never flashes, and nothing publishes itself.
 #
 # Options
 #   --check           Explicit dry run (default). Cannot be combined with --go.
@@ -225,8 +225,8 @@ interactive_menu() {
             continue
         fi
         if (( preview )) || [[ ${job[0]} == status || ${job[1]:-} == --verify ]]; then continue; fi
-        read -r -p "Type RUN to continue to confirmation, or Enter to cancel: " reply || return 0
-        if [[ $reply != RUN ]]; then echo "Cancelled."; continue; fi
+        read -r -p "Continue? [y/N]: " reply || return 0
+        if [[ $reply != [yY] ]]; then echo "Cancelled."; continue; fi
         if ! bash "$SELF" "${job[@]}" --go; then
             echo "Action cancelled or stopped. Review the output above."
         fi
@@ -448,8 +448,8 @@ confirm() {
     local answer
     [[ -t 0 ]] || fail "--go needs a terminal so you can confirm"
     echo
-    read -r -p "Type $1 to continue: " answer
-    [[ $answer == "$1" ]] || fail "Not confirmed. Nothing was changed."
+    read -r -p "Confirm $1? [y/N]: " answer
+    [[ $answer == [yY] ]] || fail "Not confirmed. Nothing was changed."
 }
 pick_bundle() {
     [[ -n $BUNDLE ]] || BUNDLE=$(newest_bundle "$FB") || fail "No finished $(linux_name) image. Build one: $0 image --linux $LINUX_OS --go"
