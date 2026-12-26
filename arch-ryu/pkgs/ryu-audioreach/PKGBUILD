@@ -145,6 +145,14 @@ package() {
     install -d "$pkgdir$_p"
     cp -a "$_stage$_p/." "$pkgdir$_p/"
 
+    # Arch's filesystem package owns /usr/local/share/man as a symlink to ../man.
+    if [[ -d "$pkgdir$_p/share/man" ]]; then
+        install -d "$pkgdir$_p/man"
+        cp -a "$pkgdir$_p/share/man/." "$pkgdir$_p/man/"
+        rm -rf "$pkgdir$_p/share/man"
+        rmdir --ignore-fail-on-non-empty "$pkgdir$_p/share" 2>/dev/null || true
+    fi
+
     # Arch does not include /usr/local/lib in ld.so.conf by default.
     install -Dm 644 "$srcdir/ryu-audioreach.conf" \
         "$pkgdir/etc/ld.so.conf.d/ryu-audioreach.conf"

@@ -47,12 +47,21 @@ build() {
     meson setup "$srcdir/hexagonrpc/build" "$srcdir/hexagonrpc" \
         --prefix=/usr/local \
         --libdir=lib \
+        --mandir=man \
         --buildtype=plain
     ninja -C "$srcdir/hexagonrpc/build"
 }
 
 package() {
     DESTDIR="$pkgdir" ninja -C "$srcdir/hexagonrpc/build" install
+
+    # Arch's filesystem package owns /usr/local/share/man as a symlink to ../man.
+    if [[ -d "$pkgdir/usr/local/share/man" ]]; then
+        install -d "$pkgdir/usr/local/man"
+        cp -a "$pkgdir/usr/local/share/man/." "$pkgdir/usr/local/man/"
+        rm -rf "$pkgdir/usr/local/share/man"
+        rmdir --ignore-fail-on-non-empty "$pkgdir/usr/local/share" 2>/dev/null || true
+    fi
 
     install -d "$pkgdir/usr/bin"
     ln -sfn /usr/local/bin/hexagonrpcd "$pkgdir/usr/bin/hexagonrpcd"

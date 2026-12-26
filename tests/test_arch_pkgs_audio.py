@@ -96,6 +96,9 @@ class RyuArchAudioPkgTests(unittest.TestCase):
         self.assertIn("--with-use_default_acdb_path", pb_text)
         self.assertIn("--prefix=\"$_p\"", pb_text)
         self.assertIn("DTINYALSA_USES_PLUGINS", pb_text)
+        self.assertIn('if [[ -d "$pkgdir$_p/share/man" ]]; then', pb_text)
+        self.assertIn('cp -a "$pkgdir$_p/share/man/." "$pkgdir$_p/man/"', pb_text)
+        self.assertIn('rm -rf "$pkgdir$_p/share/man"', pb_text)
         self.assertEqual((AR_PKG / "ryu-audioreach.conf").read_text().strip(), "/usr/local/lib")
 
     def test_ryu_audioreach_helper_sources_match_canonical(self):
@@ -139,6 +142,10 @@ class RyuArchAudioPkgTests(unittest.TestCase):
 
         pb_text = (HEX_PKG / "PKGBUILD").read_text()
         self.assertIn("--prefix=/usr/local", pb_text)
+        self.assertIn("--mandir=man", pb_text)
+        self.assertIn('if [[ -d "$pkgdir/usr/local/share/man" ]]; then', pb_text)
+        self.assertIn('cp -a "$pkgdir/usr/local/share/man/." "$pkgdir/usr/local/man/"', pb_text)
+        self.assertIn('rm -rf "$pkgdir/usr/local/share/man"', pb_text)
         self.assertIn("ln -sfn /usr/local/bin/hexagonrpcd \"$pkgdir/usr/bin/hexagonrpcd\"", pb_text)
         self.assertIn("/usr/lib/systemd/system/hexagonrpcd.service", pb_text)
         self.assertIn("/usr/lib/sysusers.d/hexagonrpcd.conf", pb_text)
