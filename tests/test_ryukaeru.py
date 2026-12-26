@@ -167,9 +167,12 @@ class Ryukaeru(unittest.TestCase):
         self.bundle("A")
         self.release("1.0.6", "new", "1.0.5", "old")
         (self.out / "RyuKaeruOS-1.0.6-20261224-FroggerPro.zip").write_bytes(b"zip")
-        keys = ["bad", "1", "0", "6"]
+        keys = ["bad", "1", "0", "6", "1", "1", "0"]
         for choice in range(1, 7):
-            keys.extend(["1", str(choice)])
+            if choice in (1, 5):
+                keys.extend(["1", str(choice), "1", "1", str(choice), "2"])
+            else:
+                keys.extend(["1", str(choice)])
         for choice in range(1, 6):
             keys.extend(["2", str(choice)])
             if choice in (2, 3, 5):
@@ -179,13 +182,26 @@ class Ryukaeru(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertNotIn("Check failed", result.stdout)
         self.assertNotIn("Continue? [y/N]", result.stdout)
-        for route in ("build all", "build android", "build release", "image --check",
+        for route in ("build all --linux nethunter", "build all --linux arch",
+                      "build all --clean --linux nethunter", "build all --clean --linux arch",
+                      "build android", "build release", "image --check",
                       "flash A", "flash B", "flash both", "clean staging", "clean out",
                       "clean partial", "clean images --keep 2", "publish rom", "publish apps",
                       "stage", "verify --repair"):
             self.assertIn("ryukaeru.sh " + route, result.stdout)
         self.assertEqual(self.writes(), [])
         self.assertTrue(all("--check" in call for call in self.calls()))
+
+    def test_menu_full_build_selects_arch_and_nethunter(self):
+        result = self.run_it(answer="1\n1\n2\ny\ny\n1\n1\n1\ny\ny\n0")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        builds = [c for c in self.calls() if "--build" in c.split()]
+        self.assertEqual(builds, [
+            "combined-build-only.sh --arch --build",
+            "combined-build-only.sh --nethunter --build",
+        ])
+        self.assertIn("Ryu Arch slot B image", result.stdout)
+        self.assertIn("NetHunter Pro slot B image", result.stdout)
 
     def test_menu_default_cancel_and_no_approval_reuse(self):
         result = self.run_it(answer="1\n3\n\n1\n3\ny\nwrong\n1\n3\ny\ny\n1\n3\n\n0")

@@ -160,6 +160,17 @@ menu_bundle() {
     job+=(--bundle "${paths[choice-1]}")
 }
 
+menu_linux() {
+    menu_pick "Slot B Linux distro" \
+        "NetHunter Pro (Debian / Kali)" \
+        "Ryu Arch (Arch Linux ARM + Plasma Mobile)"
+    case $choice in
+        1) job+=(--linux nethunter) ;;
+        2) job+=(--linux arch) ;;
+        0) return 1 ;;
+    esac
+}
+
 interactive_menu() {
     local choice section back reply keep preview=$1
     local -a job
@@ -182,8 +193,8 @@ interactive_menu() {
                     "Clean full build - delete Android out/ first" "Clean Android build - delete out/ first" \
                     "Slot B - create 55 GiB Ryu Arch image using existing Android"
                 case $choice in
-                    1) job=(build all) ;; 2) job=(build android) ;; 3) job=(image) ;;
-                    4) job=(build release) ;; 5) job=(build all --clean) ;; 6) job=(build android --clean) ;;
+                    1) job=(build all); menu_linux || continue ;; 2) job=(build android) ;; 3) job=(image) ;;
+                    4) job=(build release) ;; 5) job=(build all --clean); menu_linux || continue ;; 6) job=(build android --clean) ;;
                     7) job=(image --linux arch) ;;
                     0) continue ;;
                 esac ;;
@@ -612,7 +623,7 @@ do_build() {
             echo "Runs: $( ((CLEAN)) && echo 'FULL_CLEAN=1 ')combined-build.sh"
             echo "Then: $OUT" ;;
         all)
-            say "Plan: build the Android OTA, the standalone apps and the 55 GiB slot B image"
+            say "Plan: build the Android OTA, the standalone apps and the 55 GiB $(linux_name) slot B image"
             echo "Bundle: $BUILDS/RyuKaeru-FroggerPro-<run>/$LINUX_OS/"
             echo "Runs: combined-build-only.sh --$LINUX_OS --build ${clean_args[*]}"
             "$FB/combined-build-only.sh" "--$LINUX_OS" --check "${clean_args[@]}" ;;
