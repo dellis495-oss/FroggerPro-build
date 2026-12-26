@@ -88,7 +88,7 @@ unshare --user --map-auto --mount --pid --fork --mount-proc bash -euo pipefail -
         rm -rf "$stage" 2>/dev/null || true
     }
     trap cleanup EXIT
-    bsdtar --no-xattrs --no-fflags -xpf "$tarball" -C "$stage"
+    bsdtar -xpf "$tarball" --no-xattrs --no-fflags --no-acls -C "$stage"
     mkdir -m 700 -p "$stage/tmp/ryukaeru-input"
     tar -xf "$inputs" -C "$stage/tmp/ryukaeru-input"
     rm -f "$stage/etc/resolv.conf"
