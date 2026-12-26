@@ -176,6 +176,10 @@ class RyuArchAudioPkgTests(unittest.TestCase):
                 "audioreach-graphmgr/plugins/alsalib/src/agm_io_plugin.c",
                 "audioreach-graphmgr/service/src/agm.c",
                 "audioreach-graphmgr/service/src/device.c",
+                "audioreach-graphmgr/service/Makefile.am",
+                "audioreach-graphmgr/ipc/DBus/agm_server/Makefile.am",
+                "audioreach-graphmgr/plugins/alsalib/Makefile.am",
+                "audioreach-graphmgr/plugins/tinyalsa/Makefile.am",
                 "audioreach-graphmgr/plugins/tinyalsa/test/Makefile.am",
             ]
             for rel in ar_files:
@@ -198,6 +202,14 @@ class RyuArchAudioPkgTests(unittest.TestCase):
                              (work / "audioreach-graphmgr/plugins/tinyalsa/test/agmplay.c").read_text())
             self.assertNotIn("mixer_get_ctl_by_name_and_device",
                              (work / "audioreach-graphmgr/service/src/device.c").read_text())
+            self.assertIn("$(top_builddir)/snd_parser/libsndcardparser.la",
+                          (work / "audioreach-graphmgr/service/Makefile.am").read_text())
+            self.assertIn("$(top_builddir)/service/libagm.la",
+                          (work / "audioreach-graphmgr/ipc/DBus/agm_server/Makefile.am").read_text())
+            self.assertIn("$(top_builddir)/ipc/DBus/agm_client/libagmclient.la",
+                          (work / "audioreach-graphmgr/plugins/alsalib/Makefile.am").read_text())
+            self.assertIn("$(top_builddir)/ipc/DBus/agm_client/libagmclient.la",
+                          (work / "audioreach-graphmgr/plugins/tinyalsa/Makefile.am").read_text())
 
             # Test hexagonrpc patches cleanly.
             hrpc_work = work / "hexagonrpc/hexagonrpcd"

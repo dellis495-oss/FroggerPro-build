@@ -213,6 +213,69 @@ def patch_graphmgr(gm: Path) -> None:
         "device.c tinyalsa v2 mixer fallback",
     )
 
+    # 8. Use in-tree .la paths so libtool DESTDIR relinking resolves staged libs
+    #    instead of looking for /usr/local/lib/lib*.la before package install.
+    replace_once(
+        gm / "service/Makefile.am",
+        "libagm_la_LIBADD = -ltinyalsa @OSAL_LIBS@ @GSL_LIBS@ @ATS_LIBS@ -lsndcardparser\n"
+        "libagm_la_LDFLAGS = -L$(top_builddir)/snd_parser/.libs",
+        "libagm_la_LIBADD = -ltinyalsa @OSAL_LIBS@ @GSL_LIBS@ @ATS_LIBS@ $(top_builddir)/snd_parser/libsndcardparser.la\n"
+        "libagm_la_LDFLAGS =",
+        "service in-tree libsndcardparser.la",
+    )
+    replace_once(
+        gm / "ipc/DBus/agm_server/Makefile.am",
+        "libagmserverwrapper_la_LIBADD = -lagm -L$(top_builddir)/service/.libs",
+        "libagmserverwrapper_la_LIBADD = $(top_builddir)/service/libagm.la",
+        "agm_server in-tree libagm.la",
+    )
+    replace_once(
+        gm / "plugins/alsalib/Makefile.am",
+        "libasound_module_pcm_agm_la_LIBADD  = -lasound -lsndcardparser -lagmclient",
+        "libasound_module_pcm_agm_la_LIBADD  = -lasound $(top_builddir)/snd_parser/libsndcardparser.la $(top_builddir)/ipc/DBus/agm_client/libagmclient.la",
+        "alsalib pcm in-tree .la",
+    )
+    replace_once(
+        gm / "plugins/alsalib/Makefile.am",
+        "libasound_module_ctl_agm_la_LIBADD  = -lasound -lsndcardparser -lagmclient",
+        "libasound_module_ctl_agm_la_LIBADD  = -lasound $(top_builddir)/snd_parser/libsndcardparser.la $(top_builddir)/ipc/DBus/agm_client/libagmclient.la",
+        "alsalib ctl in-tree .la",
+    )
+    replace_once(
+        gm / "plugins/tinyalsa/Makefile.am",
+        "libagm_pcm_plugin_la_LIBADD  = -ltinyalsa -lsndcardparser",
+        "libagm_pcm_plugin_la_LIBADD  = -ltinyalsa $(top_builddir)/snd_parser/libsndcardparser.la",
+        "tinyalsa pcm in-tree libsndcardparser.la",
+    )
+    replace_once(
+        gm / "plugins/tinyalsa/Makefile.am",
+        "if AGM_IPC_DBUS\n"
+        "libagm_pcm_plugin_la_LDFLAGS += -L$(top_builddir)/ipc/DBus/agm_client/.libs\n"
+        "libagm_pcm_plugin_la_LIBADD += -lagmclient\n"
+        "endif",
+        "if AGM_IPC_DBUS\n"
+        "libagm_pcm_plugin_la_LIBADD += $(top_builddir)/ipc/DBus/agm_client/libagmclient.la\n"
+        "endif",
+        "tinyalsa pcm in-tree libagmclient.la",
+    )
+    replace_once(
+        gm / "plugins/tinyalsa/Makefile.am",
+        "libagm_mixer_plugin_la_LIBADD  = -ltinyalsa -lsndcardparser",
+        "libagm_mixer_plugin_la_LIBADD  = -ltinyalsa $(top_builddir)/snd_parser/libsndcardparser.la",
+        "tinyalsa mixer in-tree libsndcardparser.la",
+    )
+    replace_once(
+        gm / "plugins/tinyalsa/Makefile.am",
+        "if AGM_IPC_DBUS\n"
+        "libagm_mixer_plugin_la_LIBADD += -lagmclient\n"
+        "libagm_mixer_plugin_la_LDFLAGS += -L$(top_builddir)/ipc/DBus/agm_client/.libs\n"
+        "endif",
+        "if AGM_IPC_DBUS\n"
+        "libagm_mixer_plugin_la_LIBADD += $(top_builddir)/ipc/DBus/agm_client/libagmclient.la\n"
+        "endif",
+        "tinyalsa mixer in-tree libagmclient.la",
+    )
+
 
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
