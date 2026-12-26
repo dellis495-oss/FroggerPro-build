@@ -46,11 +46,13 @@ readarray -t PKGS < <(grep -vE '^\s*(#|$)' "$WORK/packages")
 chroot "$r" /bin/bash -eu <<GUEST
 pacman-key --init
 pacman-key --populate archlinuxarm
-pacman -Syu --noconfirm
+# qemu-aarch64 on x86_64 cannot load aarch64 seccomp BPF (EINVAL 22), so pass --disable-sandbox
+# only at build time; the shipped /etc/pacman.conf keeps only DisableSandboxFilesystem.
+pacman -Syu --noconfirm --disable-sandbox
 for drop in linux-aarch64 linux-firmware linux-firmware-whence; do
     pacman -Qq "\$drop" >/dev/null 2>&1 && pacman -Rdd --noconfirm "\$drop" || true
 done
-pacman -S --noconfirm --needed ${PKGS[*]}
+pacman -S --noconfirm --needed --disable-sandbox ${PKGS[*]}
 pacman -Scc --noconfirm
 # Remove build-time keyring so no shared private key ships in the image;
 # ryu-firstboot.service generates a unique per-phone keyring on first start.
