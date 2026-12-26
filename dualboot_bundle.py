@@ -18,7 +18,8 @@ import ryu_linux_layout as _layout  # noqa: E402  single source of the sda14 geo
 # 55 GiB sda14 layout: must match the slot b initramfs lookup exactly.
 RYU_LINUX_BYTES = _layout.DISK_BYTES
 RYU_LINUX_PARTS = [(_layout.BOOT[0], _layout.BOOT[1] - _layout.BOOT[0] + 1),
-                   (_layout.ROOT[0], _layout.ROOT_BLOCKS)]
+                   (_layout.ROOT[0], _layout.ROOT_BLOCKS),
+                   (_layout.SHARED[0], _layout.SHARED_BLOCKS)]
 
 
 def layout(path):
@@ -82,18 +83,26 @@ def identify(path):
     table = json.loads(subprocess.check_output(
         ["sfdisk", "--json", "--sector-size", str(BLOCK), image]))["partitiontable"]
     require(table["label"] == "gpt" and table["sectorsize"] == BLOCK, "Expected a 4 KiB GPT")
-    boot, root = table["partitions"]
-    require(0 < boot["start"] < boot["start"] + boot["size"] <= root["start"]
-            and root["size"] > 0 and (root["start"] + root["size"]) * BLOCK <= image.stat().st_size,
-            "Overlapping or truncated Linux partitions")
     if layout(path) == "ryu_linux":
+        require(len(table["partitions"]) == 3, "Expected 3 partitions (boot, root, shared) in ryu_linux image")
+        boot, root, shared = table["partitions"]
+        require(0 < boot["start"] < boot["start"] + boot["size"] <= root["start"]
+                and root["size"] > 0 and root["start"] + root["size"] <= shared["start"]
+                and shared["size"] > 0 and (shared["start"] + shared["size"]) * BLOCK <= image.stat().st_size,
+                "Overlapping or truncated Linux partitions")
         require(image.stat().st_size == RYU_LINUX_BYTES and
-                [(p["start"], p["size"]) for p in (boot, root)] == RYU_LINUX_PARTS,
+                [(p["start"], p["size"]) for p in (boot, root, shared)] == RYU_LINUX_PARTS,
                 f"ryu_linux image does not match the {RYU_LINUX_BYTES >> 30} GiB sda14 geometry")
         # The boot scripts locate p2 by PARTUUID and need free space for LUKS2.
         # A matching 55 GiB disk size alone also admits older, full-size ext4 roots.
         list(_layout.repair_probes(image))
         require((path / "ryu_linux.img.chunks").is_file(), "Missing ryu_linux.img.chunks")
+    else:
+        require(len(table["partitions"]) == 2, "Expected 2 partitions (boot, root) in super Linux image")
+        boot, root = table["partitions"]
+        require(0 < boot["start"] < boot["start"] + boot["size"] <= root["start"]
+                and root["size"] > 0 and (root["start"] + root["size"]) * BLOCK <= image.stat().st_size,
+                "Overlapping or truncated Linux partitions")
     with (path / "boot.img").open("rb") as f:
         header = f.read(1580)
     require(header[:8] == b"ANDROID!" and struct.unpack_from("<I", header, 40)[0] == 4,

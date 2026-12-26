@@ -4,15 +4,19 @@
 """Slot b on the 55 GiB `ryu_linux` partition (sda14), outside Android's super.
 
 The partition holds a nested GPT. Signed early boot locates the second partition by GUID:
-  p1  LBA 2048-124927       480 MiB  ext2 pmOS_boot  70478245-61e2-42e9-a745-635c89acd588
-  p2  LBA 124928-14417914   54.5 GiB ext4 pmOS_root  2898a9c9-7ad5-4020-9e36-1e75bbb711aa
+  p1  LBA 2048-124927       480 MiB  ext2 pmOS_boot   70478245-61e2-42e9-a745-635c89acd588
+  p2  LBA 124928-7864319    29.5 GiB ext4 pmOS_root   2898a9c9-7ad5-4020-9e36-1e75bbb711aa
+  p3  LBA 7864320-14417914  25.0 GiB ryu_shared       (uninitialized in images; LUKS2 on device)
 The root filesystem ends 32 MiB before p2 does. The first start encrypts p2 in place
 (slotb-crypt/) and cryptsetup needs that room for the LUKS2 header. Early boot finds p2 by
-its partition GUID, which never changes. An image never contains a LUKS header.
+its partition GUID, which never changes. p3 is shared between Android (Slot A) and Linux
+(Slot B) as a LUKS2 container for live chroot/podman .img files, wordlists, and loot.
+An image never contains a LUKS header.
 UUIDs match what slot b runs since 2026-12-17 (dualboot-45g/). The partition grew from
 45 to 55 GiB (sda14 46972672-61390591, userdata shrunk 10 GiB; dualboot-45g/grow-55g/).
 
   ryu_linux_layout.py --geometry                       print BOOT_ID ROOT_ID root-filesystem-blocks
+  ryu_linux_layout.py --shared-geometry                print SHARED_GUID first-lba block-count
   ryu_linux_layout.py --bytes                          print the partition size in bytes
   ryu_linux_layout.py --assemble DONOR ROOT NEW        write NEW (+ NEW.chunks) from the
         verified donor's boot filesystem and a root ext4 of p2 size minus 32 MiB
@@ -37,20 +41,31 @@ BLOCK = 4096
 DISK_BLOCKS = 55 * 2**30 // 4096       # sda14 ryu_linux, 55 GiB (14417920 blocks)
 DISK_BYTES = DISK_BLOCKS * BLOCK
 BOOT = (2048, 124927)
-ROOT = (124928, DISK_BLOCKS - 6)       # last usable LBA: backup entries take 4, header 1
-ROOT_BLOCKS = ROOT[1] - ROOT[0] + 1    # 14292987
+ROOT = (124928, 7864319)               # 29.52 GiB; p3 starts 1 MiB-aligned at exact 30 GiB
+ROOT_BLOCKS = ROOT[1] - ROOT[0] + 1    # 7739392
+SHARED = (7864320, DISK_BLOCKS - 6)    # 25.00 GiB; last usable LBA: backup entries take 4, header 1
+SHARED_BLOCKS = SHARED[1] - SHARED[0] + 1  # 6553595
 LUKS_ROOM = 32 * 2**20                 # cryptsetup reencrypt --reduce-device-size
 ROOT_FS_BLOCKS = ROOT_BLOCKS - LUKS_ROOM // BLOCK
 DISK_GUID = uuid.uuid5(uuid.NAMESPACE_URL, "froggerpro:ryu_linux")
 ROOT_GUID = str(uuid.uuid5(DISK_GUID, "1"))    # PARTUUID of p2, used by slotb-crypt/lib.sh
+SHARED_GUID = str(uuid.uuid5(DISK_GUID, "2"))  # PARTUUID of p3, shared LUKS2 volume (Slot A <-> B)
 BOOT_ID = "70478245-61e2-42e9-a745-635c89acd588"
 ROOT_ID = "2898a9c9-7ad5-4020-9e36-1e75bbb711aa"
 DONOR_BOOT = (2048, 124927)            # pmOS_boot inside the 3.5 GB donor image
 CHUNK = 64 * 2**20
 # Same partition types as the image slot b boots from (dualboot-45g/build/proposed.img).
 TYPES = (uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b"),   # EFI System (pmOS_boot)
-         uuid.UUID("b921b045-1df0-41c3-af44-4c6f280d3fae"))   # Linux root, ARM64
+         uuid.UUID("b921b045-1df0-41c3-af44-4c6f280d3fae"),   # Linux root, ARM64
+         uuid.UUID("0fc63daf-8483-4772-8e79-3d69d8477de4"))   # Linux filesystem data (ryu_shared)
 ZERO_CHUNK = hashlib.sha256(bytes(CHUNK)).hexdigest()
+
+
+def has_shared():
+    """True when the active geometry includes p3 (ryu_shared) after p2.
+    slotb-crypt/live_test.py and solo/build-solo.py adjust DISK_BLOCKS/ROOT to DISK_BLOCKS - 6,
+    which suppresses p3 automatically."""
+    return ROOT[1] < SHARED[0] and SHARED[1] <= DISK_BLOCKS - 6
 
 
 def require(ok, message):
@@ -61,19 +76,23 @@ def require(ok, message):
 def gpt_tables(disk_guid):
     """Protective MBR + primary header/entries, and backup entries/header (4 KiB sectors)."""
     entries = bytearray(4 * BLOCK)       # 128 entries x 128 bytes
-    for n, (first, last) in enumerate((BOOT, ROOT)):
+    parts = [(BOOT, TYPES[0], "primary"), (ROOT, TYPES[1], "primary")]
+    if has_shared():
+        parts.append((SHARED, TYPES[2], "ryu_shared"))
+    for n, ((first, last), ptype, name) in enumerate(parts):
         e = n * 128
-        entries[e:e + 16] = TYPES[n].bytes_le
+        entries[e:e + 16] = ptype.bytes_le
         entries[e + 16:e + 32] = uuid.uuid5(disk_guid, str(n)).bytes_le
         struct.pack_into("<QQQ", entries, e + 32, first, last, 0)
-        entries[e + 56:e + 56 + 14] = "primary".encode("utf-16le")
+        encoded = name.encode("utf-16le")
+        entries[e + 56:e + 56 + len(encoded)] = encoded
     crc_entries = zlib.crc32(entries)
 
     def header(current, backup, table):
         h = bytearray(BLOCK)
         h[:8] = b"EFI PART"
         struct.pack_into("<IIII", h, 8, 0x00010000, 92, 0, 0)
-        struct.pack_into("<QQQQ", h, 24, current, backup, 6, ROOT[1])
+        struct.pack_into("<QQQQ", h, 24, current, backup, 6, DISK_BLOCKS - 6)
         h[56:72] = disk_guid.bytes_le
         struct.pack_into("<QIII", h, 72, table, 128, 128, crc_entries)
         struct.pack_into("<I", h, 16, zlib.crc32(h[:92]))
@@ -341,11 +360,14 @@ def verify(img):
         f.seek(2 * BLOCK)
         entries = f.read(4 * BLOCK)
         require(zlib.crc32(entries) == struct.unpack_from("<I", h, 88)[0], "bad GPT entries")
-        parts = [struct.unpack_from("<QQ", entries, n * 128 + 32) for n in range(3)]
-        require(parts == [BOOT, ROOT, (0, 0)], f"unexpected partitions {parts}")
+        want_parts = [BOOT, ROOT, SHARED, (0, 0)] if has_shared() else [BOOT, ROOT, (0, 0)]
+        parts = [struct.unpack_from("<QQ", entries, n * 128 + 32) for n in range(len(want_parts))]
+        require(parts == want_parts, f"unexpected partitions {parts}")
         f.seek((DISK_BLOCKS - 1) * BLOCK)
         require(f.read(8) == b"EFI PART", "missing backup GPT header")
         require(not has_luks_header(f, ROOT[0] * BLOCK), "the root is encrypted; an image must never be")
+        if has_shared():
+            require(not has_luks_header(f, SHARED[0] * BLOCK), "ryu_shared is encrypted; an image must never be")
         for (first, _), want_label, want_id in ((BOOT, b"pmOS_boot", BOOT_ID), (ROOT, b"pmOS_root", ROOT_ID)):
             label, fid, count, bsize = ext_info(f, first * BLOCK)
             if first == ROOT[0]:
@@ -366,6 +388,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--geometry", action="store_true")
+    g.add_argument("--shared-geometry", action="store_true")
     g.add_argument("--bytes", action="store_true")
     g.add_argument("--assemble", nargs=3, type=Path, metavar=("DONOR", "ROOT", "NEW"))
     g.add_argument("--repair-probes", type=Path, metavar="IMG")
@@ -375,6 +398,8 @@ def main():
     a = p.parse_args()
     if a.geometry:
         print(BOOT_ID, ROOT_ID, ROOT_FS_BLOCKS)
+    elif a.shared_geometry:
+        print(SHARED_GUID, SHARED[0], SHARED_BLOCKS)
     elif a.bytes:
         print(DISK_BYTES)
     elif a.repair_probes:

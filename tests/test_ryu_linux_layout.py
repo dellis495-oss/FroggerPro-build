@@ -21,15 +21,23 @@ class RyuLinuxLayout(unittest.TestCase):
         self.assertEqual(layout.DISK_BLOCKS, 61390591 - 46972672 + 1)
         self.assertEqual(layout.DISK_BYTES, 55 * 2**30)
         self.assertEqual(layout.BOOT, (2048, 124927))
-        self.assertEqual(layout.ROOT, (124928, 14417914))
-        self.assertEqual(layout.ROOT_BLOCKS, 14292987)
+        self.assertEqual(layout.ROOT, (124928, 7864319))
+        self.assertEqual(layout.ROOT_BLOCKS, 7739392)
+        self.assertEqual(layout.SHARED, (7864320, 14417914))
+        self.assertEqual(layout.SHARED_BLOCKS, 6553595)
+        self.assertEqual(layout.SHARED[0] * layout.BLOCK, 30 * 2**30)
+        self.assertEqual(layout.SHARED_GUID, "db0e4ead-e2cc-5a47-92b5-17df8c645eb2")
         self.assertEqual(bundle.RYU_LINUX_BYTES, layout.DISK_BYTES)
         self.assertEqual(bundle.RYU_LINUX_PARTS,
                          [(layout.BOOT[0], layout.BOOT[1] - layout.BOOT[0] + 1),
-                          (layout.ROOT[0], layout.ROOT_BLOCKS)])
+                          (layout.ROOT[0], layout.ROOT_BLOCKS),
+                          (layout.SHARED[0], layout.SHARED_BLOCKS)])
         out = subprocess.run([sys.executable, FB / "ryu_linux_layout.py", "--geometry"],
                              capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual(out, [layout.BOOT_ID, layout.ROOT_ID, str(layout.ROOT_FS_BLOCKS)])
+        out = subprocess.run([sys.executable, FB / "ryu_linux_layout.py", "--shared-geometry"],
+                             capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(out, [layout.SHARED_GUID, str(layout.SHARED[0]), str(layout.SHARED_BLOCKS)])
         out = subprocess.run([sys.executable, FB / "ryu_linux_layout.py", "--bytes"],
                              capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual(out, [str(55 * 2**30)])
@@ -115,10 +123,28 @@ class RyuLinuxLayout(unittest.TestCase):
             struct.pack_into("<I", h, 16, 0)
             self.assertEqual(zlib.crc32(h), crc)
             self.assertEqual(struct.unpack_from("<I", header, 88)[0], zlib.crc32(table))
-            parts = [struct.unpack_from("<QQ", table, n * 128 + 32) for n in range(3)]
-            self.assertEqual(parts, [layout.BOOT, layout.ROOT, (0, 0)])
+            parts = [struct.unpack_from("<QQ", table, n * 128 + 32) for n in range(4)]
+            self.assertEqual(parts, [layout.BOOT, layout.ROOT, layout.SHARED, (0, 0)])
             self.assertEqual(table[:16], layout.TYPES[0].bytes_le)
             self.assertEqual(table[128:144], layout.TYPES[1].bytes_le)
+            self.assertEqual(table[256:272], layout.TYPES[2].bytes_le)
+            self.assertEqual(table[256 + 56:256 + 56 + 20], "ryu_shared".encode("utf-16le"))
+        # Entry #2 on the real DISK_GUID carries SHARED_GUID.
+        real_start, _ = layout.gpt_tables(layout.DISK_GUID)
+        self.assertEqual(
+            str(uuid.UUID(bytes_le=real_start[2 * 4096 + 2 * 128 + 16:2 * 4096 + 2 * 128 + 32])),
+            layout.SHARED_GUID,
+        )
+        # Shrinking DISK_BLOCKS/ROOT (as slotb-crypt/live_test.py and build-solo.py do) omits p3.
+        saved = layout.DISK_BLOCKS, layout.ROOT
+        try:
+            layout.DISK_BLOCKS = 200000
+            layout.ROOT = (124928, layout.DISK_BLOCKS - 6)
+            small_start, _ = layout.gpt_tables(layout.DISK_GUID)
+            small_parts = [struct.unpack_from("<QQ", small_start[2 * 4096:], n * 128 + 32) for n in range(3)]
+            self.assertEqual(small_parts, [layout.BOOT, layout.ROOT, (0, 0)])
+        finally:
+            layout.DISK_BLOCKS, layout.ROOT = saved
 
     def test_bundle_layout_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
