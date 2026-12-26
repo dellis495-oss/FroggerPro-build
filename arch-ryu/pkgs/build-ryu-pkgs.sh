@@ -12,6 +12,7 @@ ARCH_DIR=$(dirname "$PKGS_DIR")
 FB=$(dirname "$ARCH_DIR")
 PKGS_SRC_DIR="${RYU_PKGS_DIR:-$PKGS_DIR}"
 RYU_ARCH_REPO="${RYU_ARCH_REPO:-$FB/local-builds/ryu-arch-repo}"
+KAERU_KBD_SRC="${RYU_KAERU_KBD_SRC:-/home/reaper/Frogger/kaeru-keyboard}"
 
 ALARM_URL="${RYU_ALARM_URL:-http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz}"
 ALARM_KEY="68B3537F39A313B3E574D06777193F152BDBE6A6"
@@ -24,6 +25,7 @@ SIG="${RYU_ALARM_SIG:-$TARBALL.sig}"
 #   ryu-hexagonrpcd
 #   ryu-audioreach
 #   libssc -> iio-sensor-proxy-ssc
+#   kaeru-keyboard (local source tree from RYU_KAERU_KBD_SRC)
 ALL_PKGS=(
     qrtr
     rmtfs
@@ -33,6 +35,7 @@ ALL_PKGS=(
     ryu-audioreach
     libssc
     iio-sensor-proxy-ssc
+    kaeru-keyboard
 )
 
 die() { echo "[ryu-pkgs] ERROR: $*" >&2; exit 1; }
@@ -55,6 +58,7 @@ Environment:
   RYU_ALARM_SIG      Override cached tarball signature path
   RYU_ALARM_URL      Override Arch Linux ARM tarball download URL
   RYU_PKGS_DIR       Override PKGBUILDs source directory
+  RYU_KAERU_KBD_SRC  Override kaeru-keyboard source directory
 USAGE
 }
 
@@ -124,7 +128,7 @@ fi
 if [[ $mode == check ]]; then
     missing=0
     echo "Ryu Arch Step-6 build plan (dependency order):"
-    echo "  Full order: qrtr -> {rmtfs, tqftpserv, pd-mapper}; ryu-hexagonrpcd; ryu-audioreach; libssc -> iio-sensor-proxy-ssc"
+    echo "  Full order: qrtr -> {rmtfs, tqftpserv, pd-mapper}; ryu-hexagonrpcd; ryu-audioreach; libssc -> iio-sensor-proxy-ssc; kaeru-keyboard"
     echo "  Output repo: $RYU_ARCH_REPO"
     echo "  Signing: $( (( do_sign )) && echo "enabled (RYU_GPG_KEY=${RYU_GPG_KEY:-<unset>})" || echo "disabled" )"
     echo "Selected packages:"
@@ -141,6 +145,14 @@ if [[ $mode == check ]]; then
             echo "  - $p (local dep: $deps) [$status: $pkgbuild]"
         else
             echo "  - $p [$status: $pkgbuild]"
+        fi
+        if [[ $p == kaeru-keyboard ]]; then
+            if [[ -f $KAERU_KBD_SRC/meson.build ]]; then
+                echo "    source: OK ($KAERU_KBD_SRC/meson.build)"
+            else
+                echo "    source: MISSING ($KAERU_KBD_SRC/meson.build)"
+                missing=1
+            fi
         fi
     done
     echo "Host tools:"
@@ -191,6 +203,9 @@ if (( do_sign )); then
 fi
 for p in "${BUILD_LIST[@]}"; do
     [[ -r $PKGS_SRC_DIR/$p/PKGBUILD ]] || die "missing PKGBUILD: $PKGS_SRC_DIR/$p/PKGBUILD"
+    if [[ $p == kaeru-keyboard ]]; then
+        [[ -f $KAERU_KBD_SRC/meson.build ]] || die "missing kaeru-keyboard source: $KAERU_KBD_SRC/meson.build"
+    fi
 done
 
 mkdir -p "$CACHE_DIR" "$RYU_ARCH_REPO"
@@ -249,7 +264,7 @@ pkg_local_deps() {
 
 is_local_pkg() {
     case "$1" in
-        qrtr|rmtfs|tqftpserv|pd-mapper|ryu-hexagonrpcd|ryu-audioreach|libssc|iio-sensor-proxy-ssc) return 0 ;;
+        qrtr|rmtfs|tqftpserv|pd-mapper|ryu-hexagonrpcd|ryu-audioreach|libssc|iio-sensor-proxy-ssc|kaeru-keyboard) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -309,7 +324,7 @@ chmod 755 "$GUEST_SCRIPT"
 
 # Build packages inside an unprivileged Arch Linux ARM aarch64 staging rootfs.
 unshare --user --map-user=0 --map-group=0 --map-auto --mount --pid --fork --mount-proc bash -euo pipefail -c '
-    stage=$1 tarball=$2 pkgs_src=$3 repo_in=$4 out_stage=$5 build_list_str=$6 host_qemu=$7 guest_script=$8
+    stage=$1 tarball=$2 pkgs_src=$3 repo_in=$4 out_stage=$5 build_list_str=$6 host_qemu=$7 guest_script=$8 kaeru_kbd_src=$9
     read -r -a build_list <<< "$build_list_str"
 
     unmount_stage() {
@@ -345,6 +360,11 @@ unshare --user --map-user=0 --map-group=0 --map-auto --mount --pid --fork --moun
     install -m 755 "$guest_script" "$stage/work/build-guest.sh"
     for p in "${build_list[@]}"; do
         cp -a --no-preserve=ownership "$pkgs_src/$p" "$stage/work/src/$p"
+        if [[ $p == kaeru-keyboard ]]; then
+            mkdir -p "$stage/work/src/kaeru-keyboard/kaeru-keyboard-src"
+            tar --exclude=.git --exclude=build --exclude=stage-arm64 -cf - -C "$kaeru_kbd_src" . | \
+                tar -xf - -C "$stage/work/src/kaeru-keyboard/kaeru-keyboard-src"
+        fi
     done
     # Copy any previously built packages so --only can satisfy local deps (qrtr, libssc).
     shopt -s nullglob
@@ -367,7 +387,7 @@ unshare --user --map-user=0 --map-group=0 --map-auto --mount --pid --fork --moun
         cp -a --no-preserve=ownership "$f" "$out_stage/"
     done
     shopt -u nullglob
-' _ "$STAGE" "$TARBALL" "$PKGS_SRC_DIR" "$RYU_ARCH_REPO" "$OUT_STAGE" "$BUILD_LIST_STR" "$HOST_QEMU" "$GUEST_SCRIPT"
+' _ "$STAGE" "$TARBALL" "$PKGS_SRC_DIR" "$RYU_ARCH_REPO" "$OUT_STAGE" "$BUILD_LIST_STR" "$HOST_QEMU" "$GUEST_SCRIPT" "$KAERU_KBD_SRC"
 
 shopt -s nullglob
 new_pkgs=("$OUT_STAGE"/*.pkg.tar.zst)

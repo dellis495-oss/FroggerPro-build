@@ -35,6 +35,7 @@ class RyuArchTests(unittest.TestCase):
             "arch-ryu/kwin-probe.sh",
             "arch-ryu/froggerpro-backlight-kick",
             "arch-ryu/ryu-usb-ncm",
+            "arch-ryu/ryu-wifi-diag",
             "arch-ryu/firstboot/ryu-firstboot",
             "arch-ryu/roles/ryu-role-install",
             "nethunter-ryu/stage-slotb-hw.sh",
@@ -123,8 +124,34 @@ class RyuArchTests(unittest.TestCase):
 
     def test_wifi_and_usb_ssh_wiring(self):
         inputs = (ARCH / "inputs.sh").read_text()
-        for name in ("ryu-usb-ncm", "ryu-usb-ncm.service", "ryu-usb.nmconnection"):
+        for name in ("ryu-usb-ncm", "ryu-usb-ncm.service", "ryu-usb.nmconnection", "ryu-wifi-diag"):
             self.assertIn(name, inputs)
+        diag = ARCH / "ryu-wifi-diag"
+        self.assertTrue(diag.is_file())
+        self.assertTrue(os.access(diag, os.X_OK))
+        subprocess.run(["sh", "-n", str(diag)], check=True)
+        diag_text = diag.read_text()
+        for expected in (
+            "/sys/class/remoteproc/remoteproc*",
+            "/sys/kernel/icnss",
+            "/usr/lib/firmware/qca6750",
+            "WCNSS_qcom_cfg.ini",
+            "/run/msm-firmware-loader/target/qca6750",
+            "msm-firmware-loader.service",
+            "msm-firmware-loader-unpack.service",
+            "rmtfs.service",
+            "tqftpserv.service",
+            "pd-mapper.service",
+            "ryu-modem.service",
+            "froggerpro-wifi.service",
+            "wpa_supplicant.service",
+            "NetworkManager.service",
+            "rfkill list",
+            "ip -br link",
+            "nmcli device status",
+            "qca6750|icnss|wpss|wlan0",
+        ):
+            self.assertIn(expected, diag_text)
         customize = (ARCH / "customize.sh").read_text()
         for expected in (
             "wpa_supplicant.service",
@@ -133,6 +160,19 @@ class RyuArchTests(unittest.TestCase):
             "49-ryu-network.rules",
             "49-ryu-power.rules",
             "etc/NetworkManager/system-connections/ryu-usb.nmconnection 600",
+            "etc/NetworkManager/conf.d/10-ryu-wifi.conf",
+            "wifi.backend=wpa_supplicant",
+            "wifi.scan-rand-mac-address=no",
+            "wifi.cloned-mac-address=preserve",
+            'rm -f -- "$r/usr/lib/systemd/system/wpa_supplicant@.service"',
+            "wpa_supplicant-wired@.service",
+            "wpa_supplicant-nl80211@.service",
+            "/etc/systemd/system/froggerpro-wifi.service.d/step6-modem-tftp.conf",
+            "After=tqftpserv.service pd-mapper.service rmtfs.service ryu-modem.service",
+            "Wants=tqftpserv.service pd-mapper.service rmtfs.service ryu-modem.service",
+            "ExecStartPre=-/usr/bin/rfkill unblock wifi",
+            "TimeoutStartSec=90",
+            'copy "$WORK/ryu-wifi-diag" usr/local/bin/ryu-wifi-diag 755',
             "etc/ssh/sshd_config.d/20-ryu-arch.conf",
             "sshd.service",
         ):
@@ -322,6 +362,7 @@ class RyuArchTests(unittest.TestCase):
             "ryu-audioreach",
             "libssc",
             "iio-sensor-proxy-ssc",
+            "kaeru-keyboard",
         )
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
@@ -330,8 +371,16 @@ class RyuArchTests(unittest.TestCase):
                 d = pkgs_dir / pkg
                 d.mkdir(parents=True)
                 (d / "PKGBUILD").write_text(f"pkgname={pkg}\npkgver=1.0\npkgrel=1\narch=('aarch64')\n")
+            kbd_src = t / "kaeru-keyboard-src"
+            kbd_src.mkdir()
+            (kbd_src / "meson.build").write_text("project('kaeru-keyboard', 'c')\n")
             repo_dir = t / "nonexistent-repo"
-            env = {**os.environ, "RYU_PKGS_DIR": str(pkgs_dir), "RYU_ARCH_REPO": str(repo_dir)}
+            env = {
+                **os.environ,
+                "RYU_PKGS_DIR": str(pkgs_dir),
+                "RYU_ARCH_REPO": str(repo_dir),
+                "RYU_KAERU_KBD_SRC": str(kbd_src),
+            }
             r = subprocess.run(["bash", str(script), "--check"], env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
             self.assertIn("Check passed (read-only)", r.stdout)
@@ -345,6 +394,17 @@ class RyuArchTests(unittest.TestCase):
                                   env=env, capture_output=True, text=True)
             self.assertEqual(only.returncode, 0, only.stderr + only.stdout)
             self.assertIn("local dep: qrtr", only.stdout)
+            only_kbd = subprocess.run(["bash", str(script), "--check", "--only", "kaeru-keyboard"],
+                                      env=env, capture_output=True, text=True)
+            self.assertEqual(only_kbd.returncode, 0, only_kbd.stderr + only_kbd.stdout)
+            self.assertIn("source: OK", only_kbd.stdout)
+            missing_kbd = subprocess.run(
+                ["bash", str(script), "--check", "--only", "kaeru-keyboard"],
+                env={**env, "RYU_KAERU_KBD_SRC": str(t / "missing-kbd")},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(missing_kbd.returncode, 0)
+            self.assertIn("source: MISSING", missing_kbd.stdout)
             bad = subprocess.run(["bash", str(script), "--check", "--only", "nope"],
                                  env=env, capture_output=True, text=True)
             self.assertNotEqual(bad.returncode, 0)
@@ -357,6 +417,10 @@ class RyuArchTests(unittest.TestCase):
             self.assertIn("RYU_GPG_KEY", no_key.stdout)
         text = script.read_text()
         self.assertIn("PKGEXT=.pkg.tar.zst", text)
+        self.assertIn("KAERU_KBD_SRC=", text)
+        self.assertIn("tar --exclude=.git --exclude=build --exclude=stage-arm64", text)
+        self.assertIn("kaeru_kbd_src=$9", text)
+        self.assertIn("iio-sensor-proxy-ssc|kaeru-keyboard)", text)
         self.assertNotIn("--syncdeps", text)
         self.assertNotIn("pacman-nosandbox", text)
         self.assertNotIn("sudoers.d/10-builder", text)
@@ -509,6 +573,14 @@ class RyuArchTests(unittest.TestCase):
             "systemd-sysusers",
             "chown -R fastrpc:fastrpc /var/lib/droid-juicer/sensors",
             "qrtr-ns.service",
+            "ryu-local/kaeru-keyboard",
+            "step6_pkgs+=(kaeru-keyboard)",
+            "$r/usr/bin/kaeru-keyboard",
+            "$r/usr/share/applications/org.froggerpro.kaerukeyboard-kwin.desktop",
+            "$r/etc/skel/.config/kwinrc",
+            "$r/home/$LINUX_USER/.config/kwinrc",
+            "InputMethod=/usr/share/applications/org.froggerpro.kaerukeyboard-kwin.desktop",
+            "VirtualKeyboardEnabled=true",
         ):
             self.assertIn(expected, customize)
 

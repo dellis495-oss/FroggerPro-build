@@ -85,6 +85,11 @@ pacman -S --noconfirm --needed --disable-sandbox ${PKGS[*]}
 if [[ $HAS_RYU_REPO == 1 ]]; then
     pacman -Sy --noconfirm --disable-sandbox
     mapfile -t step6_pkgs < <(pacman -Slq ryu-local 2>/dev/null || true)
+    # Include kaeru-keyboard explicitly whenever present in [ryu-local].
+    if pacman -Si ryu-local/kaeru-keyboard >/dev/null 2>&1 && \
+       ! printf '%s\n' "\${step6_pkgs[@]}" | grep -qx 'kaeru-keyboard'; then
+        step6_pkgs+=(kaeru-keyboard)
+    fi
     if (( \${#step6_pkgs[@]} > 0 )); then
         # iio-sensor-proxy-ssc replaces stock iio-sensor-proxy cleanly without conflict prompts.
         if printf '%s\n' "\${step6_pkgs[@]}" | grep -qx 'iio-sensor-proxy-ssc' && pacman -Qq iio-sensor-proxy >/dev/null 2>&1; then
@@ -209,6 +214,17 @@ copy "$WORK/froggerpro-backlight-kick.service" usr/lib/systemd/system/froggerpro
 copy "$WORK/ryu-usb-ncm" usr/libexec/ryu-usb-ncm 755
 copy "$WORK/ryu-usb-ncm.service" usr/lib/systemd/system/ryu-usb-ncm.service
 copy "$WORK/ryu-usb.nmconnection" etc/NetworkManager/system-connections/ryu-usb.nmconnection 600
+copy "$WORK/ryu-wifi-diag" usr/local/bin/ryu-wifi-diag 755
+install -d -m 755 "$r/etc/NetworkManager/conf.d"
+cat > "$r/etc/NetworkManager/conf.d/10-ryu-wifi.conf" <<'NMWIFI'
+[device]
+wifi.backend=wpa_supplicant
+wifi.scan-rand-mac-address=no
+
+[connection]
+wifi.cloned-mac-address=preserve
+NMWIFI
+chmod 644 "$r/etc/NetworkManager/conf.d/10-ryu-wifi.conf"
 copy "$WORK/95-ryu-arch-display.conf" etc/environment.d/95-ryu-arch-display.conf
 copy "$WORK/ryu-plasma.service" usr/lib/systemd/system/ryu-plasma.service
 copy "$WORK/ryu-android-confirm" usr/bin/ryu-android-confirm 755
@@ -302,6 +318,19 @@ GUEST
 { printf '%s:' "$LINUX_USER"; cat "$WORK/credential"; } | chroot "$r" chpasswd -e
 install -Dm644 /dev/null "$r/var/lib/systemd/linger/$LINUX_USER"
 
+# Wire kaeru-keyboard as KWin 6 Wayland InputMethod when packaged in [ryu-local].
+if [[ -x $r/usr/bin/kaeru-keyboard && -f $r/usr/share/applications/org.froggerpro.kaerukeyboard-kwin.desktop ]]; then
+    install -d -m 755 "$r/etc/skel/.config"
+    cat > "$r/etc/skel/.config/kwinrc" <<'KWINRC'
+[Wayland]
+InputMethod=/usr/share/applications/org.froggerpro.kaerukeyboard-kwin.desktop
+VirtualKeyboardEnabled=true
+KWINRC
+    chmod 644 "$r/etc/skel/.config/kwinrc"
+    install -d -m 755 -o 1000 -g 1000 "$r/home/$LINUX_USER/.config"
+    install -m 644 -o 1000 -g 1000 "$r/etc/skel/.config/kwinrc" "$r/home/$LINUX_USER/.config/kwinrc"
+fi
+
 # Brand as Ryu Arch (keeps ID=archarm intact).
 python3 "$WORK/brand.py" "$r"
 
@@ -323,6 +352,12 @@ done
 
 # Clean staging inputs (including login hash).
 rm -rf -- "$WORK"
+
+# Match upstream NetHunter Pro rootfs-cleanup: avoid 1-minute boot stall from wpa_supplicant@ units.
+# Keep wpa_supplicant.service enabled for dbus-broker activation.
+rm -f -- "$r/usr/lib/systemd/system/wpa_supplicant@.service" \
+    "$r/usr/lib/systemd/system/wpa_supplicant-wired@.service" \
+    "$r/usr/lib/systemd/system/wpa_supplicant-nl80211@.service"
 
 # Keep SSH and server units off by default, and disable systemd-networkd so NetworkManager owns interfaces.
 # Keep qrtr-ns.service disabled because the FroggerPro 6.6 kernel provides in-kernel QRTR NS.
@@ -363,6 +398,18 @@ for unit in rmtfs.service tqftpserv.service pd-mapper.service; do
     fi
 done
 if [[ $modem_deps_ok == 1 ]]; then
+    # QCA6750 WPSS needs tqftpserv serving qca6750/** and QMI DMS before bringing up wlan0.
+    install -d -m 755 "$r/etc/systemd/system/froggerpro-wifi.service.d"
+    cat > "$r/etc/systemd/system/froggerpro-wifi.service.d/step6-modem-tftp.conf" <<'WIFIDROP'
+[Unit]
+After=tqftpserv.service pd-mapper.service rmtfs.service ryu-modem.service
+Wants=tqftpserv.service pd-mapper.service rmtfs.service ryu-modem.service
+
+[Service]
+ExecStartPre=-/usr/bin/rfkill unblock wifi
+TimeoutStartSec=90
+WIFIDROP
+    chmod 644 "$r/etc/systemd/system/froggerpro-wifi.service.d/step6-modem-tftp.conf"
     systemctl --root="$r" enable rmtfs.service tqftpserv.service pd-mapper.service 2>/dev/null || true
     for unit in ryu-modem.service ryu-mobile-data-watch.service ryu-modem-ready.service; do
         if [[ -e $r/usr/lib/systemd/system/$unit || -e $r/etc/systemd/system/$unit ]]; then

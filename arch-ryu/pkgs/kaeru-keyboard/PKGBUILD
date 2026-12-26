@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# Maintainer: ReapinOnline <reaper@reapingonline.org>
+
+pkgname=kaeru-keyboard
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='KaeruKeyboard on-screen keyboard with terminal row for Ryu Arch'
+arch=('aarch64')
+license=('GPL-3.0-only')
+# libfeedback is AUR-only and intentionally omitted as a hard dependency.
+depends=('glib2' 'gtk3' 'gtk-layer-shell' 'libxkbcommon' 'wayland')
+# Arch 2024+ ships glib-compile-resources in glib2-devel.
+makedepends=('meson' 'ninja' 'pkgconf' 'wayland-protocols' 'glib2-devel')
+source=()
+sha256sums=()
+
+build() {
+  meson setup build "$startdir/kaeru-keyboard-src" \
+    --prefix=/usr \
+    --buildtype=release
+  ninja -C build
+}
+
+package() {
+  DESTDIR="$pkgdir" ninja -C build install
+  [[ -f "$pkgdir/usr/bin/kaeru-keyboard" ]]
+  [[ -f "$pkgdir/usr/bin/kaeru-keyboard-session" ]]
+  [[ -f "$pkgdir/usr/share/kaeru-keyboard/words.tsv" ]]
+  [[ -f "$pkgdir/usr/share/applications/org.froggerpro.kaerukeyboard-kwin.desktop" ]]
+}
