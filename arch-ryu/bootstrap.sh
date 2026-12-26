@@ -55,36 +55,51 @@ INPUTS_TAR=$1
 OUT_TAR=$2
 [[ -r $INPUTS_TAR ]] || die "missing inputs archive: $INPUTS_TAR"
 
+CACHE_DIR="${RYU_BOOTSTRAP_TMP:-/var/tmp}/ryu-arch-cache"
 TMP_ROOT=$(mktemp -d "${RYU_BOOTSTRAP_TMP:-/var/tmp}/ryu-arch.XXXXXX")
-trap 'rm -rf "$TMP_ROOT"' EXIT
+cleanup_outer() {
+    if [[ -d $TMP_ROOT ]]; then
+        chmod -R u+w "$TMP_ROOT" 2>/dev/null || true
+        rm -rf "$TMP_ROOT" 2>/dev/null || \
+            unshare --user --map-auto bash -c 'chmod -R u+w "$1" 2>/dev/null || true; rm -rf "$1"' _ "$TMP_ROOT" 2>/dev/null || true
+    fi
+}
+trap cleanup_outer EXIT
 STAGE="$TMP_ROOT/rootfs"
-mkdir -p "$STAGE"
+mkdir -p "$STAGE" "$CACHE_DIR"
 
-TARBALL="${RYU_ALARM_TARBALL:-$TMP_ROOT/alarm.tar.gz}"
+TARBALL="${RYU_ALARM_TARBALL:-$CACHE_DIR/ArchLinuxARM-aarch64-latest.tar.gz}"
 SIG="${RYU_ALARM_SIG:-$TARBALL.sig}"
-if [[ ! -r $TARBALL ]]; then
+if [[ ! -r $TARBALL || ! -r $SIG ]]; then
     echo "[arch-bootstrap] Downloading Arch Linux ARM rootfs..." >&2
-    curl -fL --retry 3 -o "$TARBALL" "$ALARM_URL"
-    curl -fL --retry 3 -o "$SIG" "$ALARM_URL.sig"
+    curl -fL --retry 3 -o "$TARBALL.partial" "$ALARM_URL"
+    curl -fL --retry 3 -o "$SIG.partial" "$ALARM_URL.sig"
+    mv "$TARBALL.partial" "$TARBALL"
+    mv "$SIG.partial" "$SIG"
 fi
 verify_tarball "$TARBALL" "$SIG"
 
 export ARCH_CUSTOMIZE_HOOK=1
 unshare --user --map-auto --mount --pid --fork --mount-proc bash -euo pipefail -c '
     stage=$1 inputs=$2 tarball=$3 max_bytes=$4
-    bsdtar -xpf "$tarball" -C "$stage"
-    mkdir -m 700 -p "$stage/tmp/ryukaeru-input"
-    tar -xf "$inputs" -C "$stage/tmp/ryukaeru-input"
-    mount --bind /dev "$stage/dev"
-    mount -t proc proc "$stage/proc"
-    mount -t sysfs sysfs "$stage/sys"
     cleanup() {
         umount -l "$stage/sys" "$stage/proc" "$stage/dev" 2>/dev/null || true
+        chmod -R u+w "$stage" 2>/dev/null || true
+        rm -rf "$stage" 2>/dev/null || true
     }
     trap cleanup EXIT
+    bsdtar --no-xattrs --no-fflags -xpf "$tarball" -C "$stage"
+    mkdir -m 700 -p "$stage/tmp/ryukaeru-input"
+    tar -xf "$inputs" -C "$stage/tmp/ryukaeru-input"
+    rm -f "$stage/etc/resolv.conf"
+    cp -L /etc/resolv.conf "$stage/etc/resolv.conf"
+    mount --rbind /dev "$stage/dev"
+    mount --make-rslave "$stage/dev"
+    mount -t proc proc "$stage/proc"
+    mount --rbind /sys "$stage/sys"
+    mount --make-rslave "$stage/sys"
     bash "$stage/tmp/ryukaeru-input/customize.sh" "$stage" >&2
-    cleanup
-    trap - EXIT
+    umount -l "$stage/sys" "$stage/proc" "$stage/dev" 2>/dev/null || true
     used=$(du -sb "$stage" | awk "{print \$1}")
     if (( used > max_bytes )); then
         echo "[arch-bootstrap] ERROR: rootfs exceeds size cap ($used > $max_bytes)" >&2

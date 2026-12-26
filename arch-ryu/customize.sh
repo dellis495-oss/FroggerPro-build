@@ -19,7 +19,11 @@ LINUX_USER=${LINUX_USER:-ryu}
 copy() { install -D -m "${3:-644}" "$1" "$r/$2"; }
 
 # Disable ONLY Landlock filesystem sandboxing in pacman (kernel 6.6 lacks Landlock).
-sed -i 's/^#DisableSandboxFilesystem$/DisableSandboxFilesystem/' "$r/etc/pacman.conf"
+if grep -q '^#DisableSandboxFilesystem$' "$r/etc/pacman.conf"; then
+    sed -i 's/^#DisableSandboxFilesystem$/DisableSandboxFilesystem/' "$r/etc/pacman.conf"
+elif grep -q '^#DisableSandbox$' "$r/etc/pacman.conf"; then
+    sed -i 's/^#DisableSandbox$/DisableSandbox/' "$r/etc/pacman.conf"
+fi
 
 # Ensure signed BlackArch & optional ryu repo stanzas sit LAST so ALARM always wins base pkgs.
 if ! grep -q '^#\[blackarch\]' "$r/etc/pacman.conf"; then
@@ -170,14 +174,22 @@ systemctl --root="$r" mask systemd-repart.service systemd-firstboot.service
 
 # Enable Plasma Mobile, core hardware, first-boot keyring, and shared vault shutdown.
 systemctl --root="$r" enable \
-    ryu-plasma.service seatd.service NetworkManager.service bluetooth.service \
+    ryu-plasma.service seatd.service NetworkManager.service systemd-resolved.service \
+    bluetooth.service ModemManager.service \
     msm-firmware-loader.service msm-firmware-loader-unpack.service \
     froggerpro-wifi.service ryu-adsp.service ryu-firstboot.service \
     ryu-ids.timer ryu-posture.service ryu-shared-shutdown.service \
-    rmtfs.service tqftpserv.service pd-mapper.service ModemManager.service \
-    ryu-modem.service ryu-bt.service ryu-haptics.service \
+    ryu-bt.service ryu-haptics.service \
     ryu-cpu-governor.service ryu-mark-boot-successful.service ryu-reboot-marker.service
+# Enable Step-6 modem daemons only when their Arch packages are present.
+for unit in rmtfs.service tqftpserv.service pd-mapper.service ryu-modem.service; do
+    if [[ -e $r/usr/lib/systemd/system/$unit || -e $r/etc/systemd/system/$unit ]]; then
+        systemctl --root="$r" enable "$unit" 2>/dev/null || true
+    fi
+done
 systemctl --root="$r" set-default graphical.target
 
+# Restore systemd-resolved stub symlink (host resolv.conf was copied for build-time pacman).
+ln -sfn ../run/systemd/resolve/stub-resolv.conf "$r/etc/resolv.conf"
 # Empty machine-id so ryu-firstboot generates a unique ID per phone.
 : > "$r/etc/machine-id"
