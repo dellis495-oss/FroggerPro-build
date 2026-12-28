@@ -5,15 +5,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Ryū KaeruOS™ — Hardened Android 17 Security OS | reapingonline.org</title>
-  <meta name="description" content="Ryū KaeruOS is a hardened Android 17 security, privacy, and authorized field-diagnostics operating system built for Nothing Phone (4a) Pro (FroggerPro).">
+  <title>Ryū KaeruOS™ — Hardened Android 17 and Linux for Nothing Phone (4a) Pro | reapingonline.org</title>
+  <meta name="description" content="Ryū KaeruOS is a hardened Android 17 security, privacy, and authorized field-diagnostics operating system built for Nothing Phone (4a) Pro (FroggerPro), plus Kali NetHunter Pro running natively on the phone.">
   <meta property="og:title" content="Ryū KaeruOS™ — Steady Reaping Inc (SRI) | reapingonline.org">
   <meta property="og:description" content="Hardened Android 17 security OS with 12 native Kaeru Suite apps (RyuHeart™, KaeruCamera, KaeruQR, KaeruAssistant, KaeruLauncher, KaeruKeyboard, KaeruDolphy, KaeruFiles, KaeruRecon, KaeruOSINT, KaeruPrivacyAudit, KaeruGlyph) by Steady Reaping Inc (ReapinOnline).">
   <meta property="og:image" content="https://reapingonline.org/assets/kaeru-samurai-release.jpg">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="canonical" href="https://reapingonline.org/">
   <link rel="icon" type="image/png" href="/assets/kaeru-emblem-512.png">
-  <link rel="stylesheet" href="/assets/style.css?v=b7276714e2af">
+  <link rel="stylesheet" href="/assets/style.css?v=e4318a239623">
 </head>
 <body>
   <header>
@@ -25,6 +25,7 @@
       <nav>
         <a class="active" href="/">Overview</a>
         <a href="/downloads">Downloads &amp; Verify</a>
+        <a href="/#coming-soon">Coming Soon</a>
         <a href="/#contribute">Contribute &amp; Donate</a>
         <a href="/legal">Legal &amp; GPL Source</a>
         <a href="https://intake.reapingonline.org/">Report / Request</a>
@@ -36,17 +37,18 @@
   <main class="wrap">
     <section class="hero">
       <div>
-        <span class="eyebrow">ANDROID 17 • LINEAGEOS 24.0 BASE • NOTHING PHONE (4A) PRO</span>
+        <span class="eyebrow">ANDROID 17 • KALI NETHUNTER PRO • NOTHING PHONE (4A) PRO</span>
         <h1>Ryū KaeruOS</h1>
         <p class="lead">
           A hardened Android ROM for the Nothing Phone (4a) Pro with sandboxed Google Play,
-          hardware privacy controls, encrypted vaults, and the Kaeru Suite.
+          hardware privacy controls, encrypted vaults, and the Kaeru Suite. Now also with
+          Kali NetHunter Pro running directly on the phone.
         </p>
         <div class="actions">
           <a class="btn btn-primary" href="/downloads">Download ROM</a>
+          <a class="btn" href="/downloads#nethunter">NetHunter Pro (Linux)</a>
           <a class="btn" href="/downloads#ryuheart">Kaeru Suite Apps (.apk)</a>
-          <a class="btn" href="/legal#source">GPL Source</a>
-          <a class="btn" href="/keys/ryukaeruos-releasekey.x509.pem">Signing Cert</a>
+          <a class="btn" href="#coming-soon">Coming Soon</a>
         </div>
         <div class="badges">
           <span class="badge">hardened_malloc (39-bit VA)</span>
@@ -65,6 +67,95 @@
         alt="Ryū KaeruOS frog samurai with a glowing dragon tattoo"
         fetchpriority="high">
     </picture>
+
+    <h2 id="systems">Choose Your System</h2>
+    <p class="lead mb-md">
+      Android, Linux, or just the apps. The two full systems are for the Nothing Phone (4a) Pro only.
+    </p>
+    <div class="grid">
+      <div class="card card-accent">
+        <span class="tag">Release 1.0.7</span>
+        <h3>Ryū KaeruOS (Android 17)</h3>
+        <p>
+          The daily-driver ROM: hardened Android with sandboxed Google Play, the full Kaeru Suite,
+          and signed updates over HTTPS.
+        </p>
+        <div class="actions mt-sm"><a class="btn btn-primary" href="/downloads">Get the ROM</a></div>
+      </div>
+      <div class="card card-accent">
+        <span class="tag">New · early build 1.0.7</span>
+        <h3>Kali NetHunter Pro (Linux)</h3>
+        <p>
+          Kali with the Phosh phone desktop, running directly on the phone instead of inside Android.
+          The whole Linux system is encrypted with a passphrase you choose.
+        </p>
+        <div class="actions mt-sm"><a class="btn btn-primary" href="/downloads#nethunter">Get NetHunter Pro</a></div>
+      </div>
+      <div class="card card-accent">
+        <span class="tag">Release 1.0.10</span>
+        <h3>Kaeru Suite apps</h3>
+        <p>
+          Ten standalone apps for ARM64 Android phones, including RyuHeart™ and KaeruKeyboard.
+          No custom ROM needed.
+        </p>
+        <div class="actions mt-sm"><a class="btn btn-primary" href="/downloads#ryuheart">Get the apps</a></div>
+      </div>
+    </div>
+
+    <h2 id="linux">Linux on the Phone: What Works</h2>
+    <p class="lead mb-md">
+      Results for NetHunter Pro 1.0.7 Solo on our test phone, with a physical SIM. Your carrier may differ.
+    </p>
+    <table>
+      <thead>
+        <tr><th>Status</th><th>Features</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong class="ok">Works</strong></td>
+          <td>Calls, mobile data, Wi-Fi, Bluetooth, speaker and microphone, touch, on-screen keyboard,
+            rotation, auto-brightness, vibration, charging, encryption, lock screen</td>
+        </tr>
+        <tr>
+          <td><strong class="warn">Untested</strong></td>
+          <td>Emergency calls and eSIM</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="card card-warn">
+      <p><strong>Emergency calls such as 911 or 112 are untested on Linux.</strong> Keep another working phone with you.</p>
+    </div>
+
+    <h2 id="coming-soon">Coming Soon</h2>
+    <p class="lead mb-md">What we are working on now. No dates yet; watch this page.</p>
+    <div class="grid">
+      <div class="card card-soon">
+        <span class="tag tag-soon">In testing</span>
+        <h3>Arch Linux with Plasma Mobile</h3>
+        <p>
+          Arch Linux ARM with the KDE Plasma Mobile desktop, using our own packages for sound,
+          sensors, the modem and KaeruKeyboard.
+        </p>
+      </div>
+      <div class="card card-soon">
+        <span class="tag tag-soon">Needs a phone test</span>
+        <h3>Dual boot with RyuHeart</h3>
+        <p>
+          NetHunter Pro with RyuHeart, next to Android. We are building the new version now. The download
+          opens after a full install test on a phone.
+        </p>
+      </div>
+      <div class="card card-soon">
+        <span class="tag tag-soon">Planned</span>
+        <h3>NetHunter Pro update</h3>
+        <p>A working <code>--repair</code> option in the installer, an updated README, and eSIM testing.</p>
+      </div>
+      <div class="card card-soon">
+        <span class="tag tag-soon">Planned</span>
+        <h3>Kaeru Suite for Apple devices</h3>
+        <p>Kaeru Suite apps for Apple devices are on the way.</p>
+      </div>
+    </div>
 
     <h2>Security &amp; Hardening Architecture</h2>
     <div class="grid">
@@ -138,7 +229,7 @@
       </div>
     </div>
 
-    <h2>Integrated Linux Chroot Environments</h2>
+    <h2>Linux Inside Android (Chroots)</h2>
     <p class="lead mb-md">
       <strong>RyuHeart™</strong> manages four isolated, ext4 image-backed Linux chroots under
       <code>/data/local/chroots/</code> — with embedded root terminal tabs, Termux:X11 clipboard
@@ -202,7 +293,7 @@
           <td><code>FroggerPro</code></td>
           <td>Qualcomm SM7750 (<code>kera</code>) · GKI 6.6</td>
           <td><code>RELEASE</code> (<code>user/release-keys</code>)</td>
-          <td><a href="/downloads">Active (1.0.x RELEASE)</a></td>
+          <td><a href="/downloads">Android: active (1.0.x RELEASE)</a><br><a href="/downloads#nethunter">Linux: early build</a></td>
         </tr>
       </tbody>
     </table>
