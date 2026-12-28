@@ -223,3 +223,26 @@ class MobileTests(unittest.TestCase):
         self.assertIn("ryukaeru-gtk4.css", src)
         self.assertIn("Invalid package name.", (MOBILE / "ryu-app-store").read_text())
         self.assertIn("42 GB free needed", (MOBILE.parent / "tools/kali-full-tools").read_text())
+
+
+class AndroidQuickSetting(unittest.TestCase):
+    """The button runs inside Phosh, so what it asks of Phosh is checked here."""
+    HERE = Path(__file__).parent / "quick-setting"
+
+    def test_builds_for_the_phone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "x.so")
+            subprocess.run([self.HERE / "make.sh", out], check=True)
+            data = out.read_bytes()
+            self.assertEqual(data[:5] + data[18:20], b"\x7fELF\x02\xb7\x00")       # 64-bit Arm
+            # GLib finds the module by this name, made from its file name.
+            self.assertIn(b"g_io_phosh_plugin_ryu_android_query\0", data)
+
+    def test_turned_on_and_removed_for_solo(self):
+        plugin = (self.HERE / "ryu-android.plugin").read_text()
+        self.assertIn("quick-settings=['ryu-android']", (Path(__file__).parent / "brand.py").read_text())
+        self.assertIn('#define NAME "ryu-android"', (self.HERE / "ryu-android.c").read_text())
+        path = next(line for line in plugin.splitlines() if line.startswith("Plugin=")).removeprefix("Plugin=")
+        solo = (Path(__file__).parents[1] / "solo/build-solo.py").read_text()
+        self.assertIn(f'"{path}"', solo)
+        self.assertIn('/phosh/plugins/ryu-android.plugin"', solo)

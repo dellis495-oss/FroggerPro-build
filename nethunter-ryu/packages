@@ -20,4 +20,5 @@ firefox-esr firefox-esr-mobile-config gnome-calculator gnome-clocks gnome-contac
 gnome-keyring evolution-data-server rtkit at-spi2-core dconf-cli
 gnome-calls chatty alsa-ucm-conf alsa-utils pipewire-pulse wireplumber python3-dbus bluez-tools
 python3-cryptography llama.cpp-tools shared-mime-info
+ffmpeg pulseaudio-utils qrencode python3-zxing-cpp python3-numpy
 android-libbase android-libcutils android-liblog libtinyalsa2

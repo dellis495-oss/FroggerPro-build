@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Kaeru Assistant's on-phone engine: the package builds only the program the app runs, for this phone's cores."""
+"""Crybaby's on-phone engine: the package builds only the program the app runs, for this phone's cores."""
 from pathlib import Path
 import re
 import subprocess

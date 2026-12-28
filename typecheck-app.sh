@@ -28,7 +28,9 @@ ACP=$(cp_of "$1" "$2" | tr ':' '\n' | grep -v '/busybox/R.jar' | paste -sd:)
 PKG=$(grep -oE 'package="[^"]+"' "$APPS/$1/AndroidManifest.xml" | head -1 | cut -d'"' -f2)
 rm -rf "${SP:?}/${2:?}" "${SP:?}/r-${2:?}"; mkdir -p "$SP/$2"
 python3 -I "$ROOT/frogger-build/typecheck-rstub.py" "$APPS/$1/res" "$PKG" "$SP/r-$2/R.java"
-mapfile -t APP_SRC < <(find "$APPS/$1/src" -name '*.kt')
+# KaeruQR keeps its parser in a second module next to the app.
+SRC_DIRS=("$APPS/$1/src"); [ ! -d "$APPS/$1/core/src" ] || SRC_DIRS+=("$APPS/$1/core/src")
+mapfile -t APP_SRC < <(find "${SRC_DIRS[@]}" -name '*.kt')
 # shellcheck disable=SC2086
 external/kotlinc/bin/kotlinc $FLAGS -cp "$SP/common:$ACP" -d "$SP/$2" "${APP_SRC[@]}" "$SP/r-$2/R.java"
 echo "OK: $2 typechecks"

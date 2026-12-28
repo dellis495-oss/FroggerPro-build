@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Maintainer: ReapinOnline <reaper@reapingonline.org>
 
-# Kaeru Assistant's on-phone engine. Arch Linux ARM has no llama.cpp package. Only the one program
-# Assistant runs is built: no server, no network code, everything linked in.
+# Crybaby's on-phone engine. Arch Linux ARM has no llama.cpp package. Only the one program
+# Crybaby runs is built: no server, no network code, everything linked in.
 pkgname=ryu-llama
 _build=13735
 pkgver=0.b${_build}
 pkgrel=1
-pkgdesc='llama.cpp text completion for Kaeru Assistant (CPU, FroggerPro)'
+pkgdesc='llama.cpp text completion for Crybaby (CPU, FroggerPro)'
 arch=('aarch64')
 url='https://github.com/ggml-org/llama.cpp'
 license=('MIT')

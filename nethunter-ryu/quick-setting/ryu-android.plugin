@@ -1,0 +1,6 @@
+[Plugin]
+Id=ryu-android
+Name=Restart into Android
+Types=quick-setting;
+Comment=Asks first, then restarts the phone into Ryū KaeruOS Android.
+Plugin=/usr/lib/aarch64-linux-gnu/phosh/plugins/libphosh-plugin-ryu-android.so

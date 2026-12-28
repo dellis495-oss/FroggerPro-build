@@ -2,6 +2,7 @@
 """The Android apps' own test cases (PrivacyToolsTest.kt, QrPayloadParserTest.kt), and the Linux parts."""
 import ctypes as C
 import datetime
+import importlib.util
 from pathlib import Path
 import shutil
 import stat
@@ -75,6 +76,16 @@ class Privacy(unittest.TestCase):
         self.assertIsNone(priv.update_age("", datetime.date(2026, 12, 27)))
         self.assertEqual(len(priv.posture()), len(priv.CHECKS))
 
+    def test_phone_checks_on_kali(self):
+        log = ("\nStart-Date: 2026-12-01  10:00:00\nCommandline: apt full-upgrade\nUpgrade: a:arm64 (1, 2)\nEnd-Date: 2026-12-01  10:05:00\n"
+               "\nStart-Date: 2026-12-20  10:00:00\nCommandline: apt install upgrade-tool-x\nInstall: x\nEnd-Date: 2026-12-20  10:01:00\n"
+               "\nStart-Date: 2026-12-22  10:00:00\nRequested-By: ryu (1000)\nCommandline: apt-get install vim\nEnd-Date: 2026-12-22  10:01:00\n")
+        self.assertEqual(priv.apt_update_age(log, datetime.date(2026, 12, 28)), 27)
+        self.assertIsNone(priv.apt_update_age("", datetime.date(2026, 12, 28)))
+        for lock, idle, state in (("true", "uint32 120", priv.GOOD), ("true", "uint32 0", priv.FIX), ("false", "uint32 120", priv.FIX), (None, None, priv.NOTE)):
+            with unittest.mock.patch.object(priv, "run", lambda *a: lock if a[-1] == "lock-enabled" else idle):
+                self.assertEqual(priv.check_lock_phosh().state, state, (lock, idle))
+
 
 class Codes(unittest.TestCase):
     def test_links(self):
@@ -113,12 +124,21 @@ class Codes(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("qrencode") and shutil.which("ZXingReader") and shutil.which("magick"), "needs the QR tools")
     def test_round_trip(self):
+        self.round_trip()
+
+    @unittest.skipUnless(shutil.which("qrencode") and importlib.util.find_spec("zxingcpp") and shutil.which("magick"), "needs python3-zxing-cpp")
+    def test_round_trip_with_the_python_library(self):
+        real = shutil.which
+        with unittest.mock.patch.object(shutil, "which", lambda n, *a, **k: None if n == "ZXingReader" else real(n, *a, **k)):
+            self.round_trip()
+
+    def round_trip(self):
         for text in ("https://example.org/?a=1", qr.wifi_text('My "home"; net', "p:a;s,s\\w"), "Ry\u016b Arch \U0001F438\nline two", "x" * 900):
             side, data = qr.pixels(qr.encode(text), 6)
             with tempfile.TemporaryDirectory() as top:
                 Path(top, "a.ppm").write_bytes(b"P6 %d %d 255\n" % (side, side) + data)
                 subprocess.run(["magick", f"{top}/a.ppm", f"{top}/a.png"], check=True)
-                self.assertEqual([t for t, _ in qr.decode(f"{top}/a.png")], [text])
+                self.assertEqual(qr.decode(f"{top}/a.png"), [(text, "QR Code")])
         with self.assertRaises(qr.QrError):
             qr.encode("x" * 5000)
 

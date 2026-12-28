@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
-"""Kaeru Privacy for Ryu Arch: checks this phone, cleans links and text, makes and tests passwords. Never goes online."""
+"""Kaeru Privacy for Linux: checks this phone, cleans links and text, makes and tests passwords. Never goes online."""
 from pathlib import Path
 import sys
 

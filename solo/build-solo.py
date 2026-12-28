@@ -30,6 +30,11 @@ ANDROID_SWITCH = (                             # would boot an empty slot a
     "/usr/libexec/froggerpro-switch-android",
     "/usr/bin/ryu-android-confirm",
     "/usr/share/applications/org.froggerpro.bootandroid.desktop",
+    # The quick settings button: Phosh, then Plasma Mobile. Each system has one of them.
+    "/usr/lib/aarch64-linux-gnu/phosh/plugins/ryu-android.plugin",
+    "/usr/lib/aarch64-linux-gnu/phosh/plugins/libphosh-plugin-ryu-android.so",
+    "/usr/share/plasma/quicksettings/org.froggerpro.quicksetting.android/metadata.json",
+    "/usr/share/plasma/quicksettings/org.froggerpro.quicksetting.android/contents/ui/main.qml",
 )
 
 

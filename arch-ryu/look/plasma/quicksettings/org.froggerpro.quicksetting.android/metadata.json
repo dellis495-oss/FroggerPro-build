@@ -1,0 +1,16 @@
+{
+    "KPackageStructure": "KPackage/GenericQML",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "ReapinOnline"
+            }
+        ],
+        "Description": "Asks first, then restarts the phone into Android",
+        "Icon": "/usr/share/ryukaeru/icons/kaeru-android.svg",
+        "Id": "org.froggerpro.quicksetting.android",
+        "License": "GPL-3.0-only",
+        "Name": "Android",
+        "Version": "1.0"
+    }
+}

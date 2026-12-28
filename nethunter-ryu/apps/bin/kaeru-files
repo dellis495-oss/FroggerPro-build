@@ -20,6 +20,7 @@ from gi.repository import GdkPixbuf, GObject  # noqa: E402
 
 APP_ID = "org.froggerpro.kaerufiles"
 VAULT = "/usr/libexec/kaeru-vault"
+SHARED_VAULT = "/usr/bin/ryu-shared"
 ICONS = {"Images": "image", "Documents": "file-text",
          "Audio & video": "film", "Archives": "archive",
          "Packages": "package"}
@@ -797,8 +798,11 @@ class Window(Adw.ApplicationWindow):
             else:
                 more.append(ui.row("Encrypt", "Opens on Linux and Android", "lock",
                                    then(lambda: self.encrypt(entry))))
+            if core.has_android():
+                more.append(ui.row("Send to Android", "Through the shared encrypted vault", "smartphone",
+                                   then(lambda: self.send_to_android([path]))))
             if shutil.which("kaeru-assistant") and entry.size <= 2_000_000:
-                more.append(ui.row("Ask Kaeru Assistant", "Adds it to a draft. Nothing is sent until you tap Send",
+                more.append(ui.row("Ask Crybaby", "Adds it to a draft. Nothing is sent until you tap Send",
                                    "message-circle",
                                    then(lambda: subprocess.Popen(["kaeru-assistant", "--attach", path]))))
         gone = [ui.row("Move to trash", icon="trash-2", activated=then(lambda: self.trash([path])))]
@@ -1091,6 +1095,11 @@ class Window(Adw.ApplicationWindow):
                 rows.append(ui.row(core.display_name(os.path.basename(path)), icon=icon,
                                    activated=lambda p=path: self.open_folder(p)))
         rows.insert(0, ui.row("Home folder", icon="house", activated=lambda: self.open_folder(home)))
+        arrived = core.from_android() if core.has_android() else None
+        if arrived:
+            count = len(core.list_dir(arrived))
+            rows.append(ui.row("From Android", f"{count} item{'s' * (count != 1)}" if count else "Empty", "smartphone",
+                               lambda: self.open_folder(arrived)))
         count = len(core.list_trash())
         rows.append(ui.row("Trash", f"{count} item{'s' * (count != 1)}" if count else "Empty", "trash-2", self.show_trash))
         self.home.append(ui.group("Folders", rows))
@@ -1200,6 +1209,48 @@ class Window(Adw.ApplicationWindow):
         dialog = ui.sheet("Trash", ui.group(rows=rows), button)
         dialog.present(self)
 
+    # ------------------------------------------------------------ the shared vault (dual boot)
+
+    def shared_row(self):
+        if not core.shared_open():
+            row = ui.row("Shared with Android", "Holds files you send between the two systems", "lock", self.unlock_shared)
+            row.add_suffix(ui.badge("Locked", "good"))
+            return row
+        row = ui.row("Shared with Android", "Tap to see files from Android", "lock-open", self.open_shared)
+        row.add_suffix(ui.badge("Open", "warn"))
+        row.add_suffix(ui.icon_button("lock", "Lock the shared vault", self.lock_shared, valign=Gtk.Align.CENTER))
+        return row
+
+    def open_shared(self):
+        folder = core.from_android()
+        if folder:
+            self.open_folder(folder)
+        else:
+            self.say("Lock the shared vault and open it again first")
+
+    def unlock_shared(self, after=None):
+        self.ask_passphrase("Open the shared vault", "Use the passphrase you chose for it in RyuHeart on Android.", "Open",
+                            lambda passphrase, _: self.vault_command(
+                                "Opening the shared vault", ["--stdin", "unlock"], "The shared vault is open",
+                                passphrase, after, SHARED_VAULT), confirm=False)
+
+    def lock_shared(self):
+        if within(self.folder, core.SHARED):
+            self.folder = Path.home()
+            self.open_folder(self.folder)
+            self.go("vaults")
+        self.vault_command("Locking", ["lock"], "The shared vault is locked", program=SHARED_VAULT)
+
+    def send_to_android(self, paths):
+        def send():
+            self.run_job("Sending to Android", lambda tick: core.send_to_android(paths, tick),
+                         lambda made: self.say(f"{len(made)} file{'s' * (len(made) != 1)} ready. "
+                                               "In Android, open RyuHeart, then Linux"))
+        if core.shared_open():
+            send()
+        else:
+            self.unlock_shared(send)
+
     # ------------------------------------------------------------ vaults
 
     def show_vaults(self):
@@ -1226,6 +1277,8 @@ class Window(Adw.ApplicationWindow):
             self.vaults.append(ui.hero("Encrypted vaults", intro, ui.Icon("folder-lock", 34, tile=68), "blue"))
             if rows:
                 self.vaults.append(ui.group("Your vaults", rows))
+            if core.has_android() and os.access(SHARED_VAULT, os.X_OK):
+                self.vaults.append(ui.group("Between your two systems", [self.shared_row()]))
             self.vaults.append(ui.main_button("Create a vault", self.create_vault))
         if os.access(VAULT, os.X_OK):
             ui.background(lambda: subprocess.run([VAULT, "list"], capture_output=True, text=True, timeout=20), show, self.fail)
@@ -1234,16 +1287,19 @@ class Window(Adw.ApplicationWindow):
             self.vaults.append(ui.hero("Vaults aren't available here", "They need the version of KaeruFiles that comes "
                                        "with the system image.", ui.Icon("folder-lock", 34, tile=68), "blue"))
 
-    def vault_command(self, title, args, message, passphrase=None, after=None):
+    def vault_command(self, title, args, message, passphrase=None, after=None, program=VAULT):
         def work(_):
             # The passphrase goes over stdin, never on a command line.
-            result = subprocess.run(["pkexec", VAULT, *args], text=True, capture_output=True,
+            result = subprocess.run(["pkexec", program, *args], text=True, capture_output=True,
                                     input="" if passphrase is None else passphrase + "\n")
             if result.returncode in (126, 127) and "Error" in result.stderr:
                 raise core.FilesError("Not allowed without your password")
             if result.returncode:
+                if "run init first" in result.stderr:
+                    raise core.FilesError("Set up the shared vault in RyuHeart on Android first")
                 lines = result.stderr.strip().splitlines()
-                raise core.FilesError(lines[-1] if lines else "The vault command was cancelled")
+                raise core.FilesError(lines[-1].removeprefix("[ryu-shared] ERROR: ") if lines
+                                      else "The vault command was cancelled")
 
         def done(_):
             self.say(message)

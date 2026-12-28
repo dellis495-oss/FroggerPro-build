@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
-"""Privacy checks and tools for Ryu Arch. The tools follow Kaeru Privacy on Android (PrivacyTools.kt); the checks are
+"""Privacy checks and tools for the Linux systems. The tools follow Kaeru Privacy on Android (PrivacyTools.kt); the checks are
 Linux ones. Everything only reads, nothing here changes a setting or goes online."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
@@ -344,12 +344,28 @@ def check_encryption():
     if "crypt" in kinds:
         return Check("lock", "Storage encryption", GOOD, "Your files are encrypted when the phone is off")
     return Check("lock-open", "Storage encryption", FIX, "Anyone holding the phone can read your files",
-                 "Encryption is set up when Ryu Arch is installed.")
+                 "Encryption is set up when Linux is installed.")
+
+
+def terminal():
+    return "Konsole" if shutil.which("konsole") else "Console"
+
+
+def check_lock_phosh():
+    enabled = (run("gsettings", "get", "org.gnome.desktop.screensaver", "lock-enabled") or "").strip()
+    idle = (run("gsettings", "get", "org.gnome.desktop.session", "idle-delay") or "").split()
+    if enabled not in ("true", "false") or not idle or not idle[-1].isdigit():
+        return Check("smartphone", "Screen lock", NOTE, "Could not be checked")
+    seconds = int(idle[-1])
+    if enabled == "false" or not seconds:
+        return Check("smartphone", "Screen lock", FIX, "The phone doesn't lock by itself", "Turn it on in Settings, under Privacy and Screen Lock.")
+    minutes = max(1, round(seconds / 60))
+    return Check("smartphone", "Screen lock", GOOD, f"Locks after {minutes} minute{'s' * (minutes != 1)}")
 
 
 def check_lock():
     if not shutil.which("kreadconfig6"):
-        return Check("smartphone", "Screen lock", NOTE, "Could not be checked")
+        return check_lock_phosh()
     get = lambda key, default: (run("kreadconfig6", "--file", "kscreenlockerrc", "--group", "Daemon", "--key", key, "--default", default)
                                 or default).strip()
     if get("Autolock", "true") != "true":
@@ -359,9 +375,10 @@ def check_lock():
 
 
 def check_ssh():
-    if active("sshd"):
+    unit = "ssh" if shutil.which("apt-get") else "sshd"
+    if active(unit):
         return Check("terminal", "Remote sign-in (SSH)", FIX, "On. Anyone on the same network can try to sign in.",
-                     "To turn it off, run this in Konsole:\nsudo systemctl disable --now sshd")
+                     f"To turn it off, run this in {terminal()}:\nsudo systemctl disable --now {unit}")
     return Check("terminal", "Remote sign-in (SSH)", GOOD, "Off")
 
 
@@ -417,7 +434,7 @@ def check_wifi():
     if got and got[0] in ("random", "stable", "stable-ssid"):
         return Check("smartphone", "Wi-Fi address", GOOD, "Networks see a made-up hardware address")
     return Check("smartphone", "Wi-Fi address", NOTE, "Networks may see the phone's real hardware address",
-                 "In Konsole, for the current network:\nnmcli connection modify " + ids[0] + " wifi.cloned-mac-address stable")
+                 f"In {terminal()}, for the current network:\nnmcli connection modify " + ids[0] + " wifi.cloned-mac-address stable")
 
 
 def check_bluetooth():
@@ -437,12 +454,22 @@ def update_age(log, today):
     return (today - datetime.date.fromisoformat(days[-1])).days if days else None
 
 
+def apt_update_age(log, today):
+    """Days since the last apt upgrade in its history log, or None."""
+    days = [m[1] for m in re.finditer(r"^Start-Date: (\d{4}-\d\d-\d\d)[^\n]*\n(?:(?!Start-Date:)[^\n]+\n)*?"
+                                      r"Commandline: [^\n]*\s(?:full-upgrade|dist-upgrade|upgrade)(?=\s)", log, re.M)]
+    return (today - datetime.date.fromisoformat(days[-1])).days if days else None
+
+
 def check_updates():
+    apt = bool(shutil.which("apt-get"))
+    how = (f"In {terminal()}:\nsudo apt update && sudo apt full-upgrade\nKeep the phone charging while it updates." if apt
+           else "Updates are in Discover. Keep the phone charging while it updates.")
     try:
-        age = update_age(Path("/var/log/pacman.log").read_text(errors="replace"), datetime.date.today())
+        text = Path("/var/log/apt/history.log" if apt else "/var/log/pacman.log").read_text(errors="replace")
+        age = (apt_update_age if apt else update_age)(text, datetime.date.today())
     except (OSError, ValueError):
         age = None
-    how = "Updates are in Discover. Keep the phone charging while it updates."
     if age is None:
         return Check("refresh-cw", "System updates", NOTE, "Not updated since it was installed", how)
     return Check("refresh-cw", "System updates", FIX if age > 30 else GOOD, "Updated today" if age < 1 else f"Last updated {age} day{'s' * (age != 1)} ago",

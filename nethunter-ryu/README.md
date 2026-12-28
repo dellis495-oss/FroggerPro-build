@@ -94,20 +94,43 @@ Home → App store searches and installs Kali packages while the kernel has no u
 With a kernel that has them (`RYU_CONTAINER_NS=1 ryu-linux/build-ryu-kernel.sh`) the same button
 opens GNOME Software with Flathub. The Android launcher requires confirmation.
 
-### KaeruFiles and Kaeru Assistant
+### The Kaeru apps
 
-`apps/` holds the Linux versions of the two Android apps (Python, GTK 4, libadwaita). `customize.sh` stages them
-with `apps/install.sh`; `packages` adds `python3-cryptography` and `llama.cpp-tools`.
+`apps/` holds the Linux versions of the Kaeru apps (Python, GTK 4, libadwaita), shared by RyuHeart NetHunter and Ryu
+Arch. `customize.sh` stages them with `apps/install.sh`. Plain NetHunter gets Kaeru Camera only (`--camera`).
 
-* **KaeruFiles**: home page with storage, kinds and recent files; browse as a list or grid, search, archives, trash, duplicates, storage, photo metadata removal. `.kaeru` encrypted
-  files use the Android app's format (KAERUENC1 to 3). Vaults are LUKS2 containers in `/var/lib/kaeru-vaults`, opened
-  through `kaeru-vault`, which asks for the login password. They are not Android vaults.
-* **Kaeru Assistant**: chat with a GGUF model on the phone (`llama-completion`), or with Claude through Claude Code
-  with every tool turned off. No model and no account is in the image; Setup in the app fetches them. Chats are not
-  saved unless "Keep chats" is on.
+* **KaeruFiles**: home page with storage, kinds and recent files; browse as a list or grid, search, archives, trash,
+  duplicates, storage, photo metadata removal. `.kaeru` encrypted files use the Android app's format (KAERUENC1 to 3).
+  Vaults are LUKS2 containers in `/var/lib/kaeru-vaults`, opened through `kaeru-vault`, which asks for the login
+  password. They are not Android vaults. On dual boot it also opens the vault shared with Android and sends files
+  through it (see below).
+* **Crybaby** (`kaeru-assistant`): chat with a GGUF model on the phone (`llama-completion`), or directly over HTTPS with
+  any OpenAI-compatible cloud or local API (OpenAI, OpenRouter, Gemini, Ollama, custom) with tool calls disabled. No
+  model or API key is baked into the image; Setup in the app configures them. Chats are not saved unless "Keep chats"
+  is on.
+* **Kaeru Camera**: all four lenses, photos and video. `camera/make-parts.sh` builds its picture library from source and
+  its sensor table from this phone's vendor files. The table is private: public images make it on the phone at first
+  start (`ryu-camera-table.service`).
+* **Kaeru QR**: scan with the camera or from a picture, and make codes.
+* **Kaeru Privacy**: checks what the system exposes and how to fix it.
 
 Try them on a running phone without a flash, as the phone user: `sh apps/install.sh --user` (undo: `--user --remove`).
-That copy has no vaults, and encryption needs `python3-cryptography`. Tests: `python3 -m pytest nethunter-ryu/apps/tests`.
+That copy has no vaults, encryption needs `python3-cryptography`, and the camera needs the two parts above.
+Tests: `python3 -m pytest nethunter-ryu/apps/tests`.
+
+### Dual boot: Android button, file sending
+
+* **Restart into Android** in quick settings opens `ryu-android-confirm`, which asks first. On Phosh it is a small module
+  built from `quick-setting/` with clang (`ryu-android` in `mobi.phosh.shell.plugins quick-settings`); on Plasma Mobile it
+  is a QML package in `arch-ryu/look/plasma`. `solo/build-solo.py` removes both from solo images.
+* **Send to Android** in KaeruFiles copies files to `inbox/android` in the shared encrypted vault (`ryu-shared`).
+  Android's "Send to Linux" puts files in `inbox/linux`. Neither side writes anything while the vault is locked. The
+  vault is created in RyuHeart on Android.
+
+### Glyph lights
+
+`ryu-glyph.service` lights the back for incoming calls, texts and the charger. It only learns from ModemManager that a
+call or text arrived, never who it is from. RyuHeart > Hardware turns it off. Not yet tried on the phone.
 
 See the [RyuHeart mobile guide](RyuHeart.md) for terminal sessions, backups and package management.
 

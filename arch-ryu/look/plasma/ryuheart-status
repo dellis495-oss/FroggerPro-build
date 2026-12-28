@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# What the RyuHeart home screen widget shows. Reads only, runs as the normal user.
+set -eu
+mode=$("${RYU_MODE:-/usr/bin/ryu-mode}" status | sed -n 's/^mode=//p')
+[ -n "$mode" ] || exit 1
+echo "mode=$mode"
+if grep -qs ' /mnt/ryu-shared ' "${RYU_MOUNTS:-/proc/mounts}"; then echo vault=open; fi

@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -23,14 +24,26 @@ class InstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as top:
             self.assertEqual(self.run_it(top).returncode, 0)
             files = tree(top)
-            for name in ("usr/bin/kaeru-files", "usr/bin/kaeru-assistant", "usr/libexec/kaeru-vault"):
+            for name in ("usr/bin/kaeru-files", "usr/bin/kaeru-assistant", "usr/bin/kaeru-camera", "usr/bin/kaeru-qr",
+                         "usr/bin/kaeru-privacy", "usr/libexec/kaeru-vault"):
                 self.assertTrue(os.access(Path(top, name), os.X_OK), name)
-            for name in ("kaerufiles", "kaeruassistant"):
+            for name in ("kaerufiles", "kaeruassistant", "kaerucamera", "kaeruqr", "kaeruprivacy"):
                 # A full path, because the image's icon theme cache is older than these files.
                 icon = f"usr/share/ryukaeru/icons/org.froggerpro.{name}.svg"
                 self.assertIn(icon, files)
                 self.assertIn(f"Icon=/{icon}\n", Path(top, f"usr/share/applications/org.froggerpro.{name}.desktop").read_text())
             self.assertFalse([f for f in files if "test" in f or "__pycache__" in f or not f.startswith("usr/")])
+
+    def test_plain_gets_the_camera_alone(self):
+        with tempfile.TemporaryDirectory() as top:
+            self.assertEqual(self.run_it("--camera", top).returncode, 0)
+            files = tree(top)
+            self.assertEqual({f for f in files if f.startswith("usr/bin/")}, {"usr/bin/kaeru-camera"})
+            self.assertEqual({f for f in files if f.endswith(".desktop")}, {"usr/share/applications/org.froggerpro.kaerucamera.desktop"})
+            # Everything the app imports at start is there.
+            done = subprocess.run([sys.executable, "-B", "-c", "import kaeru_camera_core, kaeru_ui"], capture_output=True, text=True,
+                                  cwd=top, env={**os.environ, "PYTHONPATH": f"{top}/usr/lib/ryukaeru"})
+            self.assertEqual(done.returncode, 0, done.stderr)
 
     @unittest.skipIf(os.geteuid() == 0, "--user refuses root")
     def test_user_copy_comes_off(self):
@@ -48,7 +61,6 @@ class InstallTests(unittest.TestCase):
 
     def test_every_icon_exists(self):
         import re
-        import sys
         sys.path.insert(0, str(APPS / "lib"))
         from kaeru_icons import ICONS
         text = "".join(p.read_text() for p in [*(APPS / "bin").iterdir(), APPS / "lib/kaeru_ui.py"] if p.is_file())
@@ -58,8 +70,13 @@ class InstallTests(unittest.TestCase):
 
     def test_image_hooks(self):
         self.assertIn(" apps\n", (IMAGE / "inputs.sh").read_text())
-        self.assertIn('sh "$WORK/apps/install.sh" "$r"', (IMAGE / "customize.sh").read_text())
-        self.assertTrue({"python3-cryptography", "llama.cpp-tools", "cryptsetup-bin", "pkexec"}
+        hook = (IMAGE / "customize.sh").read_text()
+        self.assertIn('sh "$WORK/apps/install.sh" "$r"', hook)
+        self.assertIn('sh "$WORK/apps/install.sh" --camera "$r"', hook)
+        # The camera table holds vendor settings: a public image must make its own on the phone.
+        self.assertIn('(( PUBLIC )) || copy "$WORK/camera/cameras.json"', hook)
+        self.assertTrue({"python3-cryptography", "llama.cpp-tools", "cryptsetup-bin", "pkexec",
+                         "ffmpeg", "pulseaudio-utils", "qrencode", "python3-zxing-cpp", "python3-numpy"}
                         <= set((IMAGE / "packages").read_text().split()))
 
 

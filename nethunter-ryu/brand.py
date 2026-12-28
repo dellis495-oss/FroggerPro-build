@@ -183,6 +183,8 @@ idle-dim=false
 ambient-enabled=false
 sleep-inactive-ac-type='nothing'
 sleep-inactive-battery-type='nothing'
+[mobi.phosh.shell.plugins]
+quick-settings=['ryu-android']
 [mobi.phosh.shell]
 favorites=['org.froggerpro.ryukaeru.tools.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Console.desktop', 'mobi.phosh.MobileSettings.desktop', 'org.froggerpro.ryucontrol.desktop', 'nethunter.desktop']
 """)

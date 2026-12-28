@@ -1,0 +1,17 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "ReapinOnline"
+            }
+        ],
+        "Description": "Security mode and RyuHeart's main tools",
+        "Icon": "/usr/share/ryukaeru/icons/kaeru-heart.svg",
+        "Id": "org.froggerpro.ryuheart",
+        "License": "GPL-3.0-only",
+        "Name": "RyuHeart",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

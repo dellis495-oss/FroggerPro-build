@@ -159,12 +159,20 @@ PIN
 
 if (( PLAIN )); then
     python3 "$(dirname "$0")/brand.py" --plain "$r"
+    sh "$WORK/apps/install.sh" --camera "$r"
 else
     python3 "$(dirname "$0")/brand.py" "$r"
     sh "$WORK/mobile/install.sh" "$r"
     sh "$WORK/apps/install.sh" "$r"
     RYU_STAGE="$r" python3 "$WORK/ryukaeru-tools.py" --stage
+    # "Restart into Android" in quick settings; turned on in brand.py. build-solo.py takes it out again.
+    for part in ryu-android.plugin libphosh-plugin-ryu-android.so; do
+        copy "$WORK/quick-setting/$part" "usr/lib/aarch64-linux-gnu/phosh/plugins/$part"
+    done
 fi
+copy "$WORK/camera/libkaeru-pixels.so" usr/lib/ryukaeru/libkaeru-pixels.so
+# A public image makes this table on the phone (ryu-camera-table.service).
+(( PUBLIC )) || copy "$WORK/camera/cameras.json" usr/share/ryukaeru/cameras.json
 # The phone has no usable clock at power-on. systemd never starts earlier than this file's date;
 # without it the clock began at systemd's own release date and jumped weeks once the network was up.
 touch "$r/usr/lib/clock-epoch"
@@ -263,14 +271,15 @@ for exe in /sbin/init /usr/bin/phoc /usr/bin/phosh-session /usr/bin/gnome-sessio
            /usr/libexec/ryu-bt-attach /usr/libexec/ryu-modem /usr/libexec/ryu-charger \
            /usr/lib/systemd/system-generators/ryu-charger-generator /usr/local/sbin/ryu-mobile-data \
            /usr/local/libexec/ryu-mobile-data-watch /usr/bin/podman /usr/bin/newuidmap /usr/bin/pasta \
-           /usr/bin/kali-full-tools /usr/bin/kgx /usr/bin/nm-online /usr/bin/kalitorify /usr/bin/networkscanner /usr/bin/nmap /usr/bin/aircrack-ng; do
+           /usr/bin/kali-full-tools /usr/bin/kgx /usr/bin/nm-online /usr/bin/kalitorify /usr/bin/networkscanner /usr/bin/nmap /usr/bin/aircrack-ng \
+           /usr/bin/kaeru-camera /usr/bin/ffmpeg /usr/bin/parec; do
     test -x "$exe" || { echo "Missing $exe" >&2; exit 1; }
 done
 if [ "$PLAIN" = 0 ]; then
     for exe in /usr/bin/ryu-control /usr/bin/ryukaeru-tools \
                /usr/bin/kaeru-keyboard /usr/bin/kaeru-keyboard-session /usr/bin/ryu-gestures \
                /usr/bin/kaeru-files /usr/bin/kaeru-assistant /usr/libexec/kaeru-vault \
-               /usr/bin/llama-completion; do
+               /usr/bin/kaeru-qr /usr/bin/kaeru-privacy /usr/bin/qrencode /usr/bin/llama-completion; do
         test -x "$exe" || { echo "Missing $exe" >&2; exit 1; }
     done
     update-alternatives --install /usr/share/applications/sm.puri.OSK0.desktop Phosh-OSK \
@@ -314,6 +323,7 @@ for source in battery ac; do
     test "$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-$source-type)" = "'nothing'"
 done
 python3 -c 'import gi; gi.require_version("Adw","1"); from gi.repository import Adw; assert hasattr(Adw,"PreferencesDialog")'
+python3 -c 'import numpy, zxingcpp; assert zxingcpp.read_barcodes'
 python3 -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM'
 update-mime-database /usr/share/mime
 # Files staged after the packages are missing from the icon cache that the packages made.
@@ -335,7 +345,8 @@ if (( PUBLIC )); then
     copy "$WORK/public/ryu-vendor-files" usr/libexec/ryu-vendor-files 755
     copy "$WORK/public/vendor-files" usr/share/ryu-vendor-files/list
     [[ -x $r/usr/sbin/dmsetup ]] || { echo "Missing dmsetup" >&2; exit 1; }
-    for unit in ryu-first-start ryu-vendor-files ryu-sensor-calibration; do
+    copy "$WORK/camera/export-cameras.py" usr/libexec/ryu-export-cameras.py
+    for unit in ryu-first-start ryu-vendor-files ryu-sensor-calibration ryu-camera-table; do
         copy "$WORK/public/$unit.service" "usr/lib/systemd/system/$unit.service"
         systemctl --root="$r" enable "$unit.service"
     done
@@ -450,7 +461,7 @@ done
 systemctl --root="$r" enable phosh.service seatd.service NetworkManager.service systemd-resolved.service \
     bluetooth.service msm-firmware-loader.service msm-firmware-loader-unpack.service \
     froggerpro-wifi.service ryu-adsp.service kali-full-tools.service
-(( PLAIN )) || systemctl --root="$r" enable ryu-ids.timer ryu-posture.service ryu-shared-shutdown.service
+(( PLAIN )) || systemctl --root="$r" enable ryu-ids.timer ryu-posture.service ryu-shared-shutdown.service ryu-glyph.service
 # Hardware kits. ryu-mobile-data itself stays off; the watcher runs it when Mobile Data is on in Settings.
 # A public image must not guess a carrier, so only a private one gets this last-resort APN.
 (( PUBLIC )) || printf 'RYU_APN_FALLBACK=wholesale\n' > "$r/etc/default/ryu-mobile-data"

@@ -48,6 +48,7 @@ check_ryu_voice_stage() {
     [[ -x $RYU_VOICE_STAGE/ryu-voice ]] || { echo "Missing executable $RYU_VOICE_STAGE/ryu-voice" >&2; exit 1; }
     (cd "$RYU_VOICE_STAGE" && sha256sum -c --quiet SHA256SUMS) || { echo "SHA256SUMS mismatch in $RYU_VOICE_STAGE" >&2; exit 1; }
 }
+source "$CFG_DIR/camera/make-parts.sh"
 files=(
     -C "$CFG_DIR" brand.py customize.sh fossfrog.gpg logind-session.conf mobile hw tools public apps
     -C "$(dirname "$SLOTB_HW")" "$(basename "$SLOTB_HW")"
@@ -75,13 +76,20 @@ if [[ ${RYU_PUBLIC:-0} != 0 ]]; then
         [[ ${files[i]} != usr/lib/firmware ]] || unset "files[i]"
     done
     # Open files only: the wireless rules database and the Wi-Fi driver's settings.
-    files+=(-C "$HW" usr/lib/firmware/regulatory.db{,.p7s} usr/lib/firmware/wlan)
+    files+=(-C "$HW" usr/lib/firmware/regulatory.db{,.p7s} usr/lib/firmware/wlan
+        -C "$CFG_DIR" camera/export-cameras.py)
 fi
 case ${2:-} in
     --check)
         check_kaeru_keyboard
         check_ryu_gestures
         check_ryu_voice_stage
+        check_camera
+        if [[ ${RYU_PLAIN:-0} == 0 ]]; then
+            trial=$(mktemp -d)
+            "$CFG_DIR/quick-setting/make.sh" "$trial/x.so" || { rm -rf "$trial"; echo "The Phosh button can't be built" >&2; exit 1; }
+            rm -rf "$trial"
+        fi
         files=("${files[@]}")
         for ((i=0; i<${#files[@]}; ++i)); do
             if [[ ${files[i]} == -C ]]; then
@@ -99,9 +107,14 @@ case ${2:-} in
         SLOTB_HW=$SLOTB_HW "$CFG_DIR/stage-slotb-hw.sh" --check >/dev/null
         printf '%s  %s\n' "$FOSSFROG_SHA" "$CFG_DIR/fossfrog.gpg" | sha256sum -c --quiet
         umask 077
+        make_camera "$WORK"
         tar --create --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" --exclude=__pycache__ "${skip[@]}" \
-            "${files[@]}" -C "$WORK" credential
+            "${files[@]}" -C "$WORK" credential camera
         if [[ ${RYU_PLAIN:-0} == 0 ]]; then
+            mkdir -p "$WORK/quick-setting"
+            cp "$CFG_DIR/quick-setting/ryu-android.plugin" "$WORK/quick-setting/"
+            "$CFG_DIR/quick-setting/make.sh" "$WORK/quick-setting/libphosh-plugin-ryu-android.so"
+            tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" -C "$WORK" quick-setting
             tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \
                 --transform='s|^|kaeru-keyboard/|' -C "$KAERU_KEYBOARD" "${KAERU_KB_FILES[@]}"
             tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \

@@ -107,8 +107,8 @@ class RyuArchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             work, root = Path(tmp, "work"), Path(tmp, "root")
             work.mkdir()
-            (work / "apps").symlink_to(FB / "arch-ryu/apps")
             (work / "kaeru-apps").symlink_to(FB / "nethunter-ryu/apps")
+            (work / "look").symlink_to(FB / "arch-ryu/look")
             (work / "camera").mkdir()
             for made in ("cameras.json", "libkaeru-pixels.so"):          # inputs.sh makes these at build time
                 (work / "camera" / made).write_text("x")
@@ -125,8 +125,37 @@ class RyuArchTests(unittest.TestCase):
             self.assertTrue((root / "usr/lib/ryukaeru/kaeru_wordlist.txt").is_file())
             self.assertTrue((root / "usr/share/ryukaeru/cameras.json").is_file())
             self.assertTrue((root / "usr/lib/ryukaeru/libkaeru-pixels.so").is_file())
+            self.assertTrue(os.access(root / "usr/libexec/ryuheart-status", os.X_OK))
+            for part in ("quicksettings/org.froggerpro.quicksetting.android", "quicksettings/org.froggerpro.quicksetting.health",
+                         "plasmoids/org.froggerpro.ryuheart"):
+                for name in ("metadata.json", "contents/ui/main.qml"):
+                    self.assertTrue((root / "usr/share/plasma" / part / name).is_file(), part)
             hidden = (root / "usr/local/share/applications/designer.desktop").read_text()
             self.assertEqual(hidden, "[Desktop Entry]\nNoDisplay=true\nName=Designer\n[Desktop Action x]\nName=y\n")
+
+    def test_plasma_parts_are_named_after_their_folder(self):
+        """Plasma skips a package whose id and folder differ, without saying so."""
+        import json
+        parts = sorted((ARCH / "look/plasma").glob("*/*/metadata.json"))
+        self.assertEqual(len(parts), 4)
+        for part in parts:
+            data = json.loads(part.read_text())
+            self.assertEqual(data["KPlugin"]["Id"], part.parent.name)
+            self.assertEqual(data["KPackageStructure"],
+                             "Plasma/Applet" if part.parent.parent.name == "plasmoids" else "KPackage/GenericQML")
+
+    def test_widget_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mode, mounts = Path(tmp, "mode"), Path(tmp, "mounts")
+            def status(text, mounted):
+                mode.write_text(f"#!/bin/sh\nprintf '{text}'\n")
+                mode.chmod(0o755)
+                mounts.write_text("/dev/mapper/ryu-shared /mnt/ryu-shared ext4 rw 0 0\n" if mounted else "")
+                return subprocess.run([ARCH / "look/plasma/ryuheart-status"], capture_output=True, text=True,
+                                      env={**os.environ, "RYU_MODE": str(mode), "RYU_MOUNTS": str(mounts)})
+            self.assertEqual(status("mode=dark\\nguard=x\\n", True).stdout, "mode=dark\nvault=open\n")
+            self.assertEqual(status("mode=ops\\n", False).stdout, "mode=ops\n")
+            self.assertNotEqual(status("", False).returncode, 0)
 
     def test_combined_build_only_arch_plan_and_guards(self):
         script = FB / "combined-build-only.sh"
@@ -774,7 +803,7 @@ esac
 
     def test_public_image_holds_nothing_private(self):
         customize = (ARCH / "customize.sh").read_text()
-        for branch in ("sed -i '/^apn=/d'", "usermod -p '!*' root", '"$r/etc/ryu-login-slot"', "ryu-camera-table.service"):
+        for branch in ("sed -i '/^apn=/d'", "usermod -p '!*' root", '"$r/etc/ryu-login-slot"', "ryu-sensor-calibration ryu-camera-table; do"):
             self.assertIn(branch, customize)
         plan = subprocess.run(["bash", str(FB / "combined-build-only.sh"), "--arch", "--public"], capture_output=True, text=True)
         self.assertEqual(plan.returncode, 0, plan.stderr)
@@ -792,7 +821,7 @@ esac
                 (hw / "usr/lib/firmware" / name).parent.mkdir(parents=True, exist_ok=True)
                 (hw / "usr/lib/firmware" / name).write_text("x")
             (tmp / "calibration").write_text("x")
-            script = inputs[:inputs.index("make_camera() {")].replace('FB=$(dirname "$CFG_DIR")', f'FB="{FB}"')
+            script = inputs[:inputs.index("check_calibration() {")].replace('FB=$(dirname "$CFG_DIR")', f'FB="{FB}"')
             script += '\nprintf "%s\\n" "${files[@]}"\n'
             env = {**os.environ, "HW": str(hw), "TOP": "/t", "LINUX": "/l", "DEVICE": "/d", "KVER": "k"}
             for public in ("0", "1"):
@@ -800,11 +829,11 @@ esac
                                      capture_output=True, text=True, check=True).stdout.splitlines()
                 self.assertEqual("usr/lib/firmware" in out, public == "0")
                 self.assertEqual("usr/lib/firmware/regulatory.db" in out, public == "1")
-        names = (ARCH / "public/camera-files").read_text()
-        export = (ARCH / "camera/export-cameras.py").read_text()
+        names = (FB / "nethunter-ryu/public/vendor-files").read_text()
+        export = (FB / "nethunter-ryu/camera/export-cameras.py").read_text()
         for sensor in re.findall(r"'(\w+_(?:wide|uw|tele|front))'", export):
             self.assertIn(f"var/lib/ryu-camera/com.qti.sensormodule.FroggerPro_{sensor}.bin\n", names)
-        self.assertEqual(names.count("\nvendor "), 4)
+        self.assertEqual(names.count("var/lib/ryu-camera/"), 4)
 
     def test_package_downloads_do_not_ship(self):
         # "pacman -Scc --noconfirm" answers No to clearing the cache; 801 MiB of downloads shipped that way.

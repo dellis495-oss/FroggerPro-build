@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generate a stub R.java (names only) for a package from an Android res/ dir, for type checks."""
-import os, sys, xml.etree.ElementTree as ET
+import os, re, sys, xml.etree.ElementTree as ET
 res, pkg, out = sys.argv[1], sys.argv[2], sys.argv[3]
 types = {}
 for d in os.listdir(res):
@@ -15,6 +15,8 @@ for d in os.listdir(res):
                     types.setdefault(t, set()).add(n.replace('.', '_'))
         else:
             types.setdefault(base, set()).add(f.split('.')[0])
+            if base == 'layout':
+                types.setdefault('id', set()).update(re.findall(r'"@\+id/(\w+)"', open(os.path.join(p, f)).read()))
 os.makedirs(os.path.dirname(out), exist_ok=True)
 with open(out, 'w') as o:
     o.write(f'package {pkg};\npublic final class R {{\n')

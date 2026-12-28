@@ -26,6 +26,8 @@ FORBIDDEN = [re.compile(p) for p in (
     r"etc/sudoers\.d/.*(nopasswd|bringup).*",
     r"tmp/.+",
     r"etc/acdbdata/.+",
+    r"usr/share/ryukaeru/cameras\.json.*",
+    r"var/lib/ryu-camera/.+",
     r"var/lib/droid-juicer/sensors/vendor/.+",
     r"usr/lib/firmware/(qca/ms|gen[78]|gmu_gen|vpu|goodix|CAMERA_ICP|evass|st54l|haptic|aw882|focaltech|FT3683).*",
 )]

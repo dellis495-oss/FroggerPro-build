@@ -77,7 +77,7 @@ SHARED_HW_FILES=(
 )
 
 files=(
-    -C "$CFG_DIR" brand.py customize.sh packages ryu-plasma.service froggerpro-display-setup froggerpro-display-setup.service froggerpro-backlight-kick froggerpro-backlight-kick.service ryu-usb-ncm ryu-usb-ncm.service ryu-usb.nmconnection ryu-wifi-diag ryu-sim-activate ryu-sim-activate.service 95-ryu-arch-display.conf 99-ryu-accel.rules firstboot roles session gpu look apps blackarch
+    -C "$CFG_DIR" brand.py customize.sh packages ryu-plasma.service froggerpro-display-setup froggerpro-display-setup.service froggerpro-backlight-kick froggerpro-backlight-kick.service ryu-usb-ncm ryu-usb-ncm.service ryu-usb.nmconnection ryu-wifi-diag ryu-sim-activate ryu-sim-activate.service 95-ryu-arch-display.conf 99-ryu-accel.rules firstboot roles session gpu look blackarch
     -C "$TURNIP" libvulkan_freedreno.so
     -C "$NH_MOBILE" ryu-android-confirm ryukaeru-gtk4.css icons/kaeru-android.svg icons/kaeru-heart.svg icons/kaeru-search.svg icons/kaeru-tools.svg
     -C "$TOP" device/nothing/FroggerPro/branding/{kaeru-emblem-512.png,kaeru-wallpaper-1260x2800.jpg,icons/mipmap-xxxhdpi/ic_launcher.png}
@@ -92,25 +92,17 @@ files=(
 # ryu-first-start and ryu-vendor-files read them on the phone the image is installed on.
 PUBLIC=${RYU_PUBLIC:-0}
 PUBLIC_DIR=$FB/nethunter-ryu/public
-public_files=(ryu-first-start ryu-first-start.service ryu-vendor-files ryu-vendor-files.service ryu-sensor-calibration.service vendor-files)
+public_files=(ryu-first-start ryu-first-start.service ryu-vendor-files ryu-vendor-files.service ryu-sensor-calibration.service ryu-camera-table.service vendor-files)
 if [[ $PUBLIC != 0 ]]; then
     for i in "${!files[@]}"; do
         [[ ${files[i]} != usr/lib/firmware ]] || unset "files[i]"
     done
     # Open files only: the wireless rules database and the Wi-Fi driver's settings.
     files=("${files[@]}" -C "$HW" usr/lib/firmware/regulatory.db{,.p7s} usr/lib/firmware/wlan
-        -C "$CFG_DIR" public camera/export-cameras.py)
+        -C "$FB/nethunter-ryu" camera/export-cameras.py)
 fi
 
-# Kaeru Camera: the sensor table comes from this phone's vendor files and the picture library from source.
-# Both are made here at build time; the table holds vendor settings and stays out of git and public downloads.
-CAMERA_VENDOR=${CAMERA_VENDOR:-$TOP/vendor/nothing/FroggerPro/proprietary/vendor/lib64/camera}
-make_camera() {
-    mkdir -p "$1/camera"
-    [[ $PUBLIC != 0 ]] || python3 -I "$CFG_DIR/camera/export-cameras.py" "$CAMERA_VENDOR" "$1/camera/cameras.json" >/dev/null
-    clang --target=aarch64-linux-gnu -O3 -mcpu=cortex-a78 -ffreestanding -fno-builtin -fno-stack-protector \
-        -shared -fPIC -nostdlib -fuse-ld=lld -Wall -Werror -o "$1/camera/libkaeru-pixels.so" "$CFG_DIR/camera/kaeru_pixels.c"
-}
+source "$FB/nethunter-ryu/camera/make-parts.sh"
 
 check_calibration() {
     if [[ -d $SLOTB_HW ]]; then
@@ -143,9 +135,7 @@ case ${2:-} in
     --check)
         check_calibration
         check_ryu_repo
-        trial=$(mktemp -d)
-        make_camera "$trial" || { echo "Kaeru Camera parts can't be made (needs clang, lld and $CAMERA_VENDOR)" >&2; rm -rf "$trial"; exit 1; }
-        rm -rf "$trial"
+        check_camera
         (cd "$CFG_DIR/blackarch" && sha256sum -c --quiet SHA256SUMS) || { echo "BlackArch keyring files changed" >&2; exit 1; }
         [[ $PUBLIC == 0 ]] || files+=(-C "$PUBLIC_DIR" "${public_files[@]}")
         check_files=("${files[@]}" -C "$NH_HW" "${SHARED_HW_FILES[@]}" -C "$FB/nethunter-ryu" apps/install.sh)

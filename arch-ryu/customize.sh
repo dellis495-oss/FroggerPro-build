@@ -407,11 +407,9 @@ if [[ $PUBLIC == 1 ]]; then
     copy "$WORK/first-start/ryu-first-start" usr/libexec/ryu-first-start 755
     copy "$WORK/first-start/ryu-vendor-files" usr/libexec/ryu-vendor-files 755
     copy "$WORK/first-start/vendor-files" usr/share/ryu-vendor-files/list
-    cat "$WORK/public/camera-files" >> "$r/usr/share/ryu-vendor-files/list"
     copy "$WORK/camera/export-cameras.py" usr/libexec/ryu-export-cameras.py
-    copy "$WORK/public/ryu-camera-table.service" usr/lib/systemd/system/ryu-camera-table.service
     [[ -x $r/usr/bin/dmsetup && -x $r/usr/bin/shred && -x $r/usr/bin/ssh-keygen ]] || { echo "Missing first-start tools" >&2; exit 1; }
-    for unit in ryu-first-start ryu-vendor-files ryu-sensor-calibration; do
+    for unit in ryu-first-start ryu-vendor-files ryu-sensor-calibration ryu-camera-table; do
         copy "$WORK/first-start/$unit.service" "usr/lib/systemd/system/$unit.service"
     done
     install -Dm644 /dev/stdin "$r/usr/lib/systemd/system/ryu-first-start.service.d/arch.conf" <<'FIRST'
@@ -482,15 +480,12 @@ done
 for icon in heart search android; do
     copy "$WORK/look/icons/ryu/scalable/apps/kaeru-$icon.svg" "usr/share/ryukaeru/icons/kaeru-$icon.svg"
 done
-# Kaeru apps: Files and Assistant are shared with Kali, Privacy, QR and Camera are Arch's own.
+# Kaeru apps: Files, Crybaby (kaeru-assistant), Privacy, QR and Camera are shared with Kali.
 sh "$WORK/kaeru-apps/install.sh" "$r"
-for lib in "$WORK"/apps/lib/*.*; do copy "$lib" "usr/lib/ryukaeru/${lib##*/}"; done
 # A public image makes this table on the phone (ryu-camera-table.service).
 [[ ${PUBLIC:-0} == 1 ]] || copy "$WORK/camera/cameras.json" usr/share/ryukaeru/cameras.json
 copy "$WORK/camera/libkaeru-pixels.so" usr/lib/ryukaeru/libkaeru-pixels.so
-for app in "$WORK"/apps/bin/*; do copy "$app" "usr/bin/${app##*/}" 755; done
-for app in "$WORK"/apps/desktop/*.desktop; do copy "$app" "usr/share/applications/${app##*/}"; done
-for app in kaerufiles kaeruassistant; do
+for app in kaerufiles kaeruassistant kaeruprivacy kaeruqr kaerucamera; do
     sed -i "s|^Icon=.*|Icon=org.froggerpro.$app|" "$r/usr/share/applications/org.froggerpro.$app.desktop"
 done
 # Developer tools that come along with other packages stay out of the app drawer.
@@ -499,6 +494,12 @@ for app in assistant designer linguist lstopo qdbusviewer qv4l2 qvidcap; do
     install -d "$r/usr/local/share/applications"
     sed -e '/^NoDisplay=/d' -e 's/^\[Desktop Entry\]$/&\nNoDisplay=true/' "$r/usr/share/applications/$app.desktop" \
         > "$r/usr/local/share/applications/$app.desktop"
+done
+# RyuHeart on the home screen and in quick settings. Plasma Mobile shows new quick settings by itself.
+# build-solo.py takes the Android button out again on phones without Android.
+copy "$WORK/look/plasma/ryuheart-status" usr/libexec/ryuheart-status 755
+(cd "$WORK/look/plasma" && find quicksettings plasmoids -type f) | while read -r part; do
+    copy "$WORK/look/plasma/$part" "usr/share/plasma/$part"
 done
 # Loading screen. Set in the user's own files: it shows before ryu-look can run.
 splash=usr/share/plasma/look-and-feel/org.froggerpro.ryuarch
@@ -552,7 +553,7 @@ systemctl --root="$r" enable \
     bluetooth.service ModemManager.service \
     msm-firmware-loader.service msm-firmware-loader-unpack.service \
     froggerpro-wifi.service ryu-adsp.service ryu-firstboot.service \
-    ryu-ids.timer ryu-posture.service ryu-shared-shutdown.service \
+    ryu-ids.timer ryu-posture.service ryu-shared-shutdown.service ryu-glyph.service \
     ryu-bt.service ryu-haptics.service \
     ryu-cpu-governor.service ryu-mark-boot-successful.service ryu-reboot-marker.service
 # Enable Step-6 AudioReach / Call Audio units only when their binaries are installed.

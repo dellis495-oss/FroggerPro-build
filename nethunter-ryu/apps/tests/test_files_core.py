@@ -361,5 +361,57 @@ class InspectTests(Workspace):
                          [("docs", 1048576, "open", "/run/x/docs")])
 
 
+class SharedVault(unittest.TestCase):
+    """Sending to Android. A folder stands in for the vault; ismount is the only thing faked."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.top = Path(tmp.name)
+        self.vault = self.top / "vault"
+        (self.vault / "inbox/android").mkdir(parents=True)
+        (self.vault / "inbox/linux").mkdir()
+        self.file = self.top / "note.txt"
+        self.file.write_text("hello")
+        self.mounted = True
+        old = core.SHARED, os.path.ismount
+
+        def back():
+            core.SHARED, os.path.ismount = old
+        self.addCleanup(back)
+        core.SHARED = self.vault
+        os.path.ismount = lambda path: self.mounted and Path(path) == self.vault
+
+    def sent(self):
+        return {p.name: p.read_text() for p in (self.vault / "inbox/android").iterdir()}
+
+    def test_send_copies_and_never_replaces(self):
+        core.send_to_android([str(self.file)])
+        self.file.write_text("again")
+        core.send_to_android([str(self.file)])
+        self.assertEqual(self.sent(), {"note.txt": "hello", "note (1).txt": "again"})
+        self.assertTrue(self.file.exists())
+
+    def test_locked_vault_gets_nothing(self):
+        self.mounted = False
+        self.assertIsNone(core.from_android())
+        with self.assertRaises(core.FilesError):
+            core.send_to_android([str(self.file)])
+        self.assertEqual(self.sent(), {})
+
+    def test_only_what_android_can_list(self):
+        folder, hidden, link = self.top / "folder", self.top / ".secret", self.top / "link"
+        folder.mkdir()
+        hidden.write_text("x")
+        link.symlink_to(self.file)
+        for bad in (folder, hidden, link):
+            with self.assertRaises(core.FilesError):
+                core.send_to_android([str(self.file), str(bad)])
+        self.assertEqual(self.sent(), {})
+
+    def test_files_from_android(self):
+        self.assertEqual(core.from_android(), self.vault / "inbox/linux")
+
+
 if __name__ == "__main__":
     unittest.main()

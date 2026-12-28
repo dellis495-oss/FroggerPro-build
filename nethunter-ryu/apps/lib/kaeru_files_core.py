@@ -345,6 +345,46 @@ def transfer(paths, folder, move=False, progress=_nothing):
     return made
 
 
+# ---------------------------------------------------------------- the other system (dual boot)
+
+SHARED = Path("/mnt/ryu-shared")             # encrypted, opened by ryu-shared on Linux and RyuHeart on Android
+ANDROID_SWITCH = Path("/usr/libexec/froggerpro-switch-android")   # solo images don't have it
+
+
+def has_android():
+    return ANDROID_SWITCH.exists()
+
+
+def shared_open():
+    return os.path.ismount(SHARED)
+
+
+def from_android():
+    """The folder with files Android sent, or None while the vault is locked."""
+    folder = SHARED / "inbox/linux"
+    return folder if shared_open() and folder.is_dir() else None
+
+
+def send_to_android(paths, progress=_nothing):
+    """Copy files into the vault's inbox for Android. Nothing is written while the vault is locked."""
+    if not shared_open():
+        raise FilesError("Open the shared vault first")
+    folder = SHARED / "inbox/android"
+    if not folder.is_dir():
+        raise FilesError("Lock the shared vault and open it again first")
+    for path in paths:
+        name = Path(path).name
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise FilesError(f"Only files can be sent. Compress {_printable(name)} first")
+        # Android lists plain names only, so these would arrive but never show up there.
+        if name.startswith(".") or "\n" in name:
+            raise FilesError(f"Rename {_printable(name)} first. Android can't show that name")
+    size, free = tree_size(paths), shutil.disk_usage(folder).free
+    if size > free:
+        raise FilesError(f"The shared vault has only {size_text(free)} free")
+    return transfer(paths, folder, progress=progress)
+
+
 def _copy(source, target, add):
     info = os.lstat(source)
     if stat.S_ISLNK(info.st_mode):

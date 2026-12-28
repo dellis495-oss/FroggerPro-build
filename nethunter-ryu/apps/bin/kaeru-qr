@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
-"""Kaeru QR for Ryu Arch: reads codes with the camera or from pictures, checks them before you open them, and makes new ones. Offline."""
+"""Kaeru QR for Linux: reads codes with the camera or from pictures, checks them before you open them, and makes new ones. Offline."""
 import json
 import os
 from pathlib import Path

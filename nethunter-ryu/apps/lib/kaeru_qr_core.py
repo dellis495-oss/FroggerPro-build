@@ -261,7 +261,7 @@ def pixels(rows, scale=16, quiet=4):
 def decode(png):
     """[(text, type)] for every code in a PNG or JPEG file."""
     if not shutil.which("ZXingReader"):
-        raise QrError("The zxing-cpp package is missing")
+        return decode_here(png)
     done = subprocess.run(["ZXingReader", "-mode", "plain", "-json", str(png)], capture_output=True, text=True, errors="replace", timeout=30)
     found = []
     for row in done.stdout.splitlines():
@@ -273,6 +273,27 @@ def decode(png):
             if isinstance(one, dict) and one.get("Text"):
                 found.append((one["Text"], one.get("Format") or one.get("Symbology") or "QRCode"))
     return found
+
+
+def decode_here(picture):
+    """The same with the library's Python module: Kali's ZXingReader package pulls in all of OpenCV and Qt."""
+    try:
+        import numpy
+        import zxingcpp
+        import gi
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf, GLib
+    except (ImportError, ValueError):
+        raise QrError("The zxing-cpp package is missing") from None
+    try:
+        pixbuf = GdkPixbuf.Pixbuf.new_from_file(str(picture))
+    except GLib.Error:
+        return []
+    w, h, step, parts = pixbuf.get_width(), pixbuf.get_height(), pixbuf.get_rowstride(), pixbuf.get_n_channels()
+    data = pixbuf.read_pixel_bytes().get_data().ljust(step * h, b"\0")           # the last row may be cut short
+    rows = numpy.frombuffer(data, numpy.uint8)[:step * h].reshape(h, step)[:, :w * parts].reshape(h, w, parts)
+    grey = numpy.ascontiguousarray(rows[:, :, :3].mean(axis=2).astype(numpy.uint8))
+    return [(code.text, str(code.format).rpartition(".")[2] or "QRCode") for code in zxingcpp.read_barcodes(grey) if code.text]
 
 
 # ---------------------------------------------------------------- history

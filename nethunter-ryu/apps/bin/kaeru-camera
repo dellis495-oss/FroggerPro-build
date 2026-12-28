@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
-"""Kaeru Camera for Ryu Arch: photos and video with all four cameras. Offline, and no place or phone details in the files.
+"""Kaeru Camera for Linux: photos and video with all four cameras. Offline, and no place or phone details in the files.
 kaeru-camera --scan shows the camera until it sees a code, prints it as JSON and closes (used by Kaeru QR)."""
 import json
 import os
@@ -178,6 +178,16 @@ class Window(Adw.ApplicationWindow):
         self.connect("close-request", self.closing)
         self.connect("notify::suspended", lambda *_: self.wake())
         self.connect("map", lambda *_: self.wake())
+        # Not every shell tells windows that the screen is locked, so listen for the lock itself.
+        self.locked, self.bus = False, None
+        try:
+            self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+            for name, path in (("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
+                               ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver")):
+                self.bus.signal_subscribe(name, name, "ActiveChanged", None, None, Gio.DBusSignalFlags.NONE, self.lock_changed)
+                self.bus.call(name, path, name, "GetActive", None, None, Gio.DBusCallFlags.NO_AUTO_START, 2000, None, self.lock_known)
+        except GLib.Error:
+            pass
         self.folder = Path(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES) or Path.home() / "Pictures") / "Kaeru Camera"
         self.films = Path(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS) or Path.home() / "Videos") / "Kaeru Camera"
         self.sensor = None
@@ -206,9 +216,25 @@ class Window(Adw.ApplicationWindow):
 
     # ------------------------------------------------------------ the camera
 
+    def lock_changed(self, _bus, _sender, _path, _name, _signal, value):
+        self.locked = bool(value.unpack()[0])
+        self.wake()
+
+    def lock_known(self, bus, result):
+        try:
+            locked = bool(bus.call_finish(result).unpack()[0])
+        except (GLib.Error, IndexError):
+            return                                                     # this shell uses the other name
+        if locked:
+            self.locked = True
+            self.wake()
+
+    def hidden(self):
+        return self.locked or self.is_suspended() or not self.get_mapped()
+
     def wake(self):
         """Run the camera only while someone can see the window."""
-        if self.is_suspended() or not self.get_mapped():
+        if self.hidden():
             self.halt()
         elif not self.session:
             self.start()
@@ -249,7 +275,7 @@ class Window(Adw.ApplicationWindow):
         if session is self.session:
             self.session = None
             self.tell(text)
-            GLib.timeout_add_seconds(3, lambda: (self.session or self.is_suspended() or not self.get_mapped() or (self.tell(None), self.start())) and False)
+            GLib.timeout_add_seconds(3, lambda: (self.session or self.hidden() or (self.tell(None), self.start())) and False)
         return False
 
     def frame(self, session, rgba, w, h, info):           # camera thread
