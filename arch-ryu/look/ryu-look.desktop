@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Ryu Arch look
+Exec=/usr/local/libexec/ryu-look
+OnlyShowIn=KDE;
+NoDisplay=true

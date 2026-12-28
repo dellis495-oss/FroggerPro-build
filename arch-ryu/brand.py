@@ -40,6 +40,7 @@ def application(name, text):
     if name == "ryu-control":
         text = text.replace('title="RyuHeart"', 'title="Ryu Arch · RyuHeart"')
         text = text.replace('else "RyūHeart"', 'else "RyuHeart"')
+        text = text.replace("Ryu Arch Android 17", "Ryū KaeruOS Android 17").replace("Switch to Ryu Arch Android", "Switch to Ryū KaeruOS Android")
         text = text.replace("RYU LINUX · FROGGERPRO", "Ryu Arch · FroggerPro")
     elif name == "kaeru-osint":
         text = text.replace('title="Kaeru OSINT"', 'title="Ryu Arch · Kaeru OSINT"')

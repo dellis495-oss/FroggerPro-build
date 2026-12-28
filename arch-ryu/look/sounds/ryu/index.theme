@@ -1,0 +1,7 @@
+[Sound Theme]
+Name=Ryu Arch
+Inherits=freedesktop
+Directories=stereo
+
+[stereo]
+OutputProfile=stereo

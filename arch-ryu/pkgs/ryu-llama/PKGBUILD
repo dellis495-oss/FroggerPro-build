@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# Maintainer: ReapinOnline <reaper@reapingonline.org>
+
+# Kaeru Assistant's on-phone engine. Arch Linux ARM has no llama.cpp package. Only the one program
+# Assistant runs is built: no server, no network code, everything linked in.
+pkgname=ryu-llama
+_build=13735
+pkgver=0.b${_build}
+pkgrel=1
+pkgdesc='llama.cpp text completion for Kaeru Assistant (CPU, FroggerPro)'
+arch=('aarch64')
+url='https://github.com/ggml-org/llama.cpp'
+license=('MIT')
+depends=('gcc-libs' 'glibc')
+makedepends=('cmake' 'ninja')
+options=('!lto' '!debug')
+source=("llama.cpp-b${_build}.tar.gz::${url}/archive/refs/tags/b${_build}.tar.gz")
+sha256sums=('cd90709e82c94df2d7499e7fd6fec15b5f4e5025eda783f79bbd0e739aa78430')
+
+build() {
+    # The phone's Cortex-A720 and A520 cores both have dotprod, i8mm and fp16; its kernel hides SVE.
+    cmake -S "llama.cpp-b${_build}" -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DGGML_NATIVE=OFF \
+        -DGGML_CPU_ARM_ARCH=armv8.6-a+dotprod+i8mm+fp16+nosve \
+        -DGGML_OPENMP=OFF \
+        -DLLAMA_BUILD_IS_DEV=OFF \
+        -DLLAMA_BUILD_NUMBER="${_build}" \
+        -DLLAMA_BUILD_TESTS=OFF \
+        -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_BUILD_SERVER=OFF \
+        -DLLAMA_BUILD_APP=OFF \
+        -DLLAMA_USE_PREBUILT_UI=OFF \
+        -DLLAMA_OPENSSL=OFF
+    cmake --build build --target llama-completion -j "${RYU_JOBS:-12}"
+}
+
+package() {
+    install -Dm755 build/bin/llama-completion "${pkgdir}/usr/bin/llama-completion"
+    install -Dm644 "llama.cpp-b${_build}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

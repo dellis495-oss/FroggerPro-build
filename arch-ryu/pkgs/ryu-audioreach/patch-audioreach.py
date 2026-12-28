@@ -53,6 +53,14 @@ def patch_graphservices(gs: Path) -> None:
 
 
 def patch_graphmgr(gm: Path) -> None:
+    # 0. The D-Bus server reads a 4-byte size into an 8-byte field it never cleared. With leftovers in the
+    #    upper half the microphone refuses to start ("pcm encoder frame size config ... failed").
+    replace_once(
+        gm / "ipc/DBus/agm_server/src/agm_server_wrapper_dbus.cpp",
+        "    struct agm_buffer_config buffer_config;\n",
+        "    struct agm_buffer_config buffer_config = {};\n",
+        "agm server cleared buffer config",
+    )
     # 1. agmplay: remove Android /data path restriction.
     agmplay = gm / "plugins/tinyalsa/test/agmplay.c"
     t = agmplay.read_text()

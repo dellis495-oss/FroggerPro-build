@@ -1,0 +1,10 @@
+{
+    "KPackageStructure": "Plasma/LookAndFeel",
+    "KPlugin": {
+        "Id": "org.froggerpro.ryuarch",
+        "Name": "Ryu Arch",
+        "Description": "Ryu Arch loading screen",
+        "License": "GPL-2.0-or-later",
+        "Version": "1.0"
+    }
+}

@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# Replaces the packaged unit, which requires gnome-session and so never starts in Plasma.
+[Unit]
+Description=Text messages (background service)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=sm.puri.Chatty
+ExecStart=/usr/bin/chatty --gapplication-service
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

@@ -27,7 +27,7 @@ fi
 
 # Generate this phone's own pacman GPG keyring offline.
 "$PACMAN_KEY" --init
-"$PACMAN_KEY" --populate archlinuxarm
+"$PACMAN_KEY" --populate archlinuxarm blackarch
 
 date -u +%Y-%m-%dT%H:%M:%SZ > "$DONE_FILE"
 echo "[ryu-firstboot] Initialized per-phone pacman keyring and machine-id."

@@ -3,17 +3,18 @@
 # Maintainer: ReapinOnline <reaper@reapingonline.org>
 
 pkgname=tqftpserv
-pkgver=1.2
+# 1.3 is what works on this phone in Kali: 1.2 leaves "seek" out of its answer when the modem or
+# the Wi-Fi chip asks to start at byte 0.
+pkgver=1.3
 pkgrel=1
 pkgdesc='Trivial File Transfer Protocol server over AF_QIPCRTR (QRTR)'
 arch=('aarch64')
 url='https://github.com/linux-msm/tqftpserv'
 license=('BSD-3-Clause')
-depends=('glibc' 'qrtr' 'zstd')
+depends=('glibc' 'qrtr' 'xz' 'zstd')
 makedepends=('meson' 'ninja' 'pkgconf' 'systemd')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
-# Upstream publishes no detached checksum manifest; pin via updpkgsums on first online build.
-sha256sums=('SKIP')
+sha256sums=('87a3845e8f47b42f31d8aaad04c5e0707e391b3954d096aeff6f0a03467dc33f')
 
 build() {
     meson setup "${pkgname}-${pkgver}" build \

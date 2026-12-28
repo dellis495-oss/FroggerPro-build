@@ -10,6 +10,7 @@ NH_HW=$FB/nethunter-ryu/hw/rootfs
 NH_MOBILE=$FB/nethunter-ryu/mobile
 SLOTB_HW=${SLOTB_HW:-$FB/local-builds/slotb-hw}
 RYU_ARCH_REPO=${RYU_ARCH_REPO:-$FB/local-builds/ryu-arch-repo}
+TURNIP=${TURNIP:-$FB/local-builds/turnip-kgsl-26.3.2}
 
 # Shared hardware config/scripts from nethunter-ryu/hw/rootfs (no Phosh drop-ins or Debian ELFs).
 SHARED_HW_FILES=(
@@ -76,7 +77,8 @@ SHARED_HW_FILES=(
 )
 
 files=(
-    -C "$CFG_DIR" brand.py customize.sh packages ryu-plasma.service froggerpro-display-setup froggerpro-display-setup.service froggerpro-backlight-kick froggerpro-backlight-kick.service ryu-usb-ncm ryu-usb-ncm.service ryu-usb.nmconnection ryu-wifi-diag 95-ryu-arch-display.conf 99-ryu-accel.rules firstboot roles
+    -C "$CFG_DIR" brand.py customize.sh packages ryu-plasma.service froggerpro-display-setup froggerpro-display-setup.service froggerpro-backlight-kick froggerpro-backlight-kick.service ryu-usb-ncm ryu-usb-ncm.service ryu-usb.nmconnection ryu-wifi-diag ryu-sim-activate ryu-sim-activate.service 95-ryu-arch-display.conf 99-ryu-accel.rules firstboot roles session gpu look apps blackarch
+    -C "$TURNIP" libvulkan_freedreno.so
     -C "$NH_MOBILE" ryu-android-confirm ryukaeru-gtk4.css icons/kaeru-android.svg icons/kaeru-heart.svg icons/kaeru-search.svg icons/kaeru-tools.svg
     -C "$TOP" device/nothing/FroggerPro/branding/{kaeru-emblem-512.png,kaeru-wallpaper-1260x2800.jpg,icons/mipmap-xxxhdpi/ic_launcher.png}
     -C "$LINUX" ryu-linux-base/{install.sh,apps/ryu-control.py,apps/ryuheart_core.py,apps/kaeru-osint-linux.py,bin,etc,systemd,share}
@@ -85,6 +87,16 @@ files=(
     -C "$DEVICE" froggerpro-wifi-init ryu-adsp froggerpro-wifi.service ryu-adsp.service
     90-froggerpro-modules.conf 99-ryu-mdp.rules org.froggerpro.bootandroid.desktop
 )
+
+# Kaeru Camera: the sensor table comes from this phone's vendor files and the picture library from source.
+# Both are made here at build time; the table holds vendor settings and stays out of git and public downloads.
+CAMERA_VENDOR=${CAMERA_VENDOR:-$TOP/vendor/nothing/FroggerPro/proprietary/vendor/lib64/camera}
+make_camera() {
+    mkdir -p "$1/camera"
+    python3 -I "$CFG_DIR/camera/export-cameras.py" "$CAMERA_VENDOR" "$1/camera/cameras.json" >/dev/null
+    clang --target=aarch64-linux-gnu -O3 -mcpu=cortex-a78 -ffreestanding -fno-builtin -fno-stack-protector \
+        -shared -fPIC -nostdlib -fuse-ld=lld -Wall -Werror -o "$1/camera/libkaeru-pixels.so" "$CFG_DIR/camera/kaeru_pixels.c"
+}
 
 check_calibration() {
     if [[ -d $SLOTB_HW ]]; then
@@ -117,7 +129,11 @@ case ${2:-} in
     --check)
         check_calibration
         check_ryu_repo
-        check_files=("${files[@]}" -C "$NH_HW" "${SHARED_HW_FILES[@]}")
+        trial=$(mktemp -d)
+        make_camera "$trial" || { echo "Kaeru Camera parts can't be made (needs clang, lld and $CAMERA_VENDOR)" >&2; rm -rf "$trial"; exit 1; }
+        rm -rf "$trial"
+        (cd "$CFG_DIR/blackarch" && sha256sum -c --quiet SHA256SUMS) || { echo "BlackArch keyring files changed" >&2; exit 1; }
+        check_files=("${files[@]}" -C "$NH_HW" "${SHARED_HW_FILES[@]}" -C "$FB/nethunter-ryu" apps/install.sh)
         for ((i=0; i<${#check_files[@]}; ++i)); do
             if [[ ${check_files[i]} == -C ]]; then
                 cd "${check_files[++i]}"
@@ -129,10 +145,13 @@ case ${2:-} in
         check_calibration
         check_ryu_repo
         umask 077
+        make_camera "$WORK"
         tar --create --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" --exclude=__pycache__ \
-            "${files[@]}" -C "$WORK" credential
+            "${files[@]}" -C "$WORK" credential camera
         tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" --exclude=__pycache__ \
             --transform='flags=r;s|^|hw-overlay/|' -C "$NH_HW" "${SHARED_HW_FILES[@]}"
+        tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" --exclude=__pycache__ \
+            --transform='flags=r;s|^apps|kaeru-apps|' -C "$FB/nethunter-ryu" apps
         if [[ -d $SLOTB_HW ]]; then
             # Calibration only — never transfer Debian-built ELF binaries into Arch.
             tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \

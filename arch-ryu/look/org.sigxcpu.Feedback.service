@@ -1,0 +1,4 @@
+# feedbackd reads the chosen sound theme only when the desktop calls itself GNOME.
+[D-BUS Service]
+Name=org.sigxcpu.Feedback
+Exec=/usr/bin/env XDG_CURRENT_DESKTOP=KDE:GNOME /usr/lib/feedbackd

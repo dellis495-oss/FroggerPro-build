@@ -5,6 +5,7 @@
 
 import ast
 from pathlib import Path
+import hashlib
 import re
 import subprocess
 import unittest
@@ -87,6 +88,10 @@ class TestArchModemPkgbuilds(unittest.TestCase):
             sources = parse_array(text, "source")
             self.assertTrue(sources, f"{name} missing source")
             for src in sources:
+                if src.endswith(".patch"):
+                    digest = hashlib.sha256((PKGS_DIR / name / src).read_bytes()).hexdigest()
+                    self.assertIn(digest, text, f"{name}: {src} changed without its checksum")
+                    continue
                 self.assertIn("/archive/refs/tags/v${pkgver}.tar.gz", src)
                 self.assertNotIn("git+", src, f"{name} should pin a release tag tarball")
 
@@ -99,6 +104,11 @@ class TestArchModemPkgbuilds(unittest.TestCase):
             # Never pull Debian-built ELFs or Debian android/multiarch lib paths.
             self.assertNotIn("local-builds/slotb-hw", text)
             self.assertNotIn("aarch64-linux-gnu", text)
+
+    def test_pd_mapper_answers_when_files_are_loaded_twice(self):
+        self.assertIn("answer-once.patch", self._pkgbuild("pd-mapper").read_text(encoding="utf-8"))
+        patch = (PKGS_DIR / "pd-mapper/answer-once.patch").read_text(encoding="utf-8")
+        self.assertIn("+	DEFINE_QRTR_PACKET(resp_buf, 4096);", patch)
 
     def test_qrtr_builds_libqrtr_qrtr_ns_and_systemd_unit(self):
         text = self._pkgbuild("qrtr").read_text(encoding="utf-8")

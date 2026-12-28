@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
 """Offline tests for the Ryu Arch (Arch Linux ARM / Plasma Mobile) Slot B pipeline."""
+import json
 import os
 import subprocess
 import sys
@@ -64,6 +65,68 @@ class RyuArchTests(unittest.TestCase):
             for dest in arch_brand.ASSETS.values():
                 self.assertGreater((root / dest).stat().st_size, 0)
 
+    def test_look_is_applied_once_and_retried_until_plasma_is_up(self):
+        look = FB / "arch-ryu/look"
+        for name in ("ryu-home.png", "ryu-lock.png"):
+            head = (look / name).read_bytes()[:24]
+            self.assertEqual((int.from_bytes(head[16:20]), int.from_bytes(head[20:24])), (1260, 2800))
+        self.assertIn("ColorScheme=RyuArch", (look / "RyuArch.colors").read_text())
+        hook = (FB / "arch-ryu/customize.sh").read_text()
+        self.assertIn("Theme=org.froggerpro.ryuarch", hook)
+        for name in ("index.theme", "stereo/phone-incoming-call.oga", "stereo/message-new-instant.oga"):
+            self.assertTrue((look / "sounds/ryu" / name).stat().st_size)
+            self.assertIn(name, hook)
+        self.assertIn("XDG_CURRENT_DESKTOP=KDE:GNOME /usr/lib/feedbackd", (look / "org.sigxcpu.Feedback.service").read_text())
+        self.assertIn("usr/local/share/dbus-1/services/org.sigxcpu.Feedback.service", hook)
+        self.assertTrue((look / "org.froggerpro.ryuarch/contents/splash/Splash.qml").is_file())
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / "log"
+            for tool in ("kwriteconfig6", "gsettings", "plasma-apply-wallpaperimage", "plasma-apply-colorscheme"):
+                fail = f'[ "$(grep -c ^{tool} {log})" -ge 3 ]' if tool == "plasma-apply-wallpaperimage" else "true"
+                (tmp / tool).write_text(f'#!/bin/sh\necho "{tool} $*" >> {log}\n{fail}\n')
+                (tmp / tool).chmod(0o755)
+            env = {"PATH": f"{tmp}:/usr/bin:/bin", "HOME": str(tmp), "RYU_LOOK_WAIT": "0", "RYU_LOOK_ICONS": "true"}
+            for _ in range(2):
+                subprocess.run(["sh", str(look / "ryu-look")], env=env, check=True)
+            calls = log.read_text().splitlines()
+            self.assertEqual(sum(c.startswith("plasma-apply-wallpaperimage") for c in calls), 3)
+            self.assertEqual(calls.count("plasma-apply-colorscheme RyuArch"), 1)
+            self.assertEqual(sum("--key Theme ryu" in c for c in calls), 1)
+        icons = look / "icons/ryu/scalable/apps"
+        for name in ("org.gnome.Calls", "sm.puri.Chatty", "utilities-terminal", "kaeru-heart", "kaeru-search", "kaeru-android"):
+            self.assertIn("<svg", (icons / f"{name}.svg").read_text())
+
+    def test_kaeru_apps_are_staged(self):
+        hook = (FB / "arch-ryu/customize.sh").read_text()
+        part = hook[hook.index("# Kaeru apps: Files"):hook.index("# Loading screen. Set in")]
+        packages = (FB / "arch-ryu/packages").read_text().split("\n")
+        for name in ("python-cryptography", "qrencode", "zxing-cpp", "ffmpeg"):
+            self.assertIn(name, packages)
+        with tempfile.TemporaryDirectory() as tmp:
+            work, root = Path(tmp, "work"), Path(tmp, "root")
+            work.mkdir()
+            (work / "apps").symlink_to(FB / "arch-ryu/apps")
+            (work / "kaeru-apps").symlink_to(FB / "nethunter-ryu/apps")
+            (work / "camera").mkdir()
+            for made in ("cameras.json", "libkaeru-pixels.so"):          # inputs.sh makes these at build time
+                (work / "camera" / made).write_text("x")
+            launchers = root / "usr/share/applications"
+            launchers.mkdir(parents=True)
+            (launchers / "designer.desktop").write_text("[Desktop Entry]\nName=Designer\n[Desktop Action x]\nName=y\n")
+            script = 'set -euo pipefail\ncopy() { install -D -m "${3:-644}" "$1" "$r/$2"; }\n' + part
+            subprocess.run(["bash", "-c", script], env={**os.environ, "WORK": str(work), "r": str(root)}, check=True)
+            for app in ("kaeru-files", "kaeru-assistant", "kaeru-privacy", "kaeru-qr", "kaeru-camera"):
+                self.assertTrue(os.access(root / "usr/bin" / app, os.X_OK), app)
+                launcher = (launchers / f"org.froggerpro.{app.replace('-', '')}.desktop").read_text()
+                self.assertIn(f"Icon=org.froggerpro.{app.replace('-', '')}\n", launcher)
+                self.assertTrue((FB / f"arch-ryu/look/icons/ryu/scalable/apps/org.froggerpro.{app.replace('-', '')}.svg").is_file())
+            self.assertTrue((root / "usr/lib/ryukaeru/kaeru_wordlist.txt").is_file())
+            self.assertTrue((root / "usr/share/ryukaeru/cameras.json").is_file())
+            self.assertTrue((root / "usr/lib/ryukaeru/libkaeru-pixels.so").is_file())
+            hidden = (root / "usr/local/share/applications/designer.desktop").read_text()
+            self.assertEqual(hidden, "[Desktop Entry]\nNoDisplay=true\nName=Designer\n[Desktop Action x]\nName=y\n")
+
     def test_combined_build_only_arch_plan_and_guards(self):
         script = FB / "combined-build-only.sh"
         ok = subprocess.run(["bash", str(script), "--arch", "--plan"], capture_output=True, text=True)
@@ -92,12 +155,14 @@ class RyuArchTests(unittest.TestCase):
             "KWIN_DRM_DEVICES=/dev/dri/card0",
             "KWIN_DRM_USE_MODIFIERS=0",
             "KWIN_FORCE_SW_CURSOR=1",
-            "LIBGL_ALWAYS_SOFTWARE=1",
-            "GALLIUM_DRIVER=llvmpipe",
-            "MESA_LOADER_DRIVER_OVERRIDE=kms_swrast",
+            "LIBGL_ALWAYS_SOFTWARE=0",
+            "GALLIUM_DRIVER=zink",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            "VK_DRIVER_FILES=/etc/vulkan/icd.d/ryu-turnip.json",
+            "MESA_VK_WSI_DEBUG=sw",
         ):
-            self.assertIn(expected, service)
-            self.assertIn(expected, disp_conf)
+            self.assertIn("Environment=" + expected + "\n", service)
+            self.assertIn(expected + "\n", disp_conf)
         self.assertIn("froggerpro-display-setup.service", service)
         firstboot = (ARCH / "firstboot/ryu-firstboot.service").read_text()
         self.assertNotIn("Before=multi-user.target", firstboot)
@@ -121,6 +186,166 @@ class RyuArchTests(unittest.TestCase):
         self.assertIn("/usr/bin/startplasmamobile", customize)
         self.assertIn('[[ -x "$r$exe" ]]', customize)
         subprocess.run([sys.executable, "-m", "py_compile", str(ARCH / "froggerpro-display-setup")], check=True)
+
+    def test_graphics_chip_wiring(self):
+        customize = (ARCH / "customize.sh").read_text()
+        inputs = (ARCH / "inputs.sh").read_text()
+        self.assertIn('-C "$TURNIP" libvulkan_freedreno.so', inputs)
+        icd = json.loads((ARCH / "gpu/ryu-turnip.json").read_text())["ICD"]
+        self.assertIn(f'copy "$WORK/libvulkan_freedreno.so" {icd["library_path"][1:]} 755', customize)
+        self.assertIn("etc/vulkan/icd.d/ryu-turnip.json", customize)
+        # An empty screen comes back if any kwin update keeps cap_sys_nice.
+        self.assertGreater(customize.index('chroot "$r" /usr/libexec/ryu-kwin-cap'), customize.index("pacman -S --noconfirm"))
+        hook = (ARCH / "gpu/90-ryu-kwin-cap.hook").read_text()
+        for line in ("Operation = Upgrade", "Target = kwin", "When = PostTransaction", "Exec = /usr/libexec/ryu-kwin-cap"):
+            self.assertIn(line + "\n", hook)
+
+    def test_calls_connection_starts_by_itself(self):
+        # Without it the modem never registers for calls over 4G/5G and dialling times out.
+        customize = (ARCH / "customize.sh").read_text()
+        start = customize.index("for unit in ryu-modem.service")
+        self.assertIn("ryu-ims-data.service", customize[start:customize.index("; do", start)])
+        self.assertIn("usr/local/libexec/ryu-ims-data", (ARCH / "inputs.sh").read_text())
+
+    def test_call_sound_starts_while_ringing(self):
+        # Answering before the voice graphs were up crashed the modem and rebooted the phone.
+        customize = (ARCH / "customize.sh").read_text()
+        self.assertIn("ryu-call-audio.service.d/ring.conf", customize)
+        self.assertIn("Environment=RYU_VOICE_ON_RING=1\n", customize)
+        service = (ARCH.parent / "nethunter-ryu/hw/rootfs/usr/local/libexec/ryu-call-audio").read_text()
+        self.assertIn("def PrepareAnswer(self)", service)
+        self.assertIn("LD_PRELOAD=/usr/local/lib/libryu-calls-answer.so",
+                      (ARCH / "session/calls-daemon.service").read_text())
+        recipe = (ARCH / "pkgs/ryu-audioreach/PKGBUILD").read_text()
+        self.assertIn("lib/libryu-calls-answer.so", recipe)
+        self.assertIn('"CallAdded"', service)
+
+    def test_restart_is_not_held_up(self):
+        customize = (ARCH / "customize.sh").read_text()
+        self.assertIn("DefaultTimeoutStopSec=20s\n", customize)
+        self.assertIn("iio-sensor-proxy.service.d/ryu-stop.conf", customize)
+        units = ARCH.parent / "nethunter-ryu/hw/rootfs/etc/systemd/system"
+        for unit in ("ryu-ims-data.service", "ryu-mobile-data-watch.service"):
+            self.assertIn("\nTimeoutStopSec=5\n", (units / unit).read_text())
+
+    def test_mobile_connection_is_present_and_off(self):
+        customize = (ARCH / "customize.sh").read_text()
+        profile = customize.split("mobile-data.nmconnection", 1)[1].split("\nMOBILE\n", 1)[0]
+        self.assertIn("type=gsm\nautoconnect=false\n", profile)
+        self.assertIn("apn=wholesale\n", profile)
+
+    def test_kwin_cap_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            state = tmp / "caps"
+            (tmp / "getcap").write_text(f'#!/bin/sh\ncat "{state}"\n')
+            (tmp / "setcap").write_text(f'#!/bin/sh\n[ "$1" = -r ] || exit 9\n[ ! -e "{tmp}/broken" ] || exit 1\n: > "{state}"\n')
+            for tool in ("getcap", "setcap"):
+                (tmp / tool).chmod(0o755)
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
+            run = lambda: subprocess.run(["sh", str(ARCH / "gpu/ryu-kwin-cap"), "/x"], env=env).returncode
+            state.write_text("/x cap_sys_nice=ep\n")
+            self.assertEqual(run(), 0)
+            self.assertEqual(state.read_text(), "")
+            self.assertEqual(run(), 0)
+            state.write_text("/x cap_sys_nice=ep\n")
+            (tmp / "broken").touch()
+            self.assertNotEqual(run(), 0)
+
+    def test_phone_apps_ring_outside_gnome(self):
+        packages = (ARCH / "packages").read_text().split("\n")
+        for name in ("gnome-calls", "chatty", "angelfish", "kclock", "kalk", "tor"):
+            self.assertIn(name, packages)
+        customize = (ARCH / "customize.sh").read_text()
+        inputs = (ARCH / "inputs.sh").read_text()
+        for unit, exe in (("calls-daemon.service", "gnome-calls"),
+                          ("sm.puri.Chatty-daemon.service", "chatty")):
+            text = (ARCH / "session" / unit).read_text()
+            # The packaged units need gnome-session, which Plasma never starts.
+            self.assertNotIn("gnome-session", "\n".join(
+                line for line in text.split("\n") if not line.startswith("#")))
+            self.assertIn("WantedBy=graphical-session.target", text)
+            self.assertIn(f"ExecStart=/usr/bin/{exe} --gapplication-service", text)
+            self.assertIn(unit, customize)
+            self.assertIn(f"/usr/bin/{exe}", customize)
+        self.assertIn("firstboot roles session", inputs)
+        self.assertIn("--global enable calls-daemon.service sm.puri.Chatty-daemon.service", customize)
+
+    def test_bluetooth_attach_rebinds_and_needs_an_address(self):
+        attach = (FB / "nethunter-ryu/hw/rootfs/usr/libexec/ryu-bt-attach").read_text()
+        self.assertIn('grep -q "addr " || return 1', attach)
+        self.assertIn('btmgmt config 2>/dev/null | grep -q "^hci0:"', attach)
+        self.assertLess(attach.index("drivers/hci_uart_qca/bind"), attach.index("if ! ready; then"))
+
+    def test_bluetooth_power_has_one_owner(self):
+        """Switch and /dev/btpower together free the reset pin twice; after a few rounds the kernel loses it."""
+        hw = FB / "nethunter-ryu/hw/rootfs"
+        attach, detach = ((hw / f"usr/libexec/ryu-bt-{n}").read_text() for n in ("attach", "detach"))
+        self.assertNotIn("btpower off", detach)
+        self.assertEqual(attach.count("/usr/libexec/ryu-btpower"), 1)          # only without a radio switch
+        self.assertIn('if [ -z "$SW" ]; then /usr/libexec/ryu-btpower', attach)
+        self.assertIn("ExecStopPost=/usr/libexec/ryu-bt-detach", (hw / "etc/systemd/system/ryu-bt.service").read_text())
+        body = attach[attach.index("power() {"):attach.index("# A start that was cut")]
+        with tempfile.TemporaryDirectory() as tmp:
+            soft = Path(tmp, "soft")
+            for before, verb, after in (("1", "on", "0"), ("0", "on", "0"), ("0", "off", "1"), ("1", "off", "1")):
+                soft.write_text(before + "\n")
+                stamp = soft.stat().st_mtime_ns
+                subprocess.run(["sh", "-euc", f"SW={soft}\n{body}\npower {verb}"], check=True)
+                self.assertEqual(soft.read_text().strip(), after)
+                self.assertEqual(soft.stat().st_mtime_ns == stamp, before == after)     # no second switch
+
+    def test_sim_activation(self):
+        """A fake modem: stuck in shutting-down, already open, and without a SIM."""
+        card = """Provisioning applications:
+\tPrimary GW:   %s
+Slot [1]:
+\tApplication [1]:
+\t\tApplication type:  'isim (5)'
+\t\tApplication ID:
+\t\t\tA0:00:00:00:87:10:04
+\tApplication [2]:
+\t\tApplication type:  'usim (2)'
+\t\tApplication ID:
+\t\t\tA0:00:00:00:87:10:02
+"""
+        closed, opened = card % "session doesn't exist", card % "slot '1', application '2'"
+        for name, first, calls in (("stuck", closed, ["online", "slot=1,activate=yes,session-type=primary-gw-provisioning,aid=A0:00:00:00:87:10:02"]),
+                                   ("open", opened, []), ("empty", "Slot [1]:\n", [])):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                (d / "card").write_text(first)
+                (d / "opened").write_text(opened)
+                (d / "qmicli").write_text(f"""#!/bin/sh
+case "$3" in
+  --uim-get-card-status) cat {d}/card ;;
+  --dms-get-operating-mode) echo "Mode: 'shutting-down'" ;;
+  *) echo "${{3#*=}}" >> {d}/calls; case "$3" in *provisioning*) cp {d}/opened {d}/card ;; esac ;;
+esac
+""")
+                (d / "qmicli").chmod(0o755)
+                env = dict(os.environ, PATH=f"{d}:{os.environ['PATH']}", RYU_SIM_TRIES="3", RYU_SIM_WAIT="0")
+                run = subprocess.run(["sh", str(ARCH / "ryu-sim-activate")], env=env, capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                done = (d / "calls").read_text().split() if (d / "calls").exists() else []
+                self.assertEqual(done, calls)
+                self.assertIn("no SIM" if name == "empty" else "SIM is open", run.stdout)
+        self.assertIn("Before=ModemManager.service", (ARCH / "ryu-sim-activate.service").read_text())
+        self.assertIn("ryu-sim-activate.service", (ARCH / "inputs.sh").read_text())
+
+    def test_first_phone_test_fixes(self):
+        customize = (ARCH / "customize.sh").read_text()
+        self.assertIn('KERNEL=="fastrpc-*", OWNER="fastrpc"', customize)
+        for state, verb in (("0", "stop"), ("1", "start")):
+            self.assertIn(f'ENV{{RFKILL_STATE}}=="{state}", TEST!="/run/ryu-bt-cycle", RUN+="/usr/bin/systemctl --no-block {verb} ryu-bt.service"',
+                          customize)
+        for app in ("org.gnome.Calls", "sm.puri.Chatty"):
+            self.assertIn(f'/etc/systemd/user/app-{app}\\\\x2ddaemon@autostart.service"', customize)
+        self.assertIn("LANG=C.UTF-8", customize)
+
+    def test_wifi_keeps_kernel_name_and_address(self):
+        customize = (ARCH / "customize.sh").read_text()
+        self.assertIn('ln -sfn /dev/null "$r/etc/systemd/network/99-default.link"', customize)
 
     def test_wifi_and_usb_ssh_wiring(self):
         inputs = (ARCH / "inputs.sh").read_text()
@@ -257,7 +482,7 @@ class RyuArchTests(unittest.TestCase):
             self.assertTrue((state / "done").is_file())
             self.assertEqual(log.read_text().splitlines(), [
                 "pacman-key --init",
-                "pacman-key --populate archlinuxarm",
+                "pacman-key --populate archlinuxarm blackarch",
             ])
             log.write_text("")
             subprocess.run(["sh", str(ARCH / "firstboot/ryu-firstboot")], env=env, check=True)
@@ -310,16 +535,16 @@ class RyuArchTests(unittest.TestCase):
                            env=env, check=True, stdout=subprocess.DEVNULL)
             lines = log.read_text().splitlines()
             self.assertEqual(lines[0], "pacman -Syu --noconfirm")
-            self.assertTrue(any("ghidra radare2 gdb jadx" in l for l in lines))
+            self.assertTrue(any("radare2 gdb jadx android-apktool" in l for l in lines))
             self.assertTrue(any(l == "systemctl disable sshd.service" for l in lines))
-            self.assertIn("reversing:ghidra", (state / "state").read_text())
+            self.assertIn("reversing:radare2", (state / "state").read_text())
 
             # Resume skips already-completed packages.
             log.write_text("")
             (state / "current").write_text("reversing\n")
             subprocess.run(["bash", str(ARCH / "roles/ryu-role-install"), "resume"],
                            env=env, check=True, stdout=subprocess.DEVNULL)
-            self.assertNotIn("ghidra", log.read_text())
+            self.assertNotIn("radare2", log.read_text())
 
     def test_stage_slotb_hw_calibration_check(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -363,6 +588,7 @@ class RyuArchTests(unittest.TestCase):
             "libssc",
             "iio-sensor-proxy-ssc",
             "kaeru-keyboard",
+            "ryu-llama",
         )
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
@@ -420,7 +646,7 @@ class RyuArchTests(unittest.TestCase):
         self.assertIn("KAERU_KBD_SRC=", text)
         self.assertIn("tar --exclude=.git --exclude=build --exclude=stage-arm64", text)
         self.assertIn("kaeru_kbd_src=$9", text)
-        self.assertIn("iio-sensor-proxy-ssc|kaeru-keyboard)", text)
+        self.assertIn("iio-sensor-proxy-ssc|kaeru-keyboard|ryu-llama)", text)
         self.assertNotIn("--syncdeps", text)
         self.assertNotIn("pacman-nosandbox", text)
         self.assertNotIn("sudoers.d/10-builder", text)
@@ -544,6 +770,16 @@ class RyuArchTests(unittest.TestCase):
             )
             self.assertNotEqual(bad_repo.returncode, 0)
             self.assertIn("SHA256SUMS verification failed", bad_repo.stderr)
+
+    def test_blackarch_repository(self):
+        subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=ARCH / "blackarch", check=True)
+        customize = (ARCH / "customize.sh").read_text()
+        stanza = customize[customize.index("\n[blackarch]\n"):]
+        self.assertTrue(stanza.startswith("\n[blackarch]\nSigLevel = Required DatabaseOptional\nInclude = /etc/pacman.d/blackarch-mirrorlist\n"))
+        # Keys first, then the repository, then the first sync; the phone makes its own keyring with both key sets.
+        self.assertLess(customize.index("ryukaeru-input/blackarch/"), customize.index("\n[blackarch]\n"))
+        self.assertLess(customize.index("\n[blackarch]\n"), customize.index("pacman -Syu --noconfirm"))
+        self.assertIn("--populate archlinuxarm blackarch", (ARCH / "firstboot/ryu-firstboot").read_text())
 
     def test_customize_step6_wiring(self):
         customize = (ARCH / "customize.sh").read_text()

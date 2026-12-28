@@ -4,7 +4,7 @@
 
 pkgname=kaeru-keyboard
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='KaeruKeyboard on-screen keyboard with terminal row for Ryu Arch'
 arch=('aarch64')
 license=('GPL-3.0-only')

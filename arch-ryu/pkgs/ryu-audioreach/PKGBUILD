@@ -5,12 +5,12 @@
 # audioreach-graphmgr guard all cutils/log includes behind --with-cutils=no and
 # --with-syslog. Only the 37-line FroggerPro 6.6 UAPI linux/msm_audio.h header
 # is supplied via --with-sanitized-headers.
-# TinyALSA v2.0.0 is built from source into /usr/local/lib with plugin support
+# TinyALSA is built from source into /usr/local/lib with plugin support
 # enabled because tinyalsa is not packaged in official Arch Linux ARM repos.
 
 pkgname=ryu-audioreach
 pkgver=1.1.1
-pkgrel=1
+pkgrel=5
 pkgdesc='FroggerPro AudioReach graph services, AGM D-Bus server, ALSA/TinyALSA plugins, and voice-call helper'
 arch=('aarch64')
 url='https://github.com/AudioReach/audioreach-graphmgr'
@@ -19,13 +19,15 @@ depends=('glibc' 'gcc-libs' 'glib2' 'dbus' 'expat' 'alsa-lib' 'alsa-utils')
 makedepends=('autoconf' 'automake' 'libtool' 'make' 'gcc' 'pkgconf' 'git' 'python' 'linux-api-headers')
 install=ryu-audioreach.install
 
-_tinyalsa_tag=v2.0.0
+# The snapshot Debian and Kali ship (2.0.0+git20241128). The v2.0.0 tag starts streams without
+# preparing them, so ryu-voice stopped with "PCM106 start failed" and calls had no sound.
+_tinyalsa_commit=e43025bbf702eb7dd8edd48c1eb50530c60f1de8
 _gs_commit=49cabef6adee2939530591220537d563519866dc
 _conf_commit=755b59c1f07219b1b5a07ff97b3921c5673d8460
 _gm_commit=5070609de4a1e9befce0bc079906657724cfc6db
 
 source=(
-    "tinyalsa::git+https://github.com/tinyalsa/tinyalsa.git#tag=${_tinyalsa_tag}"
+    "tinyalsa::git+https://github.com/tinyalsa/tinyalsa.git#commit=${_tinyalsa_commit}"
     "audioreach-graphservices::git+https://github.com/AudioReach/audioreach-graphservices.git#commit=${_gs_commit}"
     "audioreach-conf::git+https://github.com/AudioReach/audioreach-conf.git#commit=${_conf_commit}"
     "audioreach-graphmgr::git+https://github.com/AudioReach/audioreach-graphmgr.git#commit=${_gm_commit}"
@@ -33,6 +35,7 @@ source=(
     'msm_audio.h'
     'ryu-agm-route.c'
     'ryu-voice.c'
+    'ryu-calls-answer.c'
     'ryu-audioreach.conf'
 )
 sha256sums=(
@@ -40,10 +43,11 @@ sha256sums=(
     'SKIP'
     'SKIP'
     'SKIP'
-    '1e7d92655601cbd7473ed9248c4ae22e89ad911ea0c5f472c2373b58fdb1f191'
+    '00e79ae0844fc42e3e9a23c627f40c40170e9600d5024243efe208d3e3324a6a'
     '2a4734576a3697e1540e59c409c1d5dde615fbcbf428a40b12c01a1ad7c97c66'
     'bcc99fb563d93fd614f02f895a4c4006ac1faea6e326354ef4cd11479b6a748b'
     '97f31b11192dbf96215d5afff28223dd9fabfb2d7f0a2f1baf5d48a8327aadd6'
+    'c8472c606131321545462991edf8e64926fe6e8d74ddf69b1cad9605e17c6e3d'
     'f283a326962a77447bcb562fe2c4a81ca556ae2ffaacc35375207fd378574ccd'
 )
 
@@ -133,6 +137,11 @@ build() {
     make -j"$(nproc)"
     make install DESTDIR="$_stage"
     find "$_stage" -name '*.la' -delete
+
+    # 5. Loaded into GNOME Calls: call sound comes up before the modem answers.
+    gcc ${CFLAGS:-} -std=gnu17 -fPIC -shared -fvisibility=hidden $(pkg-config --cflags gio-2.0) \
+        "$srcdir/ryu-calls-answer.c" -o "$_stage$_p/lib/libryu-calls-answer.so" \
+        ${LDFLAGS:-} $(pkg-config --libs gio-2.0) -ldl
 }
 
 package() {

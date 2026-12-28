@@ -146,6 +146,10 @@ class ArchSensorPkgsTests(unittest.TestCase):
         ):
             self.assertIn(expected, inputs)
 
+        customize = (FB / "arch-ryu/customize.sh").read_text()
+        self.assertIn("hexagonrpcd.service.d/ryu-files.conf", customize)
+        self.assertIn("-d ${hexagonrpcd_dsp} -R /var/lib/droid-juicer/sensors/\n", customize)
+
         stage = (FB / "nethunter-ryu/stage-slotb-hw.sh").read_text()
         for expected in (
             "var/lib/droid-juicer/sensors/vendor/etc/sensors/sns_reg_config",

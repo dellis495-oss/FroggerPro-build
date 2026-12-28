@@ -1,0 +1,133 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Kaeru Privacy for Ryu Arch: checks this phone, cleans links and text, makes and tests passwords. Never goes online."""
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
+import kaeru_privacy_core as core
+import kaeru_ui as ui
+from kaeru_pages import Pages, card, entry, refill, run_app, text_box, value_text
+from kaeru_ui import Gtk
+
+BADGES = {core.GOOD: ("Good", "good"), core.FIX: ("Fix", "warn"), core.NOTE: ("Note", "")}
+
+
+class Window(Pages):
+    TITLE = "Kaeru Privacy"
+    PAGES = (("phone", "Phone", "shield-check"), ("clean", "Clean", "wand-sparkles"), ("passwords", "Passwords", "lock"))
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.header.pack_end(ui.icon_button("refresh-cw", "Check again", self.check))
+        self.mode, self.kind, self.link = "Normal", "Passphrase", ""
+        self._clean()
+        self._passwords()
+        self.check()
+
+    # ------------------------------------------------------------ this phone
+
+    def check(self):
+        body = self.bodies["phone"]
+        refill(body, ui.hero("Checking this phone", "This takes a few seconds.", ui.Icon("shield", 34, tile=64, tint="teal")))
+        ui.background(lambda: (core.posture(), core.connections()), self.show_checks, self.fail)
+
+    def show_checks(self, result):
+        checks, online = result
+        fixes = sum(c.state == core.FIX for c in checks)
+        good = sum(c.state == core.GOOD for c in checks)
+        top = ui.hero(f"{fixes} thing{'s' * (fixes != 1)} to fix" if fixes else "Nothing to fix",
+                      f"{good} of {len(checks)} checks are good. Nothing leaves this phone.",
+                      ui.Ring(good / len(checks)), "" if not fixes else "blue")
+        rows = [ui.row(c.title, c.detail, c.icon, (lambda c=c: self.explain(c)) if c.help else None, ui.badge(*BADGES[c.state])) for c in checks]
+        apps = [ui.row(name, f"{len(where)} connection{'s' * (len(where) != 1)}", "activity",
+                       lambda n=name, w=where: self.explain(core.Check("activity", n, core.NOTE, "Connected to these addresses now", "\n".join(w))))
+                for name, where in online]
+        refill(self.bodies["phone"], top, ui.group("This phone", rows),
+               ui.group("Online now", apps or [ui.row("Nothing is connected", icon="check")], "Programs with an open connection."))
+
+    def explain(self, check):
+        ui.sheet(check.title, card(ui.label(check.detail, wrap=True), value_text(check.help)),
+                 ui.main_button("Copy", lambda: self.copy(check.help))).present(self)
+
+    # ------------------------------------------------------------ links and text
+
+    def _clean(self):
+        self.link_out, self.text_out = ui.column(spacing=8), ui.column(spacing=8)
+
+        def mode(name):
+            self.mode = name
+            self.clean_link(self.link)
+        field, _ = text_box("Paste text or code to check", self.clean_text)
+        refill(self.bodies["clean"],
+               card(ui.label("Clean a link", "kaeru-section"), ui.label("Removes trackers and skips redirect pages.", "kaeru-soft", wrap=True),
+                    entry("Paste a link", self.clean_link), ui.chips(core.LINK_MODES, self.mode, mode), self.link_out),
+               card(ui.label("Find hidden characters", "kaeru-section"),
+                    ui.label("Shows invisible letters, disguised text and lookalike letters.", "kaeru-soft", wrap=True), field, self.text_out))
+
+    def clean_link(self, text):
+        self.link = text
+        if not text.strip():
+            return refill(self.link_out)
+        got = core.clean_link(text, self.mode)
+        notes = [f"Skipped: {', '.join(got.unwrapped)}"] if got.unwrapped else []
+        notes += [f"Removed: {', '.join(got.removed)}"] if got.removed else []
+        alarms = [note for on, note in (
+            (got.lookalike, f"The site name uses lookalike letters: {got.host}"), (got.punycode and not got.lookalike, f"Punycode site name: {got.host}"),
+            (got.unencrypted, "Not encrypted (HTTP)")) if on]
+        refill(self.link_out, value_text(got.clean), *(ui.label(n, "kaeru-soft", wrap=True) for n in notes or ["No trackers found"]),
+               *(ui.label(n, "warning", wrap=True) for n in alarms), ui.main_button("Copy clean link", lambda: self.copy(got.clean)))
+
+    def clean_text(self, text):
+        if not text:
+            return refill(self.text_out)
+        got = core.inspect_text(text)
+        if not got.found:
+            return refill(self.text_out, ui.line(ui.badge("Clean", "good"), ui.label("No hidden characters", "kaeru-soft")))
+        alarms = [note for on, note in (
+            (got.message, f"Hidden message: {got.message}"), (got.direction, "Direction marks can make text read differently from what it does"),
+            (got.mixed, "Mixes alphabets, as fake site names do")) if on]
+        found = [ui.row(what, f"{code}, character {at + 1}") for at, code, what in got.found[:30]]
+        more = f"The first 30 of {len(got.found)}." if len(got.found) > 30 else ""
+        buttons = [ui.main_button("Copy without hidden characters", lambda: self.copy(got.clean))]
+        if got.lookalikes:
+            buttons.append(ui.main_button("Copy in plain letters", lambda: self.copy(got.plain)))
+        refill(self.text_out, *(ui.label(n, "warning", wrap=True) for n in alarms), ui.group("Found", found, more), *buttons)
+
+    # ------------------------------------------------------------ passwords
+
+    def _passwords(self):
+        self.made, self.made_note = value_text(""), ui.label("", "kaeru-soft", wrap=True)
+        self.strength = ui.column(spacing=6)
+
+        def kind(name):
+            self.kind = name
+            self.make()
+        refill(self.bodies["passwords"],
+               card(ui.label("Make a password", "kaeru-section"),
+                    ui.chips(("Passphrase", "Password", "No symbols", "Hex", "Base64", "UUID"), self.kind, kind), self.made, self.made_note,
+                    ui.line(ui.main_button("Copy", lambda: self.copy(self.made.get_text(), secret=True)), ui.main_button("Make another", self.make),
+                            homogeneous=True)),
+               card(ui.label("Test a password", "kaeru-section"),
+                    ui.label("Checked on this phone. It is not saved or sent.", "kaeru-soft", wrap=True), entry("Type a password", self.test, secret=True),
+                    self.strength))
+        self.make()
+
+    def make(self):
+        text, bits = {"Passphrase": core.passphrase, "Password": core.password, "No symbols": lambda: core.password(symbols=False)}.get(
+            self.kind, lambda: core.token(self.kind))()
+        self.made.set_text(text)
+        self.made_note.set_text(f"{len(text)} characters, {bits:.0f} bits of randomness")
+
+    def test(self, text):
+        if not text:
+            return refill(self.strength)
+        got = core.check_password(text)
+        bar = Gtk.LevelBar(max_value=5, value=got.tier + 1, mode=Gtk.LevelBarMode.DISCRETE)
+        refill(self.strength, ui.line(ui.badge(core.TIERS[got.tier], "good" if got.tier > 1 else "warn"), ui.label(f"Time to guess: {got.time.lower()}", "kaeru-soft", wrap=True)),
+               bar, *(ui.label(f"• {n}", "kaeru-soft", wrap=True) for n in got.warnings))
+
+
+if __name__ == "__main__":
+    sys.exit(run_app("org.froggerpro.kaeruprivacy", Window))

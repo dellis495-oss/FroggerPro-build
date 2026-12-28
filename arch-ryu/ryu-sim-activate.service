@@ -1,0 +1,14 @@
+[Unit]
+Description=Open the SIM card before ModemManager looks for it
+After=ryu-modem.service
+Wants=ryu-modem.service
+Before=ModemManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=90
+ExecStart=/usr/libexec/ryu-sim-activate
+
+[Install]
+WantedBy=multi-user.target

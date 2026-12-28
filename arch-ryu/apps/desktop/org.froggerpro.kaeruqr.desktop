@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kaeru QR
+Comment=Read, check and make QR codes offline
+Keywords=QR;Barcode;Scan;Wi-Fi;
+Exec=kaeru-qr
+Icon=org.froggerpro.kaeruqr
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

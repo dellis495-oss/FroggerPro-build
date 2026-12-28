@@ -7,4 +7,4 @@ amass
 subfinder
 tor
 proxychains-ng
-exiftool
+perl-image-exiftool

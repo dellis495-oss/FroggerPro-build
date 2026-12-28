@@ -1,0 +1,12 @@
+# KWin's cap_sys_nice makes the desktop come up empty on this phone's graphics chip.
+# Every kwin update puts it back, so remove it again.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = kwin
+
+[Action]
+Description = Preparing KWin for the graphics chip...
+When = PostTransaction
+Exec = /usr/libexec/ryu-kwin-cap

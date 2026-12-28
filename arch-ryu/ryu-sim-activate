@@ -1,0 +1,36 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# On some starts the FroggerPro modem stays in "shutting-down" mode and never opens the SIM, and
+# ModemManager then reports sim-missing for good. Do what Android's radio service does: put the
+# modem online and open the SIM's phone application. Runs before ModemManager; writes nothing to
+# the card. Always succeeds, so a phone without a SIM still gets ModemManager.
+set -u
+TRIES=${RYU_SIM_TRIES:-20}
+WAIT=${RYU_SIM_WAIT:-2}
+q() { timeout 6 qmicli -d qrtr://0 "$@" 2>/dev/null; }
+
+# Reads --uim-get-card-status; prints "slot aid" of the first phone (USIM or SIM) application.
+phone_app() {
+    awk '/^Slot \[/ { gsub(/[^0-9]/, "", $2); slot = $2; app = 0 }
+         /Application type:/ { app = ($0 ~ /\047u?sim \(/) }
+         app && $1 ~ /^([0-9A-F][0-9A-F]:)+[0-9A-F][0-9A-F]$/ { print slot, $1; exit }'
+}
+
+n=0
+while [ "$n" -lt "$TRIES" ]; do
+    n=$((n + 1))
+    card=$(q --uim-get-card-status)
+    if printf '%s\n' "$card" | grep -q "Primary GW: *slot"; then
+        echo "SIM is open (try $n)"
+        exit 0
+    fi
+    app=$(printf '%s\n' "$card" | phone_app)
+    if [ -n "$app" ]; then
+        q --dms-get-operating-mode | grep -q "Mode: 'online'" || q --dms-set-operating-mode=online >/dev/null
+        q --uim-change-provisioning-session="slot=${app%% *},activate=yes,session-type=primary-gw-provisioning,aid=${app#* }" >/dev/null
+    fi
+    sleep "$WAIT"
+done
+echo "no SIM opened after $n tries"
+exit 0

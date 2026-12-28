@@ -25,16 +25,25 @@ elif grep -q '^#DisableSandbox$' "$r/etc/pacman.conf"; then
     sed -i 's/^#DisableSandbox$/DisableSandbox/' "$r/etc/pacman.conf"
 fi
 
-# Ensure signed BlackArch & optional ryu repo stanzas sit LAST so ALARM always wins base pkgs.
-if ! grep -q '^#\[blackarch\]' "$r/etc/pacman.conf"; then
+# BlackArch and the optional ryu repo sit LAST so ALARM always wins base pkgs. Its keyring and mirror list are
+# the project's own packages, checked against its signing key when they were added (blackarch/SHA256SUMS).
+if ! grep -q '^\[blackarch\]' "$r/etc/pacman.conf"; then
+    (cd "$WORK/blackarch" && sha256sum -c --quiet SHA256SUMS)
+    chroot "$r" /bin/bash -eu <<'GUEST'
+pacman-key --init
+pacman-key --populate archlinuxarm
+sed -i 's/^CheckSpace$/#CheckSpace/' /etc/pacman.conf
+pacman -U --noconfirm --needed --disable-sandbox /tmp/ryukaeru-input/blackarch/*.pkg.tar.zst
+sed -i 's/^#CheckSpace$/CheckSpace/' /etc/pacman.conf
+GUEST
     cat >> "$r/etc/pacman.conf" <<'PAC'
 
-# Optional signed repositories (kept last so Arch Linux ARM supplies all base packages).
-# Enable after installing blackarch-keyring / ryu-keyring on the device.
-#[blackarch]
-#SigLevel = Required DatabaseOptional
-#Include = /etc/pacman.d/blackarch-mirrorlist
+# Signed security tools (kept last so Arch Linux ARM supplies all base packages).
+[blackarch]
+SigLevel = Required DatabaseOptional
+Include = /etc/pacman.d/blackarch-mirrorlist
 
+# Optional. Enable after installing ryu-keyring on the device.
 #[ryu]
 #SigLevel = Required DatabaseOptional
 #Server = https://ota.reapingonline.org/ryukaeruos/arch/$arch
@@ -208,14 +217,58 @@ copy "$WORK/99-ryu-accel.rules" usr/lib/udev/rules.d/99-ryu-accel.rules
 install -Dm644 /dev/stdin "$r/usr/lib/udev/rules.d/61-froggerpro-accel-mount.rules" <<'ACCEL'
 SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp-secure", ENV{ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, 1"
 ACCEL
+# Debian's hexagonrpcd package ships this rule; without it the sensor service cannot open the DSP.
+install -Dm644 /dev/stdin "$r/usr/lib/udev/rules.d/60-hexagonrpcd.rules" <<'FASTRPC'
+ACTION=="add", SUBSYSTEM=="misc", KERNEL=="fastrpc-*", OWNER="fastrpc", GROUP="fastrpc", MODE="0660"
+FASTRPC
+# Without -R it serves /usr/share/qcom, which does not exist here, and no sensor ever starts.
+install -Dm644 /dev/stdin "$r/etc/systemd/system/hexagonrpcd.service.d/ryu-files.conf" <<'SENSORFILES'
+[Service]
+ExecStart=
+ExecStart=/usr/bin/hexagonrpcd -s -f ${hexagonrpcd_device} -d ${hexagonrpcd_dsp} -R /var/lib/droid-juicer/sensors/
+SENSORFILES
+# A service that will not stop must not make a restart look like a freeze (systemd waits 90 s).
+install -Dm644 /dev/stdin "$r/etc/systemd/system.conf.d/50-ryu-stop.conf" <<'STOPLIMIT'
+[Manager]
+DefaultTimeoutStopSec=20s
+STOPLIMIT
+install -Dm644 /dev/stdin "$r/etc/systemd/system/iio-sensor-proxy.service.d/ryu-stop.conf" <<'STOPLIMIT'
+[Service]
+TimeoutStopSec=5
+STOPLIMIT
+# Turning Bluetooth off also blocks the bt_power switch, which cuts the chip's power under the
+# driver. Detach the driver then, and load its firmware again when Bluetooth is turned back on.
+install -Dm644 /dev/stdin "$r/usr/lib/udev/rules.d/62-froggerpro-bt-power.rules" <<'BTPOWER'
+ACTION=="change", SUBSYSTEM=="rfkill", ENV{RFKILL_NAME}=="bt_power", ENV{RFKILL_STATE}=="0", TEST!="/run/ryu-bt-cycle", RUN+="/usr/bin/systemctl --no-block stop ryu-bt.service"
+ACTION=="change", SUBSYSTEM=="rfkill", ENV{RFKILL_NAME}=="bt_power", ENV{RFKILL_STATE}=="1", TEST!="/run/ryu-bt-cycle", RUN+="/usr/bin/systemctl --no-block start ryu-bt.service"
+BTPOWER
 copy "$DEVICE/org.froggerpro.bootandroid.desktop" usr/share/applications/org.froggerpro.bootandroid.desktop
 copy "$WORK/froggerpro-display-setup" usr/libexec/froggerpro-display-setup 755
 copy "$WORK/froggerpro-display-setup.service" usr/lib/systemd/system/froggerpro-display-setup.service
+copy "$WORK/ryu-sim-activate" usr/libexec/ryu-sim-activate 755
+copy "$WORK/ryu-sim-activate.service" usr/lib/systemd/system/ryu-sim-activate.service
 copy "$WORK/froggerpro-backlight-kick" usr/libexec/froggerpro-backlight-kick 755
 copy "$WORK/froggerpro-backlight-kick.service" usr/lib/systemd/system/froggerpro-backlight-kick.service
 copy "$WORK/ryu-usb-ncm" usr/libexec/ryu-usb-ncm 755
 copy "$WORK/ryu-usb-ncm.service" usr/lib/systemd/system/ryu-usb-ncm.service
 copy "$WORK/ryu-usb.nmconnection" etc/NetworkManager/system-connections/ryu-usb.nmconnection 600
+# Without a saved mobile connection there is nothing for the Mobile Data switch to turn on.
+# This private image uses the owner's carrier (Mint); a public one must leave the APN out.
+install -Dm600 /dev/stdin "$r/etc/NetworkManager/system-connections/mobile-data.nmconnection" <<'MOBILE'
+[connection]
+id=Mobile data
+type=gsm
+autoconnect=false
+
+[gsm]
+apn=wholesale
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
+MOBILE
 copy "$WORK/ryu-wifi-diag" usr/local/bin/ryu-wifi-diag 755
 install -d -m 755 "$r/etc/NetworkManager/conf.d"
 cat > "$r/etc/NetworkManager/conf.d/10-ryu-wifi.conf" <<'NMWIFI'
@@ -227,8 +280,19 @@ wifi.scan-rand-mac-address=no
 wifi.cloned-mac-address=preserve
 NMWIFI
 chmod 644 "$r/etc/NetworkManager/conf.d/10-ryu-wifi.conf"
+# As in Kali, where Wi-Fi works: udev must not rename wlan0 (froggerpro-wifi-init waits for that
+# name and reloads the driver without it) or replace the address the modem hands over.
+install -d -m 755 "$r/etc/systemd/network"
+ln -sfn /dev/null "$r/etc/systemd/network/99-default.link"
 copy "$WORK/95-ryu-arch-display.conf" etc/environment.d/95-ryu-arch-display.conf
 copy "$WORK/ryu-plasma.service" usr/lib/systemd/system/ryu-plasma.service
+# Graphics chip: our Turnip driver, and KWin without cap_sys_nice (with it the screen stays empty).
+echo "b753aa107673eeb556c69509d230802837f0641d910253a06332d688d8254532  $WORK/libvulkan_freedreno.so" | sha256sum -c --quiet
+copy "$WORK/libvulkan_freedreno.so" usr/local/lib/ryu-gpu/libvulkan_freedreno.so 755
+copy "$WORK/gpu/ryu-turnip.json" etc/vulkan/icd.d/ryu-turnip.json
+copy "$WORK/gpu/90-ryu-kwin-cap.hook" etc/pacman.d/hooks/90-ryu-kwin-cap.hook
+copy "$WORK/gpu/ryu-kwin-cap" usr/libexec/ryu-kwin-cap 755
+chroot "$r" /usr/libexec/ryu-kwin-cap
 copy "$WORK/ryu-android-confirm" usr/bin/ryu-android-confirm 755
 copy "$WORK/ryukaeru-gtk4.css" usr/share/ryukaeru/ryukaeru-gtk4.css 644
 install -d -m 755 "$r/usr/share/ryukaeru/icons"
@@ -333,8 +397,65 @@ KWINRC
     install -m 644 -o 1000 -g 1000 "$r/etc/skel/.config/kwinrc" "$r/home/$LINUX_USER/.config/kwinrc"
 fi
 
+# Calls and Chatty must run in the background to ring and receive texts. Their packaged units
+# need gnome-session, so Plasma gets its own units, which restart after a crash. Plasma also runs
+# their autostart files, which would take the same bus names first: mask those.
+for unit in calls-daemon.service sm.puri.Chatty-daemon.service; do
+    copy "$WORK/session/$unit" "etc/systemd/user/$unit"
+done
+systemctl --root="$r" --global enable calls-daemon.service sm.puri.Chatty-daemon.service
+ln -sfn /dev/null "$r/etc/systemd/user/app-org.gnome.Calls\\x2ddaemon@autostart.service"
+ln -sfn /dev/null "$r/etc/systemd/user/app-sm.puri.Chatty\\x2ddaemon@autostart.service"
+# Qt and Konsole need a UTF-8 locale; the base image has plain C.
+printf 'LANG=C.UTF-8\n' > "$r/etc/locale.conf"
+
 # Brand as Ryu Arch (keeps ID=archarm intact).
 python3 "$WORK/brand.py" "$r"
+
+# The Ryu Arch look: colours, home and lock pictures, applied once at each user's first login.
+copy "$WORK/look/RyuArch.colors" usr/share/color-schemes/RyuArch.colors
+for art in ryu-home.png ryu-lock.png; do
+    copy "$WORK/look/$art" "usr/share/backgrounds/ryukaeru/$art"
+done
+copy "$WORK/look/ryu-look" usr/local/libexec/ryu-look 755
+copy "$WORK/look/ryu-look.desktop" etc/xdg/autostart/ryu-look.desktop
+for sound in index.theme stereo/phone-incoming-call.oga stereo/message-new-instant.oga; do
+    copy "$WORK/look/sounds/ryu/$sound" "usr/share/sounds/ryu/$sound"
+done
+copy "$WORK/look/org.sigxcpu.Feedback.service" usr/local/share/dbus-1/services/org.sigxcpu.Feedback.service
+(cd "$WORK/look/icons" && find ryu -type f) | while read -r icon; do
+    copy "$WORK/look/icons/$icon" "usr/share/icons/$icon"
+done
+# These launchers name their icon by full path.
+for icon in heart search android; do
+    copy "$WORK/look/icons/ryu/scalable/apps/kaeru-$icon.svg" "usr/share/ryukaeru/icons/kaeru-$icon.svg"
+done
+# Kaeru apps: Files and Assistant are shared with Kali, Privacy, QR and Camera are Arch's own.
+sh "$WORK/kaeru-apps/install.sh" "$r"
+for lib in "$WORK"/apps/lib/*.*; do copy "$lib" "usr/lib/ryukaeru/${lib##*/}"; done
+copy "$WORK/camera/cameras.json" usr/share/ryukaeru/cameras.json
+copy "$WORK/camera/libkaeru-pixels.so" usr/lib/ryukaeru/libkaeru-pixels.so
+for app in "$WORK"/apps/bin/*; do copy "$app" "usr/bin/${app##*/}" 755; done
+for app in "$WORK"/apps/desktop/*.desktop; do copy "$app" "usr/share/applications/${app##*/}"; done
+for app in kaerufiles kaeruassistant; do
+    sed -i "s|^Icon=.*|Icon=org.froggerpro.$app|" "$r/usr/share/applications/org.froggerpro.$app.desktop"
+done
+# Developer tools that come along with other packages stay out of the app drawer.
+for app in assistant designer linguist lstopo qdbusviewer qv4l2 qvidcap; do
+    [[ -f $r/usr/share/applications/$app.desktop ]] || continue
+    install -d "$r/usr/local/share/applications"
+    sed -e '/^NoDisplay=/d' -e 's/^\[Desktop Entry\]$/&\nNoDisplay=true/' "$r/usr/share/applications/$app.desktop" \
+        > "$r/usr/local/share/applications/$app.desktop"
+done
+# Loading screen. Set in the user's own files: it shows before ryu-look can run.
+splash=usr/share/plasma/look-and-feel/org.froggerpro.ryuarch
+copy "$WORK/look/org.froggerpro.ryuarch/metadata.json" "$splash/metadata.json"
+copy "$WORK/look/org.froggerpro.ryuarch/contents/splash/Splash.qml" "$splash/contents/splash/Splash.qml"
+copy "$WORK/look/ryu-lock.png" "$splash/contents/splash/images/ryu-lock.png"
+install -d -m 755 "$r/etc/skel/.config"
+install -d -m 755 -o 1000 -g 1000 "$r/home/$LINUX_USER/.config"
+printf '[KSplash]\nEngine=KSplashQML\nTheme=org.froggerpro.ryuarch\n' > "$r/etc/skel/.config/ksplashrc"
+install -m 644 -o 1000 -g 1000 "$r/etc/skel/.config/ksplashrc" "$r/home/$LINUX_USER/.config/ksplashrc"
 
 # Record installed package manifest for release tracking and rollback.
 chroot "$r" pacman -Q > "$r/usr/share/ryu-arch-packages.tsv"
@@ -346,6 +467,7 @@ printf 'UUID=%s / ext4 defaults 0 1\nUUID=%s /boot ext2 ro,nodev,nosuid,noexec,n
 # Verify critical session and hardware binaries exist before finalizing the rootfs.
 for exe in /usr/bin/startplasmamobile /usr/bin/startplasma-wayland /usr/bin/kwin_wayland \
            /usr/bin/plasmashell /usr/bin/plasma-keyboard /usr/bin/konsole \
+           /usr/bin/gnome-calls /usr/bin/chatty /usr/bin/angelfish /usr/bin/tor \
            /usr/libexec/froggerpro-display-setup /usr/libexec/froggerpro-backlight-kick /usr/libexec/ryu-usb-ncm /usr/libexec/froggerpro-wifi-init \
            /usr/libexec/froggerpro-switch-android /usr/bin/qbootctl /usr/bin/ryu-android-confirm \
            /usr/bin/ryu-control /usr/bin/ryu-role-install /usr/libexec/ryu-firstboot; do
@@ -390,6 +512,11 @@ if [[ ( -x $r/usr/local/bin/agm_server || -x $r/usr/bin/agm_server ) && \
     done
     if [[ -e $r/usr/local/lib/systemd/user/ryu-call-audio.service || -e $r/usr/lib/systemd/user/ryu-call-audio.service ]]; then
         systemctl --root="$r" --global enable ryu-call-audio.service 2>/dev/null || true
+        # Call sound must be up before an incoming call is answered, or the modem crashes the phone.
+        install -Dm644 /dev/stdin "$r/etc/systemd/user/ryu-call-audio.service.d/ring.conf" <<'RING'
+[Service]
+Environment=RYU_VOICE_ON_RING=1
+RING
     fi
 fi
 # Enable Step-6 modem daemons only when all three daemon units are installed.
@@ -413,7 +540,8 @@ TimeoutStartSec=90
 WIFIDROP
     chmod 644 "$r/etc/systemd/system/froggerpro-wifi.service.d/step6-modem-tftp.conf"
     systemctl --root="$r" enable rmtfs.service tqftpserv.service pd-mapper.service 2>/dev/null || true
-    for unit in ryu-modem.service ryu-mobile-data-watch.service ryu-modem-ready.service; do
+    for unit in ryu-modem.service ryu-mobile-data-watch.service ryu-modem-ready.service ryu-sim-activate.service \
+                ryu-ims-data.service; do
         if [[ -e $r/usr/lib/systemd/system/$unit || -e $r/etc/systemd/system/$unit ]]; then
             systemctl --root="$r" enable "$unit" 2>/dev/null || true
         fi

@@ -1,0 +1,496 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Kaeru Camera for Ryu Arch: photos and video with all four cameras. Offline, and no place or phone details in the files.
+kaeru-camera --scan shows the camera until it sees a code, prints it as JSON and closes (used by Kaeru QR)."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
+import kaeru_camera_core as core
+import kaeru_ui as ui
+from kaeru_ui import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk
+from gi.repository import GdkPixbuf
+
+CSS = """
+window.camera { background: #000000; }
+.cam-bar { background: rgba(7,11,15,0.86); padding: 10px 12px 16px 12px; }
+.cam-chip { border-radius: 999px; min-width: 46px; min-height: 40px; padding: 0 6px; font-weight: 700; font-size: 14px;
+  background: rgba(17,25,35,0.8); color: #eaeff4; border: 1px solid #243242; box-shadow: none; }
+.cam-chip:checked { background: #143524; border-color: #3ddc84; color: #a7f7c8; }
+.cam-shutter { border-radius: 999px; min-width: 74px; min-height: 74px; padding: 0; background: #ffffff; border: 5px solid #3ddc84; box-shadow: none; }
+.cam-shutter:active { background: #a7f7c8; }
+.cam-shutter:disabled { opacity: 0.45; }
+.cam-shutter.video { background: #ee5a50; border-color: #ffffff; }
+.cam-shutter.running { background: #ffffff; border-color: #ee5a50; }
+.cam-round { border-radius: 999px; min-width: 54px; min-height: 54px; padding: 0; background: #111923; border: 1px solid #243242; box-shadow: none; }
+.cam-note { background: rgba(7,11,15,0.75); border-radius: 999px; padding: 6px 14px; font-weight: 700; }
+.cam-count { font-size: 96px; font-weight: 800; }
+"""
+LENS_ORDER = (("ultrawide", "0.6×"), ("wide", "1×"), ("tele", "3.5×"))
+TILTS = {"normal": 0, "left-up": 90, "bottom-up": 180, "right-up": 270}
+
+
+class Viewfinder(Gtk.Widget):
+    """Draws the newest camera picture upright and as large as fits."""
+    __gtype_name__ = "KaeruViewfinder"
+
+    def __init__(self):
+        super().__init__(hexpand=True, vexpand=True, overflow=Gtk.Overflow.HIDDEN)
+        self.texture, self.turn, self.mirror, self.mark, self.grid, self.blink = None, 0, False, None, False, 0
+        self.update_property([Gtk.AccessibleProperty.LABEL], ["Camera view. Tap to focus."])
+
+    def show(self, texture, turn, mirror):
+        self.texture, self.turn, self.mirror = texture, turn % 360, mirror
+        self.queue_draw()
+
+    def box(self):
+        """Width and height of the picture on screen."""
+        w, h = self.get_width(), self.get_height()
+        tw, th = (self.texture.get_width(), self.texture.get_height()) if self.texture else (4, 3)
+        if self.turn in (90, 270):
+            tw, th = th, tw
+        scale = min(w / tw, h / th)
+        return tw * scale, th * scale
+
+    def do_snapshot(self, snapshot):
+        w, h = self.get_width(), self.get_height()
+        if not self.texture:
+            return
+        bw, bh = self.box()
+        dw, dh = (bh, bw) if self.turn in (90, 270) else (bw, bh)
+        snapshot.save()
+        snapshot.translate(Graphene.Point().init(w / 2, h / 2))
+        if self.mirror:
+            snapshot.scale(-1, 1)
+        snapshot.rotate(self.turn)
+        snapshot.append_texture(self.texture, Graphene.Rect().init(-dw / 2, -dh / 2, dw, dh))
+        snapshot.restore()
+        colour = Gdk.RGBA()
+        if self.grid:
+            colour.parse("rgba(255,255,255,0.35)")
+            left, top = (w - bw) / 2, (h - bh) / 2
+            for k in (1, 2):
+                snapshot.append_color(colour, Graphene.Rect().init(left + bw * k / 3, top, 1, bh))
+                snapshot.append_color(colour, Graphene.Rect().init(left, top + bh * k / 3, bw, 1))
+        if self.mark:
+            colour.parse("#3ddc84" if self.mark[2] else "rgba(255,255,255,0.8)")
+            x, y = self.mark[:2]
+            snapshot.append_stroke(Gsk.Path.parse(f"M{x - 34} {y - 34}h68v68h-68z"), Gsk.Stroke.new(2), colour)
+        if self.blink:
+            colour.parse("rgba(255,255,255,0.85)")
+            snapshot.append_color(colour, Graphene.Rect().init(0, 0, w, h))
+
+    def to_sensor(self, x, y):
+        """A touch, as a place on the picture the way the sensor sees it (0 to 1), or None outside it."""
+        bw, bh = self.box()
+        px, py = (x - self.get_width() / 2) / bw, (y - self.get_height() / 2) / bh
+        if abs(px) > 0.5 or abs(py) > 0.5:
+            return None
+        if self.mirror:
+            px = -px
+        px, py = {0: (px, py), 90: (py, -px), 180: (-px, -py), 270: (-py, px)}[self.turn]
+        return px + 0.5, py + 0.5
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app, scan=False):
+        super().__init__(application=app, title="Kaeru Camera")
+        self.scan, self.lens, self.back = scan, "wide", "wide"
+        self.session = None
+        self.pixels = self.table = None
+        self.newest, self.queued, self.lock = None, False, threading.Lock()
+        self.video, self.delay, self.counting, self.last, self.looking = False, 0, 0, None, False
+        self.zoom, self.tilt, self.focusing = 1.0, 0, False
+        self.set_default_size(380, 760)
+        self.add_css_class("camera")
+        self.view = Viewfinder()
+        over = Gtk.Overlay(child=self.view)
+        self.note = Gtk.Label(halign=Gtk.Align.CENTER, valign=Gtk.Align.START, margin_top=12, visible=False)
+        self.note.add_css_class("cam-note")
+        self.count = Gtk.Label(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, visible=False)
+        self.count.add_css_class("cam-count")
+        over.add_overlay(self.note)
+        over.add_overlay(self.count)
+        tap = Gtk.GestureClick()
+        tap.connect("released", self.tapped)
+        self.view.add_controller(tap)
+        pinch = Gtk.GestureZoom()
+        pinch.connect("begin", lambda *_: setattr(self, "zoom_from", self.zoom))
+        pinch.connect("scale-changed", lambda _, by: self.set_zoom(self.zoom_from * by))
+        self.view.add_controller(pinch)
+        wheel = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
+        wheel.connect("scroll", lambda _, dx, dy: self.set_zoom(self.zoom * 1.1 ** -dy) or True)
+        self.view.add_controller(wheel)
+
+        self.lens_row = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        self.chips = {}
+        for name, text in LENS_ORDER:
+            chip = Gtk.ToggleButton(label=text, group=next(iter(self.chips.values()), None))
+            chip.add_css_class("cam-chip")
+            chip.update_property([Gtk.AccessibleProperty.LABEL], [f"{text} lens"])
+            chip.set_active(name == "wide")
+            chip.connect("toggled", lambda b, n=name: b.get_active() and self.use(n))
+            self.chips[name] = chip
+            self.lens_row.append(chip)
+        self.shutter = Gtk.Button(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, tooltip_text="Take a photo")
+        self.shutter.add_css_class("cam-shutter")
+        self.shutter.update_property([Gtk.AccessibleProperty.LABEL], ["Take a photo"])
+        self.shutter.connect("clicked", lambda *_: self.press())
+        self.thumb = Gtk.Button(child=ui.Icon("image", 24), valign=Gtk.Align.CENTER, tooltip_text="Open the last picture", sensitive=False)
+        self.thumb.add_css_class("cam-round")
+        self.thumb.connect("clicked", lambda *_: self.last and ui.launch_uri(self.last, self, self.say))
+        flip = Gtk.Button(child=ui.Icon("refresh-cw", 24), valign=Gtk.Align.CENTER, tooltip_text="Front or back camera")
+        flip.add_css_class("cam-round")
+        flip.connect("clicked", lambda *_: self.use(self.back if self.lens == "front" else "front"))
+        main = Gtk.CenterBox(start_widget=self.thumb, center_widget=self.shutter, end_widget=flip, margin_start=18, margin_end=18)
+        modes = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        photo, video = Gtk.ToggleButton(label="Photo", active=True), Gtk.ToggleButton(label="Video")
+        video.set_group(photo)
+        video.connect("toggled", lambda b: self.set_video(b.get_active()))
+        for b in (photo, video):
+            b.add_css_class("cam-chip")
+            modes.append(b)
+        self.modes = modes
+        self.bias = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -2, 2, 0.25)
+        self.bias.set_value(0)
+        self.bias.set_hexpand(True)
+        self.bias.update_property([Gtk.AccessibleProperty.LABEL], ["Brightness"])
+        self.bias.connect("value-changed", lambda s: self.session and setattr(self.session.light, "bias", s.get_value()))
+        self.timer = Gtk.Button(label="Timer off")
+        self.timer.add_css_class("cam-chip")
+        self.timer.connect("clicked", lambda *_: self.next_timer())
+        grid = Gtk.ToggleButton(child=ui.Icon("layout-grid", 20), tooltip_text="Guide lines")
+        grid.add_css_class("cam-chip")
+        grid.connect("toggled", lambda b: (setattr(self.view, "grid", b.get_active()), self.view.queue_draw()))
+        tools = ui.line(self.timer, self.bias, grid, spacing=8)
+        bar = ui.column(*([self.lens_row] if scan else [self.lens_row, tools, main, modes]), spacing=12)
+        bar.add_css_class("cam-bar")
+        self.toasts = Adw.ToastOverlay(child=ui.column(over, bar))
+        self.set_content(self.toasts)
+        if scan:
+            self.tell("Point the camera at a code")
+        self.connect("close-request", self.closing)
+        self.connect("notify::suspended", lambda *_: self.wake())
+        self.connect("map", lambda *_: self.wake())
+        self.folder = Path(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES) or Path.home() / "Pictures") / "Kaeru Camera"
+        self.films = Path(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS) or Path.home() / "Videos") / "Kaeru Camera"
+        self.sensor = None
+        Gio.DBusProxy.new_for_bus(Gio.BusType.SYSTEM, Gio.DBusProxyFlags.NONE, None, "net.hadess.SensorProxy", "/net/hadess/SensorProxy",
+                                  "net.hadess.SensorProxy", None, self.sensor_ready)
+
+    # ------------------------------------------------------------ which way is up
+
+    def sensor_ready(self, _, result):
+        try:
+            self.sensor = Gio.DBusProxy.new_for_bus_finish(result)
+            self.sensor.call("ClaimAccelerometer", None, Gio.DBusCallFlags.NONE, 3000, None, None)
+            self.sensor.connect("g-properties-changed", lambda *_: self.turned())
+            self.turned()
+        except GLib.Error:
+            self.sensor = None
+
+    def turned(self):
+        value = self.sensor and self.sensor.get_cached_property("AccelerometerOrientation")
+        self.tilt = TILTS.get(value.unpack() if value else "", self.tilt)
+        self.apply_tilt()
+
+    def apply_tilt(self):
+        if self.session:
+            self.session.tilt = (-self.tilt if self.lens == "front" else self.tilt) % 360
+
+    # ------------------------------------------------------------ the camera
+
+    def wake(self):
+        """Run the camera only while someone can see the window."""
+        if self.is_suspended() or not self.get_mapped():
+            self.halt()
+        elif not self.session:
+            self.start()
+
+    def start(self):
+        try:
+            self.pixels = self.pixels or core.Pixels()
+            self.table = self.table or core.table()
+        except (core.CameraError, OSError, ValueError) as e:
+            return self.tell(str(e))
+        lens = self.lens
+        me = core.Session(lens, self.table[lens], self.pixels, lambda *a: self.frame(me, *a), lambda text: GLib.idle_add(self.broke, me, text), self.zoom)
+        me.light.bias = self.bias.get_value()
+        self.session = me
+        self.apply_tilt()
+        me.start()
+
+    def halt(self):
+        if self.session:
+            if self.session.recorder:
+                self.end_video()
+            self.session.stop()
+            self.session.join(4)
+            self.session = None
+
+    def use(self, lens):
+        if lens == self.lens or (self.session and self.session.recorder):
+            return
+        self.halt()
+        self.lens = lens
+        if lens != "front":
+            self.back = lens
+        self.lens_row.set_visible(lens != "front")
+        self.zoom, self.view.mark = 1.0, None
+        self.wake()
+
+    def broke(self, session, text):
+        if session is self.session:
+            self.session = None
+            self.tell(text)
+            GLib.timeout_add_seconds(3, lambda: (self.session or self.is_suspended() or not self.get_mapped() or (self.tell(None), self.start())) and False)
+        return False
+
+    def frame(self, session, rgba, w, h, info):           # camera thread
+        with self.lock:
+            self.newest = (session, rgba, w, h, info)
+            if self.queued:
+                return
+            self.queued = True
+        GLib.idle_add(self.draw, priority=GLib.PRIORITY_HIGH_IDLE)
+
+    def draw(self):
+        with self.lock:
+            session, rgba, w, h, info = self.newest
+            self.queued = False
+        if session is not self.session:
+            return False
+        texture = Gdk.MemoryTexture.new(w, h, Gdk.MemoryFormat.R8G8B8X8, GLib.Bytes.new(rgba), w * 4)
+        turn = session.table["turn"]
+        if self.view.get_width() > self.view.get_height() * 1.2:       # the desktop itself is turned
+            side = self.tilt if self.tilt in (90, 270) else 90
+            turn += -side if self.lens == "front" else side
+        self.view.show(texture, turn, self.lens == "front")
+        if self.view.mark and self.focusing and not info["focusing"]:
+            self.view.mark = (*self.view.mark[:2], True)
+            GLib.timeout_add(700, self.unmark)
+        self.focusing = info["focusing"]
+        if session.recorder and session.recorder.dead():
+            self.end_video()                                           # ffmpeg stopped by itself
+        if session.recorder:
+            past = int(time.monotonic() - session.recorder.started)
+            self.tell(f"● {past // 60}:{past % 60:02d}")
+        if self.scan and not self.looking and session.frames % 12 == 0:
+            self.read_code(rgba, w, h)
+        return False
+
+    def unmark(self):
+        self.view.mark = None
+        return False
+
+    def tapped(self, _, times, x, y):
+        spot = self.view.to_sensor(x, y)
+        if spot and self.session:
+            self.session.look_at(*spot)
+            if self.lens in ("wide", "tele"):
+                self.view.mark = (x, y, False)
+                self.focusing = False
+
+    def set_zoom(self, zoom):
+        self.zoom = min(max(zoom, 1.0), 8.0)
+        if self.session:
+            self.session.zoom = self.zoom
+        if not (self.session and self.session.recorder) and not self.scan:
+            shown = self.zoom * core.LENSES[self.lens][0]
+            self.tell(f"{shown:.1f}×")
+            self.zoom_at = time.monotonic()
+            GLib.timeout_add(1300, lambda: (time.monotonic() - self.zoom_at > 1.2 and self.tell(None)) and False)
+
+    # ------------------------------------------------------------ photos
+
+    def next_timer(self):
+        self.delay = {0: 3, 3: 10, 10: 0}[self.delay]
+        self.timer.set_label(f"Timer {self.delay} s" if self.delay else "Timer off")
+
+    def press(self):
+        if not self.session:
+            return
+        if self.video:
+            return self.end_video() if self.session.recorder else self.begin_video()
+        if self.counting:
+            self.counting = 0
+            return self.count.set_visible(False)
+        if not self.delay:
+            return self.take()
+        self.counting = self.delay
+        self.count.set_label(str(self.counting))
+        self.count.set_visible(True)
+
+        def tick():
+            if not self.counting:
+                return False
+            self.counting -= 1
+            self.count.set_label(str(self.counting))
+            if self.counting:
+                return True
+            self.count.set_visible(False)
+            self.take()
+            return False
+        GLib.timeout_add_seconds(1, tick)
+
+    def take(self):
+        if not self.session:
+            return
+        self.shutter.set_sensitive(False)
+        self.session.ask_photo(self.got_photo, lambda e: GLib.idle_add(self.photo_failed, str(e)))
+
+    def got_photo(self, picture):                         # camera thread: hand over quickly
+        GLib.idle_add(self.flash)
+        threading.Thread(target=self.save, args=picture, daemon=False).start()
+
+    def flash(self):
+        self.view.blink = 1
+        self.view.queue_draw()
+        GLib.timeout_add(90, lambda: (setattr(self.view, "blink", 0), self.view.queue_draw()) and False)
+        self.shutter.set_sensitive(True)
+        return False
+
+    def save(self, rgb, w, h):
+        path = None
+        try:
+            path = core.name_for(self.folder, "IMG", ".jpg")
+            pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(rgb), GdkPixbuf.Colorspace.RGB, False, 8, w, h, w * 3)
+            pixbuf.savev(str(path), "jpeg", ["quality"], ["93"])
+            small = pixbuf.scale_simple(108, max(1, 108 * h // w), GdkPixbuf.InterpType.BILINEAR)
+        except (GLib.Error, OSError, core.CameraError) as e:
+            if path:
+                path.unlink(missing_ok=True)
+            return GLib.idle_add(self.photo_failed, str(e))
+        GLib.idle_add(self.saved, path, small)
+
+    def saved(self, path, small=None):
+        self.last = path
+        if small:
+            side = min(small.get_width(), small.get_height())
+            cut = small.new_subpixbuf((small.get_width() - side) // 2, (small.get_height() - side) // 2, side, side)
+            data = cut.copy()
+            texture = Gdk.MemoryTexture.new(side, side, Gdk.MemoryFormat.R8G8B8, data.read_pixel_bytes(), data.get_rowstride())
+            image = Adw.Avatar(size=52)
+            image.set_custom_image(texture)
+            self.thumb.set_child(image)
+        else:
+            self.thumb.set_child(ui.Icon("film", 24))
+        self.thumb.set_sensitive(True)
+        return False
+
+    def photo_failed(self, text):
+        self.shutter.set_sensitive(True)
+        self.say(f"The photo wasn't saved: {text}")
+        return False
+
+    # ------------------------------------------------------------ video
+
+    def set_video(self, on):
+        if self.session and self.session.recorder:
+            self.end_video()
+        self.video = on
+        self.timer.set_sensitive(not on)
+        (self.shutter.add_css_class if on else self.shutter.remove_css_class)("video")
+        self.shutter.update_property([Gtk.AccessibleProperty.LABEL], ["Record a video" if on else "Take a photo"])
+
+    def begin_video(self):
+        session = self.session
+        w, h = (1024, 768) if session.table["w"] == 4096 else (820, 616)
+        path = None
+        try:
+            path = core.name_for(self.films, "VID", ".mp4")
+            turn = (session.table["turn"] + session.tilt) % 360
+            session.recorder = core.Recorder(path, w, h, turn, False)
+        except (core.CameraError, OSError) as e:
+            if path:
+                path.unlink(missing_ok=True)
+            return self.say(str(e))
+        self.shutter.add_css_class("running")
+        self.modes.set_sensitive(False)
+        self.lens_row.set_sensitive(False)
+
+    def end_video(self):
+        recorder, self.session.recorder = self.session.recorder, None
+        self.shutter.remove_css_class("running")
+        self.modes.set_sensitive(True)
+        self.lens_row.set_sensitive(True)
+        self.tell("Saving…")
+
+        def done(error):
+            self.tell(None)
+            if error:
+                return self.say(f"The video wasn't saved: {error}")
+            self.saved(recorder.path)
+            if not recorder.sound:
+                self.say("Saved without sound: the microphone gave nothing")
+            self.say("Video saved")
+        def work():                                                    # not a daemon: the file is finished even if the window closes
+            error = recorder.finish()
+            if error or not recorder.path.stat().st_size:
+                recorder.path.unlink(missing_ok=True)
+                error = error or "it is empty"
+            GLib.idle_add(lambda: done(error) and False)
+        threading.Thread(target=work, daemon=False).start()
+
+    # ------------------------------------------------------------ codes
+
+    def read_code(self, rgba, w, h):
+        import kaeru_qr_core as qr
+        self.looking = True
+
+        def work():
+            pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(rgba), GdkPixbuf.Colorspace.RGB, True, 8, w, h, w * 4)
+            with tempfile.TemporaryDirectory(dir=os.environ.get("XDG_RUNTIME_DIR")) as top:
+                path = os.path.join(top, "code.png")
+                pixbuf.savev(path, "png", ["compression"], ["1"])
+                return qr.decode(path)
+
+        def done(codes):
+            self.looking = False
+            if codes and self.get_mapped():
+                print(json.dumps(codes), flush=True)
+                self.close()
+
+        def failed(e):
+            self.looking = False
+            self.tell(str(e))
+        ui.background(work, done, failed)
+
+    # ------------------------------------------------------------
+
+    def tell(self, text):
+        self.note.set_label(text or "")
+        self.note.set_visible(bool(text))
+
+    def say(self, text):
+        self.toasts.add_toast(Adw.Toast(title=text, use_markup=False, timeout=3))
+
+    def closing(self, *_):
+        self.halt()
+        return False
+
+
+class App(Adw.Application):
+    def __init__(self, scan):
+        super().__init__(application_id="org.froggerpro.kaerucamera", flags=Gio.ApplicationFlags.NON_UNIQUE if scan else Gio.ApplicationFlags.DEFAULT_FLAGS)
+        self.scan = scan
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        ui.style()
+        more = Gtk.CssProvider()
+        more.load_from_string(CSS)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), more, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+
+    def do_activate(self):
+        (self.get_active_window() or Window(self, self.scan)).present()
+
+
+if __name__ == "__main__":
+    sys.exit(App("--scan" in sys.argv[1:]).run(None))

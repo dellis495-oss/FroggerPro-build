@@ -21,6 +21,15 @@ xdg-desktop-portal
 xdg-desktop-portal-kde
 qt6-wayland
 
+# Phone, texts, browser and daily apps. Arch Linux ARM has no plasma-dialer or spacebar;
+# gnome-calls uses the same CallAudio interface ryu-call-audio provides.
+gnome-calls
+chatty
+angelfish
+kclock
+kalk
+tor
+
 # Graphics & display seat
 seatd
 mesa
@@ -84,3 +93,24 @@ python-gobject
 python-dbus
 noto-fonts
 ttf-dejavu
+# Kaeru Camera video
+ffmpeg
+# RyuHeart: embedded terminal, QR codes and USB cameras, manuals, recon and audit buttons, serial console
+vte4
+zbar
+gst-plugins-base
+gst-plugins-good
+man-db
+man-pages
+bind
+whois
+macchanger
+perl-image-exiftool
+mat2
+lynis
+picocom
+flatpak
+# Kaeru Files encryption, Kaeru QR
+python-cryptography
+qrencode
+zxing-cpp

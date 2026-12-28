@@ -1,0 +1,234 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Kaeru QR for Ryu Arch: reads codes with the camera or from pictures, checks them before you open them, and makes new ones. Offline."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
+import kaeru_qr_core as core
+import kaeru_ui as ui
+from kaeru_pages import Pages, card, entry, refill, run_app, text_box
+from kaeru_ui import Gdk, Gio, GLib, Gtk
+from gi.repository import GdkPixbuf
+
+ICONS = {"Web link": "external-link", "Wi-Fi network": "smartphone", "Two-factor code": "lock", "Contact": "circle-user", "Location": "map-pin",
+         "Text message": "message-circle", "Email": "message-circle", "Product barcode": "package"}
+BADGES = {core.SAFE: "good", core.CAUTION: "warn", core.HIGH: "warn"}
+
+
+def read_picture(pixbuf):
+    """Codes in a picture. It goes through a private file that is removed straight away."""
+    if max(pixbuf.get_width(), pixbuf.get_height()) > 3000:
+        scale = 3000 / max(pixbuf.get_width(), pixbuf.get_height())
+        pixbuf = pixbuf.scale_simple(max(1, int(pixbuf.get_width() * scale)), max(1, int(pixbuf.get_height() * scale)), GdkPixbuf.InterpType.BILINEAR)
+    with tempfile.TemporaryDirectory(dir=os.environ.get("XDG_RUNTIME_DIR")) as top:
+        path = os.path.join(top, "code.png")
+        pixbuf.savev(path, "png", [], [])
+        return core.decode(path)
+
+
+class Window(Pages):
+    TITLE = "Kaeru QR"
+    PAGES = (("read", "Read", "scan-search"), ("make", "Make", "square-pen"), ("history", "History", "history"))
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.history = core.History()
+        self._read()
+        self._make()
+        self.show_history()
+        self.tabs["history"].connect("toggled", lambda b: b.get_active() and self.show_history())
+
+    # ------------------------------------------------------------ reading
+
+    def _read(self):
+        self.results = ui.column(spacing=12)
+        refill(self.bodies["read"],
+               ui.hero("Check before you open", "See where a code really goes. Nothing leaves this phone.", ui.Icon("scan-search", 34, tile=64, tint="teal"), "blue"),
+               *([ui.main_button("Scan with the camera", self.scan)] if shutil.which("kaeru-camera") else []),
+               ui.grid([ui.press(ui.column(ui.Icon("image", 22, tile=44), ui.label("Picture", halign=Gtk.Align.CENTER), spacing=8), self.pick),
+                        ui.press(ui.column(ui.Icon("clipboard", 22, tile=44, tint="green"), ui.label("Clipboard", halign=Gtk.Align.CENTER), spacing=8), self.paste)]),
+               self.results)
+
+    def scan(self):
+        """Kaeru Camera shows the view and prints the codes it finds."""
+        def work():
+            done = subprocess.run(["kaeru-camera", "--scan"], stdout=subprocess.PIPE, text=True)
+            return json.loads(done.stdout.splitlines()[-1]) if done.stdout.strip() else None
+        ui.background(work, lambda codes: codes and (self.show_codes(codes), self.present()), self.fail)
+
+    def pick(self):
+        kinds = Gtk.FileFilter()
+        kinds.set_name("Pictures")
+        kinds.add_pixbuf_formats()
+
+        def picked(dialog, result):
+            try:
+                path = dialog.open_finish(result).get_path()
+            except GLib.Error:
+                return
+            self.read(lambda: GdkPixbuf.Pixbuf.new_from_file(path).apply_embedded_orientation())
+        Gtk.FileDialog(title="Open a picture", default_filter=kinds).open(self, None, picked)
+
+    def paste(self):
+        board = self.get_clipboard()
+
+        def texture(source, result):
+            try:
+                data = source.read_texture_finish(result).save_to_png_bytes().get_data()
+            except GLib.Error:
+                return self.say("The clipboard has nothing to read")
+
+            def load():
+                loader = GdkPixbuf.PixbufLoader()
+                loader.write(data)
+                loader.close()
+                return loader.get_pixbuf()
+            self.read(load)
+
+        def text(source, result):
+            try:
+                got = source.read_text_finish(result)
+            except GLib.Error:
+                got = None
+            if got:
+                self.show_codes([(got, "text")])
+            else:
+                self.say("The clipboard has nothing to read")
+        if board.get_formats().contain_gtype(Gdk.Texture):
+            board.read_texture_async(None, texture)
+        else:
+            board.read_text_async(None, text)
+
+    def read(self, load):
+        refill(self.results, ui.label("Looking for codes…", "kaeru-soft"))
+
+        def failed(exc):
+            refill(self.results)
+            self.say(str(exc) if isinstance(exc, core.QrError) else "That picture can't be opened")
+        ui.background(lambda: read_picture(load()), self.show_codes, failed)
+
+    def show_codes(self, codes):
+        refill(self.results)
+        if not codes:
+            return self.results.append(card(ui.label("No code found", "kaeru-section"),
+                                            ui.label("Try a sharper picture, or crop it closer to the code.", "kaeru-soft", wrap=True)))
+        for text, form in codes:
+            payload = core.parse(text, form)
+            self.history.add(payload)
+            self.results.append(self.code_card(payload))
+
+    def code_card(self, code):
+        rows = []
+        for label, value, secret in code.fields:
+            row = ui.row(label, "••••••••" if secret else value, suffix=ui.icon_button("copy", f"Copy {label.lower()}", lambda v=value, s=secret: self.copy(v, s)))
+            if secret:
+                row.add_suffix(ui.icon_button("eye", f"Show {label.lower()}", lambda r=row, v=value: r.set_subtitle(v if r.get_subtitle() != v else "••••••••")))
+            rows.append(row)
+        buttons = []
+        if code.clean_url:
+            buttons.append(ui.main_button("Open link", lambda: self.open_link(code), red=code.risk == core.HIGH))
+        if code.wifi.get("ssid"):
+            buttons.append(ui.main_button("Join this network", lambda: self.join(code.wifi)))
+        head = ui.line(ui.Icon(ICONS.get(code.kind, "file-text"), 22, tile=44), ui.column(ui.label(code.title, "heading", ellipsize=3), ui.label(code.kind, "kaeru-soft"), hexpand=True),
+                       ui.badge(code.risk, BADGES[code.risk]))
+        return card(head, *(ui.label(w, "warning", wrap=True) for w in code.warnings), ui.group(rows=rows), *buttons)
+
+    def open_link(self, code):
+        def go():
+            Gtk.UriLauncher(uri=code.clean_url).launch(self, None, lambda source, result: self._opened(source, result))
+        ui.ask(self, "Open this link?", "\n\n".join([code.clean_url, *code.warnings]), "Open", go, red=code.risk != core.SAFE)
+
+    def _opened(self, source, result):
+        try:
+            source.launch_finish(result)
+        except GLib.Error:
+            self.say("No browser could open it")
+
+    def join(self, wifi):
+        def work():
+            # The password goes in on stdin, so other programs can't read it from the process list.
+            argv = ["nmcli", "--ask", "device", "wifi", "connect", wifi["ssid"], *(["hidden", "yes"] if wifi["hidden"] else [])]
+            done = subprocess.run(argv, input=wifi["password"] + "\n", capture_output=True, text=True, timeout=60)
+            if done.returncode:
+                raise core.QrError("Could not join. Check that the network is in range.")
+        ui.ask(self, f"Join {wifi['ssid']}?", "The phone will save this network and use it.", "Join",
+               lambda: (self.say("Joining…"), ui.background(work, lambda _: self.say(f"Joined {wifi['ssid']}"), self.fail)))
+
+    # ------------------------------------------------------------ making
+
+    def _make(self):
+        self.text, self.wifi = "", ["", ""]
+        self.preview = Gtk.Picture(height_request=260, content_fit=Gtk.ContentFit.CONTAIN, visible=False)
+        self.preview.update_property([Gtk.AccessibleProperty.LABEL], ["The QR code"])
+        self.save_button = ui.main_button("Save picture", self.save)
+        self.save_button.set_visible(False)
+        forms = Gtk.Stack(vhomogeneous=False)
+        field, _ = text_box("Text or a link", lambda t: self.set_text(t))
+        forms.add_named(field, "Text or link")
+        forms.add_named(ui.column(entry("Network name", lambda t: self.set_wifi(0, t)), entry("Password (empty if open)", lambda t: self.set_wifi(1, t), secret=True), spacing=8), "Wi-Fi")
+
+        def kind(name):
+            forms.set_visible_child_name(name)
+            self.draw(self.text if name != "Wi-Fi" else self.wifi_text())
+        refill(self.bodies["make"], card(ui.label("Make a code", "kaeru-section"), ui.chips(("Text or link", "Wi-Fi"), "Text or link", kind), forms), self.preview, self.save_button)
+
+    def wifi_text(self):
+        return core.wifi_text(*self.wifi) if self.wifi[0] else ""
+
+    def set_text(self, text):
+        self.text = text
+        self.draw(text)
+
+    def set_wifi(self, at, text):
+        self.wifi[at] = text
+        self.draw(self.wifi_text())
+
+    def draw(self, text):
+        self.code = None
+        if text:
+            try:
+                side, data = core.pixels(core.encode(text))
+                self.code = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(data), GdkPixbuf.Colorspace.RGB, False, 8, side, side, side * 3)
+                self.made = core.parse(text)
+                self.preview.set_paintable(Gdk.Texture.new_for_pixbuf(self.code))
+            except core.QrError as exc:
+                self.fail(exc)
+        self.preview.set_visible(bool(self.code))
+        self.save_button.set_visible(bool(self.code))
+
+    def save(self):
+        folder = Path(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES) or Path.home() / "Pictures") / "KaeruQR"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / time.strftime("qr-%Y%m%d-%H%M%S.png")
+        try:
+            self.code.savev(str(path), "png", [], [])
+        except GLib.Error as exc:
+            return self.fail(exc)
+        self.history.add(self.made, made=True)
+        self.say("Saved in Pictures, KaeruQR")
+
+    # ------------------------------------------------------------ history
+
+    def show_history(self):
+        def show(item):
+            refill(self.results, self.code_card(core.parse(item["text"])))
+            self.tabs["read"].set_active(True)
+        items = self.history.items()
+        rows = [ui.row(i.get("title") or i["text"][:48], ("Made" if i.get("made") else "Read") + time.strftime(" %-d %b, %H:%M", time.localtime(i.get("at", 0))),
+                       ICONS.get(i.get("kind"), "file-text"), lambda i=i: show(i)) for i in items]
+        clear = ui.main_button("Clear history", lambda: ui.ask(self, "Clear history?", "Codes you read or made are forgotten.", "Clear",
+                                                               lambda: (self.history.clear(), self.show_history()), red=True), red=True)
+        refill(self.bodies["history"], ui.group("History", rows or [ui.row("Nothing yet", icon="history")],
+                                                "Only on this phone. Codes with passwords or secrets are never kept."), *([clear] if rows else []))
+
+
+if __name__ == "__main__":
+    sys.exit(run_app("org.froggerpro.kaeruqr", Window))

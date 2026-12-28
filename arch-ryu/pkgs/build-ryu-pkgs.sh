@@ -26,6 +26,7 @@ SIG="${RYU_ALARM_SIG:-$TARBALL.sig}"
 #   ryu-audioreach
 #   libssc -> iio-sensor-proxy-ssc
 #   kaeru-keyboard (local source tree from RYU_KAERU_KBD_SRC)
+#   ryu-llama
 ALL_PKGS=(
     qrtr
     rmtfs
@@ -36,6 +37,7 @@ ALL_PKGS=(
     libssc
     iio-sensor-proxy-ssc
     kaeru-keyboard
+    ryu-llama
 )
 
 die() { echo "[ryu-pkgs] ERROR: $*" >&2; exit 1; }
@@ -128,7 +130,7 @@ fi
 if [[ $mode == check ]]; then
     missing=0
     echo "Ryu Arch Step-6 build plan (dependency order):"
-    echo "  Full order: qrtr -> {rmtfs, tqftpserv, pd-mapper}; ryu-hexagonrpcd; ryu-audioreach; libssc -> iio-sensor-proxy-ssc; kaeru-keyboard"
+    echo "  Full order: qrtr -> {rmtfs, tqftpserv, pd-mapper}; ryu-hexagonrpcd; ryu-audioreach; libssc -> iio-sensor-proxy-ssc; kaeru-keyboard; ryu-llama"
     echo "  Output repo: $RYU_ARCH_REPO"
     echo "  Signing: $( (( do_sign )) && echo "enabled (RYU_GPG_KEY=${RYU_GPG_KEY:-<unset>})" || echo "disabled" )"
     echo "Selected packages:"
@@ -264,7 +266,7 @@ pkg_local_deps() {
 
 is_local_pkg() {
     case "$1" in
-        qrtr|rmtfs|tqftpserv|pd-mapper|ryu-hexagonrpcd|ryu-audioreach|libssc|iio-sensor-proxy-ssc|kaeru-keyboard) return 0 ;;
+        qrtr|rmtfs|tqftpserv|pd-mapper|ryu-hexagonrpcd|ryu-audioreach|libssc|iio-sensor-proxy-ssc|kaeru-keyboard|ryu-llama) return 0 ;;
         *) return 1 ;;
     esac
 }

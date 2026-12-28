@@ -63,7 +63,7 @@ class ArchKeyboardPkgTests(unittest.TestCase):
         data = load_pkgbuild_vars(PKGBUILD)
         self.assertEqual(data["pkgname"], "kaeru-keyboard")
         self.assertEqual(data["pkgver"], "0.1.0")
-        self.assertEqual(data["pkgrel"], "1")
+        self.assertEqual(data["pkgrel"], "2")
         self.assertEqual(data["arch"], ["aarch64"])
         self.assertEqual(data["license"], ["GPL-3.0-only"])
         self.assertIn("arch=('aarch64')", text)

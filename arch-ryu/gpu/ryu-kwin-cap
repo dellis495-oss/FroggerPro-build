@@ -1,0 +1,5 @@
+#!/bin/sh
+# Remove file capabilities from KWin; succeeds when there are none.
+kwin=${1:-/usr/bin/kwin_wayland}
+[ -n "$(getcap "$kwin")" ] || exit 0
+setcap -r "$kwin" && [ -z "$(getcap "$kwin")" ]

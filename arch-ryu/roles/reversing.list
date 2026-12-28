@@ -1,5 +1,4 @@
 # Ryu Arch role: Reverse engineering & malware analysis (first role)
-ghidra
 radare2
 gdb
 jadx

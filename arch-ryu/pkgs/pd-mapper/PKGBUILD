@@ -4,16 +4,23 @@
 
 pkgname=pd-mapper
 pkgver=1.2
-pkgrel=1
+pkgrel=2
 pkgdesc='Qualcomm Protection Domain Mapper service over QRTR'
 arch=('aarch64')
 url='https://github.com/linux-msm/pd-mapper'
 license=('BSD-3-Clause')
 depends=('glibc' 'qrtr' 'xz')
 makedepends=('systemd')
-source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
-# Upstream publishes no detached checksum manifest; pin via updpkgsums on first online build.
-sha256sums=('SKIP')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz"
+        'answer-once.patch')
+sha256sums=('b9d156d0752d61699c279759900a7157162ea2156dca1ad275311cf9fe34ce5f'
+            'a1cccf773dab8f15b03e1b4f437d3d2494f4fde25b7eed8ab7ddbf09dfc7433a')
+
+prepare() {
+    # On some starts every service file is loaded twice. The answer then passed 256 bytes and was
+    # never sent, so the SIM was not activated and the sensors did not start.
+    patch -d "${pkgname}-${pkgver}" -Np1 -i "$srcdir/answer-once.patch"
+}
 
 build() {
     cd "${pkgname}-${pkgver}"

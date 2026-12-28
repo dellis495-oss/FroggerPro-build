@@ -1,0 +1,12 @@
+[Icon Theme]
+Name=Ryu Arch
+Comment=Ryu Arch app icons
+Inherits=breeze-dark,breeze,hicolor
+Directories=scalable/apps
+
+[scalable/apps]
+Size=128
+MinSize=16
+MaxSize=1024
+Context=Applications
+Type=Scalable

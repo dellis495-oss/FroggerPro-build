@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+# Replaces the packaged unit, which requires gnome-session and so never starts in Plasma.
+[Unit]
+Description=Phone calls (background service)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.gnome.Calls
+# Brings call sound up before the modem answers (ryu-audioreach); without that the phone crashes.
+Environment=LD_PRELOAD=/usr/local/lib/libryu-calls-answer.so
+ExecStart=/usr/bin/gnome-calls --gapplication-service
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

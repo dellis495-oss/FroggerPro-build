@@ -75,7 +75,9 @@ class RyuArchAudioPkgTests(unittest.TestCase):
             self.assertIn(req, deps)
         # tinyalsa is NOT in official Arch Linux ARM repos; must be built from source.
         self.assertNotIn("tinyalsa", deps)
-        self.assertTrue(any("tinyalsa.git#tag=" in s for s, _ in meta["sources"]))
+        # Older than Kali's snapshot, pcm_start() does not prepare the stream and calls have no sound.
+        self.assertTrue(any("tinyalsa.git#commit=e43025bbf702eb7dd8edd48c1eb50530c60f1de8" in s
+                            for s, _ in meta["sources"]))
         for req_make in ("autoconf", "automake", "libtool", "pkgconf", "git", "python"):
             self.assertIn(req_make, meta["makedepends"].split())
 

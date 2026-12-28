@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kaeru Camera
+Comment=Photos and video with all four cameras, without place or phone details
+Keywords=Camera;Photo;Video;Selfie;
+Exec=kaeru-camera
+Icon=org.froggerpro.kaerucamera
+Terminal=false
+Categories=AudioVideo;Photography;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;
