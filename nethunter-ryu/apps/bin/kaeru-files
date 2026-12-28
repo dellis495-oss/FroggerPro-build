@@ -969,7 +969,8 @@ class Window(Adw.ApplicationWindow):
         self.run_job("Inspecting", work, show)
 
     def open_terminal(self):
-        for argv in (["kgx", f"--working-directory={self.folder}"], ["x-terminal-emulator"]):
+        for argv in (["kgx", f"--working-directory={self.folder}"], ["x-terminal-emulator"],
+                     ["konsole", "--workdir", str(self.folder)]):
             if shutil.which(argv[0]):
                 subprocess.Popen(argv, cwd=self.folder)
                 return

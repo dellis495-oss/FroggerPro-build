@@ -32,7 +32,8 @@ CLOUD_NOTE = ("Messages and attachments you send go to Anthropic over the intern
 # Shown in the terminal so the person sees what runs. The installer is Anthropic's own.
 CLAUDE_INSTALL = ('set -e; f=$(mktemp); trap \'rm -f "$f"\' EXIT; '
                   'curl --proto "=https" --tlsv1.2 -fsSL -o "$f" https://claude.ai/install.sh; bash "$f"')
-LOCAL_INSTALL = "sudo apt-get update && sudo apt-get install -y llama.cpp-tools"
+LOCAL_INSTALL = ("sudo apt-get update && sudo apt-get install -y llama.cpp-tools" if shutil.which("apt-get")
+                 else "sudo pacman -Syu --needed ryu-llama")
 
 
 @functools.lru_cache
@@ -699,7 +700,7 @@ class Window(Adw.ApplicationWindow):
     def terminal(self, script, *args, env=None, cwd=None):
         script += '; code=$?; echo; [ "$code" = 0 ] && echo Done. || echo "It did not finish (error $code)."; ' \
                   'read -r -p "Press Enter to close, then tap Check again. "'
-        for argv in (["kgx", "--"], ["x-terminal-emulator", "-e"]):
+        for argv in (["kgx", "--"], ["x-terminal-emulator", "-e"], ["konsole", "-e"]):
             if shutil.which(argv[0]):
                 # set -e must not skip the closing message, so the task gets its own shell.
                 task, _, tail = script.partition("; code=$?")

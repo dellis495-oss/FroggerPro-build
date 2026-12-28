@@ -34,6 +34,8 @@ OPEN = ("regulatory.db", "regulatory.db.p7s", "WCNSS_qcom_cfg.ini")
 # English wordlists can legitimately contain names/words from private-words.local;
 # they still undergo FORBIDDEN path and vendor SHA-256 checks.
 WORD_SCAN_SKIP = {"usr/share/kaeru-keyboard/words.tsv"}
+# The published contact address in our licence headers. A build user named "reaper" would match it.
+PUBLIC_ADDRESS = re.compile(rb"(?<![\w.+-])reaper@reapingonline\.org(?![\w-]|\.\w)")
 
 
 def digests(folders):
@@ -45,7 +47,9 @@ def digests(folders):
 
 def problems(tar, words=(), vendor=None):
     found, slot, users = [], False, {}
-    needles = [w.encode() for w in words if w]
+    # "name@" must be the whole name: "greenreaper@" is not the build user "reaper".
+    needles = {w: re.compile((rb"(?<![\w.+-])" if w.endswith("@") else b"") + re.escape(w.encode()))
+               for w in words if w}
     for member in tar:
         name = member.name.removeprefix("./").rstrip("/")
         if any(p.fullmatch(name) for p in FORBIDDEN) and not member.isdir():
@@ -69,7 +73,8 @@ def problems(tar, words=(), vendor=None):
         if name == "etc/ryu-login-slot":
             slot = len(data) == 512 and data.startswith(b"RYU-LOGIN-") and member.mode & 0o777 == 0o600
         if name not in WORD_SCAN_SKIP:
-            found += [f"private text in {name}: {w.decode()}" for w in needles if w in data]
+            text = PUBLIC_ADDRESS.sub(b"", data)
+            found += [f"private text in {name}: {w}" for w, p in needles.items() if p.search(text)]
     if not slot:
         found.append("no usable login slot")
     if not users:

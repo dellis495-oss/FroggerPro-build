@@ -68,6 +68,18 @@ class CheckPublic(unittest.TestCase):
             vendor = check.digests([tmp])
         self.assertTrue(problems({**GOOD, words_file: blob}, vendor=vendor))
 
+    def test_public_contact_address_is_not_a_login_name(self):
+        header = b"# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>\n"
+        self.assertEqual(problems({**GOOD, "usr/bin/tool": header}, ["reaper@"]), [])
+        for private in (b"reaper@my-pc", b"reaper@reapingonline.org.lan", b"<reaper@gmail.com>"):
+            self.assertTrue(problems({**GOOD, "usr/bin/tool": header + private}, ["reaper@"]), private)
+
+    def test_login_name_inside_a_longer_name_is_someone_else(self):
+        credit = b"2019 Laurence Parry <greenreaper@gmail.com>\n"      # protobuf's copyright file
+        self.assertEqual(problems({**GOOD, "usr/share/doc/x/copyright": credit}, ["reaper@"]), [])
+        self.assertTrue(problems({**GOOD, "etc/notes": b"key reaper@pc"}, ["reaper@"]))
+        self.assertTrue(problems({**GOOD, "etc/notes": b"xmy-wordx"}, ["my-word"]))
+
     def test_no_slot(self):
         self.assertTrue(problems({k: v for k, v in GOOD.items() if "slot" not in k}))
 

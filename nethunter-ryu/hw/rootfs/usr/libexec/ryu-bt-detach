@@ -1,11 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-only
 # SPDX-FileCopyrightText: ReapinOnline <reaper@reapingonline.org>
-# Stop WCN6750 BT on FroggerPro slot b: unbind hci_qca first so a later start
-# re-runs firmware setup, then cut power through btpower.
+# Stop WCN6750 BT on FroggerPro slot b: unbind hci_qca so a later start re-runs firmware setup.
+# The power stays with the bt_power radio switch (see ryu-bt-attach); cutting it here as well
+# would release the reset pin twice. Also runs after a start that failed or was cut short.
 S=serial0-0
 [ -e /sys/bus/serial/devices/$S/driver ] && echo $S > /sys/bus/serial/drivers/hci_uart_qca/unbind
-/usr/libexec/ryu-btpower off
+rm -f /run/ryu-bt-cycle
 U=/sys/bus/platform/devices/a94000.qcom,qup_uart
 [ -e $U/power/autosuspend_delay_ms ] && echo 150 > $U/power/autosuspend_delay_ms
 exit 0

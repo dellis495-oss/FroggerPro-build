@@ -20,19 +20,45 @@ ready() {
         echo "$h" | grep -q "INIT" && return 1
         return 0
     fi
+    # btmgmt exits 0 even when there is no controller. Once setup is done, a chip still waiting
+    # for its public address (set below) is listed by "config", and one that has it by "info".
+    btmgmt config 2>/dev/null | grep -q "^hci0:" && return 0
     h=$(btmgmt --index 0 info 2>/dev/null) || return 1
+    echo "$h" | grep -q "addr " || return 1
     echo "$h" | grep -q "addr 00:00:00:00:00:00" && return 1
     return 0
 }
-/usr/libexec/ryu-btpower on
+# Only the bt_power radio switch turns the chip on and off. The driver does not notice when the
+# switch and /dev/btpower both do it: it then releases the reset pin once too often, and after a
+# few rounds the kernel drops that pin controller and Bluetooth is gone until a restart.
+SW=
+for r in /sys/class/rfkill/rfkill*; do
+    [ "$(cat "$r/name" 2>/dev/null)" = bt_power ] && SW=$r/soft
+done
+power() {
+    if [ -z "$SW" ]; then /usr/libexec/ryu-btpower "$1"; return; fi
+    case "$1" in on) v=0 ;; *) v=1 ;; esac
+    [ "$(cat "$SW")" = "$v" ] || echo "$v" > "$SW"
+}
+# A start that was cut short can leave the driver bound to a chip that has lost its power since.
+[ ! -e /sys/bus/serial/devices/$S/driver ] || echo $S > /sys/bus/serial/drivers/hci_uart_qca/unbind || true
+power on
 sleep 2
 modprobe msm_geni_serial
 for i in $(seq 1 20); do [ -e $U/power/autosuspend_delay_ms ] && break; sleep 0.5; done
 echo 3600000 > $U/power/autosuspend_delay_ms
+# ryu-bt-detach leaves the driver unbound, and loading an already loaded module does not bind it.
+if [ -e /sys/bus/serial/devices/$S ] && [ ! -e /sys/bus/serial/devices/$S/driver ]; then
+    echo $S > /sys/bus/serial/drivers/hci_uart_qca/bind || true
+fi
 for i in $(seq 1 20); do ready && break; sleep 1; done
 if ! ready; then
     [ -e /sys/bus/serial/devices/$S/driver ] && echo $S > /sys/bus/serial/drivers/hci_uart_qca/unbind || true
-    /usr/libexec/ryu-btpower off; sleep 1; /usr/libexec/ryu-btpower on; sleep 2
+    # The udev rule that follows the switch must not stop this service meanwhile.
+    : > /run/ryu-bt-cycle
+    power off; sleep 1; power on; sleep 2
+    udevadm settle -t 5 2>/dev/null || true
+    rm -f /run/ryu-bt-cycle
     echo $S > /sys/bus/serial/drivers/hci_uart_qca/bind || true
     for i in $(seq 1 40); do ready && break; sleep 1; done
 fi

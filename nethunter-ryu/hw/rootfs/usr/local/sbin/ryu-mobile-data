@@ -12,6 +12,7 @@
 #   call   QMI WDS bind-mux-data-port + start-network (APN, IPv4 and/or IPv6), read settings
 #   addr   IPv4/IPv6 addresses, fallback default routes (metric 700) and DNS on rmnet_data0
 #   down   stop network(s), delete rmnet_data0
+#   prefer wifi|cell   which connection the internet uses while mobile data is up
 #
 # RYU_LINK=ims (used by ryu-ims-data) runs the same steps for the carrier's calls
 # connection on mux 2 / rmnet_data1. The modem owns that connection's address, so the
@@ -224,6 +225,18 @@ addr)
     fi
     # keep the IPA clock voted while data is up (netmgrd does the same)
     ipa_ext 20 0 0 >/dev/null ;;
+prefer)
+    # IPv4 needs nothing here: Wi-Fi's route wins (600 before 700). A Wi-Fi without IPv6 has no
+    # such route, so IPv6 and half the DNS questions would go over mobile data. With an
+    # "unreachable" route between the two, programs use IPv4 over Wi-Fi at once instead.
+    [ "$DEV" = rmnet_data0 ] || return 0
+    case "${2:-}" in
+        wifi) ip -6 route replace unreachable default metric 650
+              [ ! -e /sys/class/net/rmnet_data0 ] || resolvectl default-route rmnet_data0 no ;;
+        cell) ip -6 route del unreachable default metric 650 2>/dev/null || true
+              [ ! -e /sys/class/net/rmnet_data0 ] || resolvectl default-route rmnet_data0 yes ;;
+        *) echo "usage: $0 prefer wifi|cell" >&2; return 2 ;;
+    esac ;;
 down)
     for f in 4 6; do if wants $f; then stop_family $f; fi; done
     if [ -s "$LS/handle" ] || [ -s "$LS/handle6" ]; then return 0; fi
@@ -234,6 +247,7 @@ down)
             ipa_ext 20 0 1 >/dev/null 2>&1 || true
         return 0
     fi
+    ip -6 route del unreachable default metric 650 2>/dev/null || true
     ip rule del pref 700 2>/dev/null || true
     ip route flush table 700 2>/dev/null || true
     ip -6 rule del pref 700 2>/dev/null || true
@@ -242,7 +256,7 @@ down)
     # The calls connection needs the clock too.
     [ -s "$STATE/ims/handle" ] || [ -s "$STATE/ims/handle6" ] ||
         ipa_ext 20 0 1 >/dev/null 2>&1 || true ;;
-*) echo "usage: $0 [check|port|format|ipa|link|call|addr|down|up]"; exit 2 ;;
+*) echo "usage: $0 [check|port|format|ipa|link|call|addr|down|up|prefer wifi|prefer cell]"; exit 2 ;;
 esac
 }
 
@@ -255,5 +269,5 @@ if [ -z "${RYU_LOCKED:-}" ] && [ "${1:-check}" != check ]; then
 fi
 case "${1:-check}" in
 up) for s in port format ipa link call addr; do echo "== $s"; stage "$s"; done ;;
-*) stage "$1" ;;
+*) stage "$@" ;;
 esac

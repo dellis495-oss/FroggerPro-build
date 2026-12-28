@@ -7,6 +7,8 @@ Wants=NetworkManager.service ModemManager.service
 Type=simple
 ExecStart=/usr/local/libexec/ryu-mobile-data-watch
 ExecStopPost=-/usr/local/sbin/ryu-mobile-data down
+# The modem may not answer during shutdown; do not hold up a restart for it.
+TimeoutStopSec=5
 Restart=on-failure
 RestartSec=3
 

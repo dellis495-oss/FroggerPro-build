@@ -3,13 +3,15 @@ Description=FroggerPro Bluetooth: power WCN6750 via btpower, then bring up the U
 After=systemd-modules-load.service
 Before=bluetooth.service
 ConditionPathExists=/dev/btpower
+# Switching Bluetooth on and off quickly must not end in "start request repeated too quickly".
+StartLimitIntervalSec=0
 
 [Service]
 TimeoutStartSec=300
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/libexec/ryu-bt-attach
-ExecStop=/usr/libexec/ryu-bt-detach
+ExecStopPost=/usr/libexec/ryu-bt-detach
 
 [Install]
 WantedBy=bluetooth.target multi-user.target

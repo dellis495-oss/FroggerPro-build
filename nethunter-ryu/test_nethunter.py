@@ -199,6 +199,15 @@ class NetHunterTests(unittest.TestCase):
                 self.assertIn("ip addr replace 10.1.2.3/30 dev rmnet_data0", log.read_text())
                 self.assertEqual("resolvectl dns rmnet_data0 10.177.0.34 10.177.0.210" in log.read_text(), servers)
                 self.assertEqual("no DNS" in r.stderr, not servers)
+            # On Wi-Fi neither IPv6 nor name lookups may use mobile data.
+            for link, route, dns in (("wifi", "replace", "no"), ("cell", "del", "yes")):
+                log.write_text("")
+                text = tool.read_text().replace("/sys/class/net/rmnet_data0", str(tmp))
+                (tmp / "tool").write_text(text)
+                subprocess.run(["sh", str(tmp / "tool"), "prefer", link], env=env, check=True)
+                self.assertEqual(log.read_text().splitlines(), [f"ip -6 route {route} unreachable default metric 650",
+                                                                f"resolvectl default-route rmnet_data0 {dns}"])
+            self.assertNotEqual(subprocess.run(["sh", str(tool), "prefer"], env=env, capture_output=True).returncode, 0)
 
     def test_hardware_kits(self):
         cfg = FB / "nethunter-ryu"
@@ -590,6 +599,14 @@ class NetHunterTests(unittest.TestCase):
             bridge.bus = Bus()
             bridge._stop_nm_autoconnect()
             bridge._stop_nm_autoconnect()
+            # Wi-Fi comes and goes: one switch each way, no repeats.
+            kind, calls = ["802-11-wireless"], []
+            bridge.bus.call_sync = lambda *a: Variant("", (kind[0],))
+            bridge.preferred = None
+            bridge._run_helper = lambda *a: calls.append(a) or types.SimpleNamespace(returncode=0)
+            for kind[0] in ("802-11-wireless", "802-11-wireless", "", "gsm", "802-3-ethernet"):
+                bridge._prefer()
+            self.assertEqual(calls, [("prefer", "wifi"), ("prefer", "cell"), ("prefer", "wifi")])
         # Only the modem, only the device flag, and only once.
         self.assertEqual(writes, [("/modem", "Autoconnect", False)])
 

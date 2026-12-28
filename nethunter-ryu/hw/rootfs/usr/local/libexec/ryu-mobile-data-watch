@@ -41,6 +41,7 @@ class MobileDataBridge:
         self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
         self.pending_id = 0
         self.active_apn: str | None = None
+        self.preferred: str | None = None  # what the internet uses while mobile data is up
         self.last_failed_key: tuple[str, str] | None = None
         self.unregistered_since: float | None = None
         self._lock = threading.Lock()
@@ -247,10 +248,31 @@ class MobileDataBridge:
             except Exception as exc:
                 log(f"could not turn off NetworkManager autoconnect: {exc}")
 
-    def _run_helper(self, action: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess | None:
+    def _wanted_link(self) -> str:
+        """"wifi" while NetworkManager's main connection is Wi-Fi, a cable or the like, else "cell"."""
+        try:
+            kind = self.bus.call_sync(
+                NM_BUS, NM_PATH, "org.freedesktop.DBus.Properties", "Get",
+                GLib.Variant("(ss)", (NM_BUS, "PrimaryConnectionType")),
+                GLib.VariantType("(v)"), Gio.DBusCallFlags.NONE, 3000, None,
+            ).unpack()[0]
+        except Exception:
+            return "cell"
+        return "cell" if kind in ("", "gsm") else "wifi"
+
+    def _prefer(self) -> None:
+        link = self._wanted_link()
+        if link == self.preferred:
+            return
+        res = self._run_helper("prefer", link)
+        if res is not None and res.returncode == 0:
+            self.preferred = link
+            log(f"internet over {'Wi-Fi' if link == 'wifi' else 'mobile data'}")
+
+    def _run_helper(self, action: str, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess | None:
         try:
             return subprocess.run(
-                [HELPER, action],
+                [HELPER, action, *args],
                 env=env,
                 capture_output=(action == "up"),
                 text=True,
@@ -338,6 +360,8 @@ class MobileDataBridge:
         self.unregistered_since = None
 
         if self.active_apn == apn and self._link_up():
+            if self._wanted_link() != self.preferred:
+                self._start_worker(self._prefer)
             return
 
         fail_key = (modem_path, apn)
@@ -363,6 +387,8 @@ class MobileDataBridge:
                 self.active_apn = apn
                 self.last_failed_key = None
                 log(f"Mobile Data connected (APN={apn or 'auto'})")
+                self.preferred = None
+                self._prefer()
             else:
                 self.last_failed_key = fail_key
                 if res is not None:
