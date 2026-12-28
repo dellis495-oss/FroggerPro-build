@@ -88,12 +88,26 @@ files=(
     90-froggerpro-modules.conf 99-ryu-mdp.rules org.froggerpro.bootandroid.desktop
 )
 
+# A public image carries neither this phone's calibration nor vendor files. As in the public Kali image,
+# ryu-first-start and ryu-vendor-files read them on the phone the image is installed on.
+PUBLIC=${RYU_PUBLIC:-0}
+PUBLIC_DIR=$FB/nethunter-ryu/public
+public_files=(ryu-first-start ryu-first-start.service ryu-vendor-files ryu-vendor-files.service ryu-sensor-calibration.service vendor-files)
+if [[ $PUBLIC != 0 ]]; then
+    for i in "${!files[@]}"; do
+        [[ ${files[i]} != usr/lib/firmware ]] || unset "files[i]"
+    done
+    # Open files only: the wireless rules database and the Wi-Fi driver's settings.
+    files=("${files[@]}" -C "$HW" usr/lib/firmware/regulatory.db{,.p7s} usr/lib/firmware/wlan
+        -C "$CFG_DIR" public camera/export-cameras.py)
+fi
+
 # Kaeru Camera: the sensor table comes from this phone's vendor files and the picture library from source.
 # Both are made here at build time; the table holds vendor settings and stays out of git and public downloads.
 CAMERA_VENDOR=${CAMERA_VENDOR:-$TOP/vendor/nothing/FroggerPro/proprietary/vendor/lib64/camera}
 make_camera() {
     mkdir -p "$1/camera"
-    python3 -I "$CFG_DIR/camera/export-cameras.py" "$CAMERA_VENDOR" "$1/camera/cameras.json" >/dev/null
+    [[ $PUBLIC != 0 ]] || python3 -I "$CFG_DIR/camera/export-cameras.py" "$CAMERA_VENDOR" "$1/camera/cameras.json" >/dev/null
     clang --target=aarch64-linux-gnu -O3 -mcpu=cortex-a78 -ffreestanding -fno-builtin -fno-stack-protector \
         -shared -fPIC -nostdlib -fuse-ld=lld -Wall -Werror -o "$1/camera/libkaeru-pixels.so" "$CFG_DIR/camera/kaeru_pixels.c"
 }
@@ -133,6 +147,7 @@ case ${2:-} in
         make_camera "$trial" || { echo "Kaeru Camera parts can't be made (needs clang, lld and $CAMERA_VENDOR)" >&2; rm -rf "$trial"; exit 1; }
         rm -rf "$trial"
         (cd "$CFG_DIR/blackarch" && sha256sum -c --quiet SHA256SUMS) || { echo "BlackArch keyring files changed" >&2; exit 1; }
+        [[ $PUBLIC == 0 ]] || files+=(-C "$PUBLIC_DIR" "${public_files[@]}")
         check_files=("${files[@]}" -C "$NH_HW" "${SHARED_HW_FILES[@]}" -C "$FB/nethunter-ryu" apps/install.sh)
         for ((i=0; i<${#check_files[@]}; ++i)); do
             if [[ ${check_files[i]} == -C ]]; then
@@ -152,7 +167,10 @@ case ${2:-} in
             --transform='flags=r;s|^|hw-overlay/|' -C "$NH_HW" "${SHARED_HW_FILES[@]}"
         tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" --exclude=__pycache__ \
             --transform='flags=r;s|^apps|kaeru-apps|' -C "$FB/nethunter-ryu" apps
-        if [[ -d $SLOTB_HW ]]; then
+        if [[ $PUBLIC != 0 ]]; then
+            tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \
+                --transform='flags=r;s|^|first-start/|' -C "$PUBLIC_DIR" "${public_files[@]}"
+        elif [[ -d $SLOTB_HW ]]; then
             # Calibration only — never transfer Debian-built ELF binaries into Arch.
             tar --append --owner=0 --group=0 --numeric-owner --file="$WORK/inputs.tar" \
                 --transform='flags=r;s|^|calibration/|' -C "$SLOTB_HW" \

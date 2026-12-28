@@ -38,11 +38,24 @@ install -m 755 "$HERE/repartition.sh" "$D/repartition.sh"
 mkdir "$D/partition"
 install -m 644 "$TOP"/frogger-build/dualboot-45g/grow-55g/{make-gpt,make-gpt-stock,make-gpt-undo}.py \
     "$TOP/frogger-build/dualboot-45g/grow-55g/repartition-55g.sh" "$D/partition/"
-# The RyuHeart image has the user "ryu"; the plain Kali one has "kali".
-if [[ $(head -n1 "$B/PRODUCT.txt") == RyuKaeru* ]]; then
-    user=ryu desktop="with the Phosh phone desktop, RyuHeart and KaeruKeyboard"
-else user=kali desktop="with the Phosh phone desktop"; fi
-sed "s/@USER@/$user/g; s/@DESKTOP@/$desktop/g" "$HERE/$readme" > "$D/README.md"
+# The RyuHeart and Arch images have the user "ryu"; the plain Kali one has "kali".
+emergency="**Emergency calls:** 911 worked on our test phone and carrier. Other phones, carriers and countries may differ, so do not rely on this phone alone."
+title="RyuKaeru NetHunter Pro" base="Kali NetHunter Pro" tested="an earlier build of this system"
+status="This edition has been tested on our phone; this download is a newer build of it."
+tools='The image has the basic NetHunter tools. To add more, use `sudo apt install`, for example `kali-linux-default` (many GB, use Wi-Fi).'
+sources="Kali packages come unmodified from https://kali.download/kali and their sources from the same place."
+case $(head -n1 "$B/PRODUCT.txt") in
+    "Ryu Arch"*)
+        user=ryu desktop="with the Plasma Mobile desktop, RyuHeart, KaeruKeyboard and the Kaeru apps"
+        status="**Test release.** Calls, texts, mobile data and 911 worked on our phone with an earlier private build. This public download has not been installed on a phone yet."
+        title="Ryu Arch" base="Arch Linux ARM" tested="an earlier private build of this system"
+        tools='Update with `sudo pacman -Syu`. Add security tools with `sudo ryu-role-install install ROLE` (`ryu-role-install list` shows the roles) or `sudo pacman -S NAME`; the signed BlackArch repository is on. Use Wi-Fi.'
+        sources="Arch Linux ARM packages come unmodified from https://archlinuxarm.org and BlackArch's from https://blackarch.org. Our own package recipes: https://github.com/dellis495-oss/FroggerPro-build (folder arch-ryu)." ;;
+    RyuKaeru*) user=ryu desktop="with the Phosh phone desktop, RyuHeart and KaeruKeyboard" ;;
+    *) user=kali desktop="with the Phosh phone desktop" ;;
+esac
+sed "s|@USER@|$user|g; s|@DESKTOP@|$desktop|g; s|@TITLE@|$title|g; s|@EMERGENCY@|$emergency|g; s|@STATUS@|$status|g; s|@BASE@|$base|g; s|@TESTED@|$tested|g; s|@TOOLS@|$tools|g; s|@SOURCES@|$sources|g" \
+    "$HERE/$readme" > "$D/README.md"
 chmod 644 "$D/README.md"
 ! grep -q '@[A-Z]*@' "$D/README.md" || fail "unfilled README"
 install -m 644 "$(dirname "$HERE")/LICENSE" "$D/LICENSE" 2>/dev/null || true

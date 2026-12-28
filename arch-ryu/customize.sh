@@ -16,6 +16,8 @@ umask 022
 LINUX_USER=${LINUX_USER:-ryu}
 [[ $LINUX_USER =~ ^[a-z][a-z0-9-]*$ ]] || exit 1
 
+PUBLIC=${RYU_PUBLIC:-0}   # safe to share: no login, carrier, calibration or vendor files
+[[ $PUBLIC == [01] ]] || exit 1
 copy() { install -D -m "${3:-644}" "$1" "$r/$2"; }
 
 # Disable ONLY Landlock filesystem sandboxing in pacman (kernel 6.6 lacks Landlock).
@@ -33,6 +35,12 @@ if ! grep -q '^\[blackarch\]' "$r/etc/pacman.conf"; then
 pacman-key --init
 pacman-key --populate archlinuxarm
 sed -i 's/^CheckSpace$/#CheckSpace/' /etc/pacman.conf
+# These packages are signed with the key that the first one brings, so trust exactly that key beforehand.
+keys=$(mktemp -d)
+bsdtar -xOf /tmp/ryukaeru-input/blackarch/blackarch-keyring-*.pkg.tar.zst usr/share/pacman/keyrings/blackarch.gpg > "$keys/blackarch.gpg"
+pacman-key --add "$keys/blackarch.gpg"
+pacman-key --lsign-key F9A6E68A711354D84A9B91637533BAFE69A25079
+rm -rf "$keys"
 pacman -U --noconfirm --needed --disable-sandbox /tmp/ryukaeru-input/blackarch/*.pkg.tar.zst
 sed -i 's/^#CheckSpace$/CheckSpace/' /etc/pacman.conf
 GUEST
@@ -109,7 +117,8 @@ if [[ $HAS_RYU_REPO == 1 ]]; then
         pacman -S --noconfirm --needed --disable-sandbox "\${step6_pkgs[@]/#/ryu/}"
     fi
 fi
-pacman -Scc --noconfirm
+# Delete directly: pacman's own cache cleaning answers No under --noconfirm and keeps every download.
+find /var/cache/pacman/pkg -mindepth 1 -delete
 # Remove build-time keyring so no shared private key ships in the image;
 # ryu-firstboot.service generates a unique per-phone keyring on first start.
 rm -rf /etc/pacman.d/gnupg
@@ -252,6 +261,11 @@ copy "$WORK/froggerpro-backlight-kick.service" usr/lib/systemd/system/froggerpro
 copy "$WORK/ryu-usb-ncm" usr/libexec/ryu-usb-ncm 755
 copy "$WORK/ryu-usb-ncm.service" usr/lib/systemd/system/ryu-usb-ncm.service
 copy "$WORK/ryu-usb.nmconnection" etc/NetworkManager/system-connections/ryu-usb.nmconnection 600
+[[ $PUBLIC == 0 ]] || {
+    # Fixed defaults, not somebody's saved networks: keep them with the system's own files.
+    install -d "$r/usr/lib/NetworkManager/system-connections"
+    mv "$r/etc/NetworkManager/system-connections/ryu-usb.nmconnection" "$r/usr/lib/NetworkManager/system-connections/"
+}
 # Without a saved mobile connection there is nothing for the Mobile Data switch to turn on.
 # This private image uses the owner's carrier (Mint); a public one must leave the APN out.
 install -Dm600 /dev/stdin "$r/etc/NetworkManager/system-connections/mobile-data.nmconnection" <<'MOBILE'
@@ -269,6 +283,11 @@ method=auto
 [ipv6]
 method=auto
 MOBILE
+if [[ $PUBLIC == 1 ]]; then
+    # No carrier is assumed: ryu-mobile-data then uses the SIM's own default profile.
+    sed -i '/^apn=/d' "$r/etc/NetworkManager/system-connections/mobile-data.nmconnection"
+    mv "$r/etc/NetworkManager/system-connections/mobile-data.nmconnection" "$r/usr/lib/NetworkManager/system-connections/"
+fi
 copy "$WORK/ryu-wifi-diag" usr/local/bin/ryu-wifi-diag 755
 install -d -m 755 "$r/etc/NetworkManager/conf.d"
 cat > "$r/etc/NetworkManager/conf.d/10-ryu-wifi.conf" <<'NMWIFI'
@@ -381,7 +400,40 @@ mkdir -p /etc/sudoers.d
 echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-wheel
 chmod 0440 /etc/sudoers.d/10-wheel
 GUEST
-{ printf '%s:' "$LINUX_USER"; cat "$WORK/credential"; } | chroot "$r" chpasswd -e
+if [[ $PUBLIC == 1 ]]; then
+    # The login stays locked until the installer fills the slot. Everything that belongs to one
+    # phone is made or read on that phone at its first start.
+    install -m 600 "$WORK/credential" "$r/etc/ryu-login-slot"
+    copy "$WORK/first-start/ryu-first-start" usr/libexec/ryu-first-start 755
+    copy "$WORK/first-start/ryu-vendor-files" usr/libexec/ryu-vendor-files 755
+    copy "$WORK/first-start/vendor-files" usr/share/ryu-vendor-files/list
+    cat "$WORK/public/camera-files" >> "$r/usr/share/ryu-vendor-files/list"
+    copy "$WORK/camera/export-cameras.py" usr/libexec/ryu-export-cameras.py
+    copy "$WORK/public/ryu-camera-table.service" usr/lib/systemd/system/ryu-camera-table.service
+    [[ -x $r/usr/bin/dmsetup && -x $r/usr/bin/shred && -x $r/usr/bin/ssh-keygen ]] || { echo "Missing first-start tools" >&2; exit 1; }
+    for unit in ryu-first-start ryu-vendor-files ryu-sensor-calibration; do
+        copy "$WORK/first-start/$unit.service" "usr/lib/systemd/system/$unit.service"
+    done
+    install -Dm644 /dev/stdin "$r/usr/lib/systemd/system/ryu-first-start.service.d/arch.conf" <<'FIRST'
+[Unit]
+Before=ryu-plasma.service sshd.service
+FIRST
+    systemctl --root="$r" enable ryu-first-start.service ryu-vendor-files.service \
+        ryu-sensor-calibration.service ryu-camera-table.service
+    # Where hexagonrpcd looks for the sensor files that the first start copies from the phone.
+    ssc=$r/var/lib/droid-juicer/sensors
+    install -d "$ssc/sensors"
+    ln -s mnt/vendor/persist "$ssc/persist"
+    ln -s ../vendor/etc/sensors/config "$ssc/sensors/config"
+    ln -s ../mnt/vendor/persist/sensors/registry "$ssc/sensors/registry"
+    ln -s ../vendor/etc/sensors/sns_reg_config "$ssc/sensors/sns_reg.conf"
+    chroot "$r" chown -hR fastrpc:fastrpc /var/lib/droid-juicer/sensors
+    # Arch Linux ARM ships a well-known root password; do not carry even its locked hash.
+    chroot "$r" usermod -p '!*' root
+    rm -f -- "$r/etc/shadow-" "$r"/etc/ssh/ssh_host_* "$r/var/lib/dbus/machine-id" "$r/var/lib/systemd/random-seed"
+else
+    { printf '%s:' "$LINUX_USER"; cat "$WORK/credential"; } | chroot "$r" chpasswd -e
+fi
 install -Dm644 /dev/null "$r/var/lib/systemd/linger/$LINUX_USER"
 
 # Wire kaeru-keyboard as KWin 6 Wayland InputMethod when packaged in [ryu].
@@ -433,7 +485,8 @@ done
 # Kaeru apps: Files and Assistant are shared with Kali, Privacy, QR and Camera are Arch's own.
 sh "$WORK/kaeru-apps/install.sh" "$r"
 for lib in "$WORK"/apps/lib/*.*; do copy "$lib" "usr/lib/ryukaeru/${lib##*/}"; done
-copy "$WORK/camera/cameras.json" usr/share/ryukaeru/cameras.json
+# A public image makes this table on the phone (ryu-camera-table.service).
+[[ ${PUBLIC:-0} == 1 ]] || copy "$WORK/camera/cameras.json" usr/share/ryukaeru/cameras.json
 copy "$WORK/camera/libkaeru-pixels.so" usr/lib/ryukaeru/libkaeru-pixels.so
 for app in "$WORK"/apps/bin/*; do copy "$app" "usr/bin/${app##*/}" 755; done
 for app in "$WORK"/apps/desktop/*.desktop; do copy "$app" "usr/share/applications/${app##*/}"; done

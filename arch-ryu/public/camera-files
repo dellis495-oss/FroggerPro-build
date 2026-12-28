@@ -1,0 +1,5 @@
+# Kaeru Camera reads its sensor settings from these on the first start.
+vendor lib64/camera/com.qti.sensormodule.FroggerPro_shinetech_imx896_wide.bin var/lib/ryu-camera/com.qti.sensormodule.FroggerPro_shinetech_imx896_wide.bin
+vendor lib64/camera/com.qti.sensormodule.FroggerPro_qtech_imx355_uw.bin var/lib/ryu-camera/com.qti.sensormodule.FroggerPro_qtech_imx355_uw.bin
+vendor lib64/camera/com.qti.sensormodule.FroggerPro_qtech_s5kjn5_tele.bin var/lib/ryu-camera/com.qti.sensormodule.FroggerPro_qtech_s5kjn5_tele.bin
+vendor lib64/camera/com.qti.sensormodule.FroggerPro_qtech_s5kkd1_front.bin var/lib/ryu-camera/com.qti.sensormodule.FroggerPro_qtech_s5kkd1_front.bin

@@ -1,0 +1,13 @@
+[Unit]
+Description=Make Kaeru Camera's sensor table from this phone's own vendor files
+ConditionPathExists=!/usr/share/ryukaeru/cameras.json
+After=ryu-vendor-files.service local-fs.target
+
+[Service]
+Type=oneshot
+UMask=0022
+ExecStart=/usr/bin/python3 -I /usr/libexec/ryu-export-cameras.py /var/lib/ryu-camera /usr/share/ryukaeru/cameras.json.new
+ExecStart=/usr/bin/mv /usr/share/ryukaeru/cameras.json.new /usr/share/ryukaeru/cameras.json
+
+[Install]
+WantedBy=multi-user.target

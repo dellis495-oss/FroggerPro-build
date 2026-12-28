@@ -1,15 +1,14 @@
-# RyuKaeru NetHunter Pro for Nothing Phone (4a) Pro (FroggerPro)
+# @TITLE@ for Nothing Phone (4a) Pro (FroggerPro)
 
-Kali NetHunter Pro @DESKTOP@, next to Android (dual boot).
-**Test release.** This exact image has not been confirmed on a phone yet. Read all of this page before you start.
+@BASE@ @DESKTOP@, next to Android (dual boot).
+@STATUS@ Read all of this page before you start.
 
-> **Emergency calls such as 911 or 112 are untested.** Do not rely on this phone for them. Keep
-> another working phone with you.
+> @EMERGENCY@ Keep another working phone with you.
 
 ## Calls and mobile data
 
-* **Calls and mobile data** worked with a physical SIM on our test phone and carrier, with the solo
-  version of this system. Other carriers may differ.
+* **Calls and mobile data** worked with a physical SIM on our test phone and carrier, with
+  @TESTED@. Other carriers may differ.
 * **eSIM** is untested.
 * **SIM changes**: restart the phone after you insert or move a SIM.
 
@@ -62,8 +61,7 @@ that gives `adb root`, run `./install.sh . --verify` from there before the first
 2. Later starts ask for that passphrase, then the lock screen asks for the password from step 6.
 
 * The user is `@USER@`. Servers, SSH included, are off until you start them.
-* The image has the basic NetHunter tools. To add more, use `sudo apt install`, for example
-  `kali-linux-default` (many GB, use Wi-Fi).
+* @TOOLS@
 
 ## Switch systems
 
@@ -81,8 +79,7 @@ layout. Android then starts as a new phone.
 ## Source
 
 Kernel (GPL-2.0): https://github.com/dellis495-oss/android_kernel_msm-6.6_nothing_sm7750
-at the commit in the kernel version (`PRODUCT.txt`, after `-g`). Kali packages come unmodified from
-https://kali.download/kali and their sources from the same place. Firmware files belong to
-Qualcomm and Nothing.
+at the commit in the kernel version (`PRODUCT.txt`, after `-g`). @SOURCES@
+Firmware files belong to Qualcomm and Nothing.
 
 Only use the security tools on systems you own or have permission to test.

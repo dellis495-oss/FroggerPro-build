@@ -56,7 +56,7 @@ for arg in "$@"; do
         --layout=super|--layout=ryu_linux)
             [[ -z $layout ]] || fail "Choose one --layout"
             layout=${arg#--layout=} ;;
-        --help|-h) echo "Usage: $0 [--plan | --check | --build] [--arch | --debian | --nethunter [--plain] [--public]] [--reuse-android] [--clean] [--layout=ryu_linux|super]"
+        --help|-h) echo "Usage: $0 [--plan | --check | --build] [--arch [--public] | --debian | --nethunter [--plain] [--public]] [--reuse-android] [--clean] [--layout=ryu_linux|super]"
             echo "  --arch    Ryu Arch: Arch Linux ARM + Plasma Mobile (55 GiB ryu_linux layout only)"
             echo "  --plain   stock NetHunter Pro: Kali name, look and user (kali), no RyuKaeru apps or Android switch"
             echo "  --public  safe to share: no login (the installer asks for one), device keys, phone calibration or vendor firmware"
@@ -67,7 +67,7 @@ for arg in "$@"; do
     esac
 done
 (( ! plain )) || [[ $distro == nethunter ]] || fail "--plain needs --nethunter"
-(( ! public )) || [[ $distro == nethunter ]] || fail "--public needs --nethunter"
+(( ! public )) || [[ $distro == nethunter || $distro == arch ]] || fail "--public needs --nethunter or --arch"
 LINUX_USER=ryu
 (( ! plain )) || LINUX_USER=kali
 export LINUX_USER RYU_PLAIN=$plain RYU_PUBLIC=$public
@@ -300,7 +300,7 @@ if (( public )); then
     # Extra private words (one per line) come from the ignored host file, never from git.
     words=()
     [[ ! -r $FB/private-words.local ]] || mapfile -t words < "$FB/private-words.local"
-    python3 "$CFG/public/check-public.py" "$WORK/root.tar" \
+    python3 "$FB/nethunter-ryu/public/check-public.py" "$WORK/root.tar" \
         --proprietary "$TOP/vendor/nothing/FroggerPro/proprietary" --proprietary "$HW/usr/lib/firmware" \
         --proprietary "${SLOTB_HW:-$FB/local-builds/slotb-hw}/etc/acdbdata" \
         --proprietary "${SLOTB_HW:-$FB/local-builds/slotb-hw}/usr/lib/firmware" \

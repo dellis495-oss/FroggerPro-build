@@ -3,6 +3,7 @@
 """Offline tests for the Ryu Arch (Arch Linux ARM / Plasma Mobile) Slot B pipeline."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -771,10 +772,55 @@ esac
             self.assertNotEqual(bad_repo.returncode, 0)
             self.assertIn("SHA256SUMS verification failed", bad_repo.stderr)
 
+    def test_public_image_holds_nothing_private(self):
+        customize = (ARCH / "customize.sh").read_text()
+        for branch in ("sed -i '/^apn=/d'", "usermod -p '!*' root", '"$r/etc/ryu-login-slot"', "ryu-camera-table.service"):
+            self.assertIn(branch, customize)
+        plan = subprocess.run(["bash", str(FB / "combined-build-only.sh"), "--arch", "--public"], capture_output=True, text=True)
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        self.assertIn("Public image: no login", plan.stdout)
+        # Without these links the sensor service finds nothing, and rotation and auto-brightness stay off.
+        for link, target in (("persist", "mnt/vendor/persist"), ("sensors/config", "../vendor/etc/sensors/config"),
+                             ("sensors/registry", "../mnt/vendor/persist/sensors/registry"),
+                             ("sensors/sns_reg.conf", "../vendor/etc/sensors/sns_reg_config")):
+            self.assertIn(f'ln -s {target} "$ssc/{link}"', customize)
+        inputs = (ARCH / "inputs.sh").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            hw, stage = tmp / "hw", tmp / "slotb-hw"
+            for name in ("regulatory.db", "regulatory.db.p7s", "gen80000_zap.mbn", "wlan/qca_cld/x.ini"):
+                (hw / "usr/lib/firmware" / name).parent.mkdir(parents=True, exist_ok=True)
+                (hw / "usr/lib/firmware" / name).write_text("x")
+            (tmp / "calibration").write_text("x")
+            script = inputs[:inputs.index("make_camera() {")].replace('FB=$(dirname "$CFG_DIR")', f'FB="{FB}"')
+            script += '\nprintf "%s\\n" "${files[@]}"\n'
+            env = {**os.environ, "HW": str(hw), "TOP": "/t", "LINUX": "/l", "DEVICE": "/d", "KVER": "k"}
+            for public in ("0", "1"):
+                out = subprocess.run(["bash", "-c", script, "x", str(ARCH)], env={**env, "RYU_PUBLIC": public},
+                                     capture_output=True, text=True, check=True).stdout.splitlines()
+                self.assertEqual("usr/lib/firmware" in out, public == "0")
+                self.assertEqual("usr/lib/firmware/regulatory.db" in out, public == "1")
+        names = (ARCH / "public/camera-files").read_text()
+        export = (ARCH / "camera/export-cameras.py").read_text()
+        for sensor in re.findall(r"'(\w+_(?:wide|uw|tele|front))'", export):
+            self.assertIn(f"var/lib/ryu-camera/com.qti.sensormodule.FroggerPro_{sensor}.bin\n", names)
+        self.assertEqual(names.count("\nvendor "), 4)
+
+    def test_package_downloads_do_not_ship(self):
+        # "pacman -Scc --noconfirm" answers No to clearing the cache; 801 MiB of downloads shipped that way.
+        customize = (ARCH / "customize.sh").read_text()
+        clear = "find /var/cache/pacman/pkg -mindepth 1 -delete\n"
+        self.assertNotIn("pacman -Scc", customize)
+        self.assertEqual(customize.count(clear), 1)
+        self.assertGreater(customize.index(clear), customize.rindex("pacman -S --noconfirm"))
+
     def test_blackarch_repository(self):
         subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=ARCH / "blackarch", check=True)
         customize = (ARCH / "customize.sh").read_text()
         stanza = customize[customize.index("\n[blackarch]\n"):]
+        # A fresh keyring rejects the keyring package unless its signing key is trusted first.
+        self.assertLess(customize.index("pacman-key --lsign-key F9A6E68A711354D84A9B91637533BAFE69A25079"),
+                        customize.index("pacman -U --noconfirm"))
         self.assertTrue(stanza.startswith("\n[blackarch]\nSigLevel = Required DatabaseOptional\nInclude = /etc/pacman.d/blackarch-mirrorlist\n"))
         # Keys first, then the repository, then the first sync; the phone makes its own keyring with both key sets.
         self.assertLess(customize.index("ryukaeru-input/blackarch/"), customize.index("\n[blackarch]\n"))
