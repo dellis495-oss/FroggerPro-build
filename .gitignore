@@ -58,3 +58,5 @@ screenshots/
 
 # 55 GiB grow: sda GPT tables (from the phone; device-specific)
 /dualboot-45g/grow-55g/tables/
+# Cloudflare account details
+.wrangler/

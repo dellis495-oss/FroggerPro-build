@@ -1,6 +1,6 @@
 #!/bin/sh
 # NOT RUN. Writes the pre-built 45 GiB GPT (userdata shrunk, new sda14 "ryu_linux")
-# from backups/ryu-45g-20261217-003383663003343/work/{primary.new,secondary.new}.
+# from backups/ryu-45g-20261217-<serial>/work/{primary.new,secondary.new}.
 #
 # Run ON THE PHONE as root, from a context where userdata is NOT mounted
 # (NetHunter Pro on slot b, or a recovery shell). Usage:
