@@ -5,7 +5,9 @@ import importlib.util
 import subprocess
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("build_solo", Path(__file__).with_name("build-solo.py"))
 solo = importlib.util.module_from_spec(spec)
@@ -29,21 +31,32 @@ class BuildSolo(unittest.TestCase):
             self.assertNotIn("not found", solo.run("debugfs", "-R", f"stat {keep}", img))
             solo.remove_android_switch(img)     # already gone: still fine
 
-    def test_encrypting_images_are_refused(self):
-        """Their startup only looks for a ryu_linux partition, which a solo phone does not have."""
-        with tempfile.TemporaryDirectory() as tmp:
-            img = Path(tmp) / "ryu_linux.img"
-            at = solo.L.ROOT[0] * solo.L.BLOCK
-            for blocks, refused in ((solo.L.ROOT_FS_BLOCKS, True), (solo.L.ROOT_BLOCKS, False)):
-                with img.open("wb") as f:
-                    f.truncate(at + 8192)
-                    f.seek(at + 1024 + 4)
-                    f.write(blocks.to_bytes(4, "little"))
-                if refused:
-                    with self.assertRaisesRegex((SystemExit, ValueError), "encrypt"):
-                        solo.refuse_encrypting(img)
+    def test_old_startup_is_refused(self):
+        """Images from before early boot learned about userdata would stop on a solo phone."""
+        def fake(*cmd, **_):
+            out = Path(cmd[-1])
+            subprocess.run(["lz4", "-lqf", "-", out / "vendor_ramdisk00"], input=payload, check=True)
+        lib = Path(__file__).resolve().parents[1] / "slotb-crypt/lib.sh"
+        for payload, ok in ((lib.read_bytes(), True), (b"\nPART_NAME=ryu_linux\n", False)):
+            with mock.patch.object(solo, "run", fake):
+                if ok:
+                    solo.require_solo_startup("x")
                 else:
-                    solo.refuse_encrypting(img)
+                    with self.assertRaisesRegex(SystemExit, "does not support solo"):
+                        solo.require_solo_startup("x")
+
+    def test_geometry_leaves_room_for_the_luks_header(self):
+        names = "DISK_BLOCKS", "DISK_BYTES", "ROOT", "ROOT_BLOCKS", "ROOT_FS_BLOCKS"
+        saved = {n: getattr(solo.L, n) for n in names}
+        try:
+            solo.set_geometry(solo.SOLO_BLOCKS)
+            self.assertFalse(solo.L.has_shared())
+            self.assertEqual((solo.L.ROOT_BLOCKS - solo.L.ROOT_FS_BLOCKS) * solo.L.BLOCK, 32 * 2**20)
+            start, _ = solo.L.gpt_tables(solo.L.DISK_GUID)
+            self.assertIn(uuid.UUID(solo.L.ROOT_GUID).bytes_le, start)
+        finally:
+            for n, v in saved.items():
+                setattr(solo.L, n, v)
 
     def test_product_name(self):
         with tempfile.TemporaryDirectory() as tmp:

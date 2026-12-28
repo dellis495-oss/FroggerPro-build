@@ -6,15 +6,15 @@
   build-solo.py BUNDLE OUT            print the plan
   build-solo.py BUNDLE OUT --build    write OUT (must not exist). Never touches a phone.
 
-The initramfs looks for a nested GPT in `userdata` before anything else, and finds the
-filesystems by UUID. So the phone's partition table stays as Nothing shipped it, the signed
+On a phone without a `ryu_linux` partition, early boot (slotb-crypt/lib.sh) looks for the nested GPT
+in `userdata` and encrypts the root there on the first start. So the phone's partition table stays as Nothing shipped it, the signed
 boot images are reused unchanged, and `fastboot -w` gives userdata back to Android.
 """
 import os
 import shutil
 import subprocess
 import sys
-import uuid
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -25,6 +25,7 @@ CHUNK_BLOCKS = L.CHUNK // L.BLOCK
 SOLO_BLOCKS = USERDATA_BLOCKS // CHUNK_BLOCKS * CHUNK_BLOCKS   # whole 64 MiB chunks
 BOOT_IMAGES = ("boot", "init_boot", "vendor_boot", "dtbo", "pvmfw", "recovery",
                "vbmeta", "vbmeta_system", "vbmeta_vendor")
+SOLO_STARTUP = b"\nSOLO_NAME=userdata "    # slotb-crypt/lib.sh
 ANDROID_SWITCH = (                             # would boot an empty slot a
     "/usr/libexec/froggerpro-switch-android",
     "/usr/bin/ryu-android-confirm",
@@ -64,15 +65,15 @@ def remove_android_switch(root):
         L.require("not found" in run("debugfs", "-R", f"stat {path}", root), f"{path} still present")
 
 
-def refuse_encrypting(raw):
-    """Images whose root leaves room for a LUKS2 header start by encrypting the ryu_linux partition.
-
-    A solo phone keeps Linux in userdata, so that startup would never find it.
-    """
-    with raw.open("rb") as f:
-        f.seek(L.ROOT[0] * L.BLOCK + 1024 + 4)
-        blocks = int.from_bytes(f.read(4), "little")
-    L.require(blocks > L.ROOT_FS_BLOCKS, "this image encrypts itself on first start, which solo phones do not support yet")
+def require_solo_startup(vendor_boot):
+    """Early boot must know that Linux can live in userdata; older images only look for ryu_linux."""
+    tool = Path(__file__).resolve().parents[2] / "out/host/linux-x86/bin/unpack_bootimg"
+    with tempfile.TemporaryDirectory() as tmp:
+        run(tool, "--boot_img", vendor_boot, "--out", tmp)
+        packed = sorted(Path(tmp).glob("vendor_ramdisk[0-9]*"))
+        L.require(len(packed) == 1, "expected one vendor ramdisk")
+        data = subprocess.run(["lz4", "-dc", packed[0]], check=True, stdout=subprocess.PIPE).stdout
+    L.require(SOLO_STARTUP in data, "the startup in this image does not support solo phones; build it again")
 
 
 def product(src):
@@ -86,6 +87,7 @@ def set_geometry(blocks):
     L.DISK_BLOCKS, L.DISK_BYTES = blocks, blocks * L.BLOCK
     L.ROOT = (L.ROOT[0], blocks - 6)
     L.ROOT_BLOCKS = L.ROOT[1] - L.ROOT[0] + 1
+    L.ROOT_FS_BLOCKS = L.ROOT_BLOCKS - L.LUKS_ROOM // L.BLOCK
 
 
 def main(argv):
@@ -103,7 +105,7 @@ def main(argv):
         print("Plan only. Pass --build.")
         return
     L.require(raw.stat().st_size == L.DISK_BYTES, "source image has the wrong size")
-    refuse_encrypting(raw)
+    require_solo_startup(src / "vendor_boot.img")
     old_root, old_len = L.ROOT[0] * L.BLOCK, L.ROOT_BLOCKS * L.BLOCK
     part = out.with_name(out.name + ".partial")
     L.require(not out.exists() and not part.exists(), f"{out} or its .partial exists")
@@ -117,12 +119,12 @@ def main(argv):
     remove_android_switch(root)
     run("e2fsck", "-fy", root, ok=(0, 1))
     os.truncate(root, L.ROOT_BLOCKS * L.BLOCK)
-    run("resize2fs", root, L.ROOT_BLOCKS)
+    run("resize2fs", root, L.ROOT_FS_BLOCKS)       # leaves room for the LUKS2 header
     run("e2fsck", "-fn", root)
     print("root filesystem resized and clean", flush=True)
 
     img = part / "userdata.img"
-    start, end = L.gpt_tables(uuid.uuid5(uuid.NAMESPACE_URL, "froggerpro:ryu_solo"))
+    start, end = L.gpt_tables(L.DISK_GUID)               # early boot finds p2 by this GUID
     with raw.open("rb") as s, root.open("rb") as r, img.open("wb") as d:
         d.truncate(L.DISK_BYTES)
         boot_off = L.BOOT[0] * L.BLOCK

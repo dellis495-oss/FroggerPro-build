@@ -8,6 +8,8 @@
 # Never add set -x or set -a here.
 
 PART_NAME=ryu_linux                                  # GPT name of the 55 GiB partition
+SOLO_NAME=userdata                                   # holds Linux when there is no ryu_linux (solo/)
+TRIES=100                                            # wait_for_device, 0.1 s each
 ROOT_GUID=dcc59e82-fc7e-5d53-99f0-b9864279c7aa       # nested p2, ryu_linux_layout.py ROOT_GUID
 ROOT_ID=2898a9c9-7ad5-4020-9e36-1e75bbb711aa         # the ext4 inside
 MAP=ryu-root
@@ -260,14 +262,19 @@ wait_for_device() {
     n=0
     until block_device "$@"; do
         n=$((n + 1))
-        [ $n -lt 100 ] || return 1
+        [ $n -lt $TRIES ] || return 1
         sleep 0.1
     done
 }
 
-# Sets P2. Filesystem labels and UUIDs play no part.
+# Sets P2. Filesystem labels and UUIDs play no part. A ryu_linux partition always wins, so Linux
+# inside userdata is only used on a phone with the stock partition table. The kernel adds all
+# partitions of a disk together: once userdata is there, ryu_linux needs no long wait.
 find_root() {
-    disk=$(wait_for_device "PARTNAME=$PART_NAME") || return 1
+    [ -z "$(block_device "PARTNAME=$SOLO_NAME")" ] || TRIES=10
+    disk=$(wait_for_device "PARTNAME=$PART_NAME") || disk=
+    TRIES=100
+    [ -n "$disk" ] || disk=$(wait_for_device "PARTNAME=$SOLO_NAME") || return 1
     loop=$(losetup --show -f -P --direct-io=on --sector-size 4096 "$disk") || return 1
     P2=$(wait_for_device "PARTUUID=$ROOT_GUID" "/sys/class/block/${loop##*/}/${loop##*/}p*") || return 1
     log "root: $P2 on $disk"

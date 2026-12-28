@@ -145,6 +145,32 @@ class FlashSolo(unittest.TestCase):
         self.assertIn(b"$6$", image)
         self.assertEqual(self.go().returncode, 0)      # checksums follow the new login
 
+    def test_dual_boot(self):
+        for old in list(self.b.glob("userdata.*")):
+            old.rename(self.b / old.name.replace("userdata", "ryu_linux"))
+        (self.b / "LAYOUT.txt").write_text("ryu_linux\n")
+        (self.b / "SHA256SUMS").write_text(self.sums.replace("userdata", "ryu_linux"))
+        yes, size = "REPLACE LINUX\n", hex(3 * CHUNK)
+        for env, answer in (({}, yes), ({"T_RYU": "0x1000"}, yes), ({"T_RYU": size}, CONFIRM)):
+            with self.subTest(env=env, answer=answer):
+                self.assertNotEqual(self.go("--flash", stdin=answer, **env).returncode, 0)
+                self.assertEqual(self.log.read_text(), "")
+        r = self.go("--flash", stdin=yes, T_RYU=size)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = self.log.read_text().splitlines()
+        self.assertEqual({l.split()[1] for l in lines[:9]}, {f"{n}_b" for n in NAMES})
+        self.assertEqual([" ".join(l.split()[:2]) for l in lines[9:]], ["flash ryu_linux", "set_active b"])
+        # Android's /data may be mounted, and the shared volume (chunk 480 on) is left alone.
+        with (self.b / "ryu_linux.img.chunks").open("a") as f:
+            f.write(f"480 {'1' * 64}\n")
+        name = "ryu_linux.img.chunks"
+        fixed = hashlib.sha256((self.b / name).read_bytes()).hexdigest() + f"  {name}"
+        (self.b / "SHA256SUMS").write_text("\n".join(
+            fixed if l.endswith(name) else l for l in (self.b / "SHA256SUMS").read_text().splitlines()) + "\n")
+        self.disk.write_bytes(b"A" * CHUNK + bytes(CHUNK) + b"C" * CHUNK)
+        r = self.go("--verify", T_MOUNTS="/dev/block/dm-9 /data f2fs rw 0 0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_mounted_userdata(self):
         self.disk.write_bytes(bytes(3 * CHUNK))
         self.assertIn("mounted", self.go("--verify", T_MOUNTS="/dev/block/sda13 /data f2fs rw 0 0").stderr)

@@ -9,6 +9,8 @@
 #   ryukaeru.sh status                      what is built, staged and running right now
 #   ryukaeru.sh build android|all|release   Android OTA | OTA + apps + 55 GiB image | versioned release
 #   ryukaeru.sh image                       55 GiB Linux image for slot B, reusing built Android
+#   ryukaeru.sh repartition                 first dual boot setup: make the 55 GiB Linux partition.
+#                                           ERASES THE PHONE; run "flash both --wipe" straight after
 #   ryukaeru.sh flash A|B|both              android (A), linux (B) or both slots
 #   ryukaeru.sh verify --go                 compare the flashed 55 GiB partition with its image;
 #                                           only between a flash and the first Linux start
@@ -24,8 +26,8 @@
 #   --go              Do it. Needs a terminal, because it asks you to type a phrase.
 #   --clean           build android|all: delete out/ first (full rebuild, many hours).
 #   -j N              build release: parallel jobs (default: half the CPUs).
-#   --linux NAME      image, build all, flash, verify: nethunter (default) or arch.
-#   --bundle DIR      image check, flash, verify: use this slot B image, not the newest one.
+#   --linux NAME      image, build all, repartition, flash, verify: nethunter (default) or arch.
+#   --bundle DIR      image check, repartition, flash, verify: use this slot B image, not the newest one.
 #   --wipe            flash android|both: also erase Android userdata and metadata.
 #   --replace-linux   flash android: go on even if Linux lives inside super and will be erased.
 #   --repair          verify: rewrite only the chunks that differ.
@@ -200,13 +202,15 @@ interactive_menu() {
                 esac ;;
             2)
                 menu_pick "Flash" "Slot A - Android" "Slot B - replace Linux" "Both - replace Linux, keep Android data" \
-                    "Slot A - wipe Android data" "Both - erase Android and Linux data"
+                    "Slot A - wipe Android data" "Both - erase Android and Linux data" \
+                    "First dual boot setup - make the 55 GiB Linux partition (ERASES THE PHONE)"
                 case $choice in
                     1) job=(flash A) ;; 2) job=(flash B) ;; 3) job=(flash both) ;;
                     4) job=(flash A --wipe) ;; 5) job=(flash both --wipe) ;;
+                    6) job=(repartition) ;;
                     0) continue ;;
                 esac
-                if [[ ${job[1]} != A ]]; then menu_bundle || continue; fi ;;
+                if [[ ${job[1]:-} != A ]]; then menu_bundle || continue; fi ;;
             3)
                 menu_pick "Clean" "Clear staged Android files" "Delete Android out/" \
                     "Remove incomplete image runs" "Remove old completed image runs"
@@ -298,7 +302,7 @@ only_for() {
     fail "$option does nothing for '$JOB'"
 }
 case "$JOB" in
-    status|image|verify|stage) ;;
+    status|image|verify|stage|repartition) ;;
     "build android"|"build all"|"build release") ;;
     "flash android"|"flash linux"|"flash both") ;;
     "clean staging"|"clean out"|"clean partial"|"clean images") ;;
@@ -311,8 +315,8 @@ case "$JOB" in
 esac
 only_for --clean "$CLEAN" "build android" "build all"
 only_for -j "$JOBS" "build release"
-only_for --bundle "$BUNDLE" image "flash android" "flash linux" "flash both" verify
-only_for --linux "$LINUX_SET" image "build all" "flash android" "flash linux" "flash both" verify
+only_for --bundle "$BUNDLE" image repartition "flash android" "flash linux" "flash both" verify
+only_for --linux "$LINUX_SET" image repartition "build all" "flash android" "flash linux" "flash both" verify
 only_for --wipe "$WIPE" "flash android" "flash both"
 only_for --replace-linux "$REPLACE_LINUX" "flash android"
 only_for --repair "$REPAIR" verify
@@ -353,7 +357,7 @@ fi
 #   here   this checkout only
 case "$JOB" in
     "build release"|"clean staging"|"clean out"|publish*) AREA=layer ;;
-    image|stage|"build android"|"build all"|"flash android"|"flash both") AREA=both ;;
+    image|stage|repartition|"build android"|"build all"|"flash android"|"flash both") AREA=both ;;
     *) AREA=here ;;
 esac
 [[ -n $ROM_LOWER ]] || AREA=here
@@ -371,7 +375,7 @@ if [[ $EUID == 0 ]]; then
     if [[ -z ${RYUKAERU_LAYER:-} ]]; then
         mountpoint -q "$ROM_LOWER" || fail "The project drive is not mounted at $ROM_LOWER. Unlock it first."
         # Started out here, or the adb server would keep the layer and its lock alive.
-        [[ $CMD != flash || $GO == 0 ]] || as_owner adb start-server || fail "adb did not start"
+        [[ ( $CMD != flash && $CMD != repartition ) || $GO == 0 ]] || as_owner adb start-server || fail "adb did not start"
         exec env RYUKAERU_LAYER=1 unshare --mount --propagation private bash "$SELF" "${ARGS[@]}"
     fi
     mkdir -p "$ROM_MOUNT"
@@ -702,6 +706,7 @@ prepare_linux_flash() {
 }
 verify_steps() {
     echo "1. Start Android:   fastboot${SERIAL:+ -s $SERIAL} reboot"
+    echo "   Finish setup, turn on USB debugging, and allow root for Shell in KernelSU."
     echo "2. Check the image: $SELF verify --go --bundle \"$BUNDLE\""
     echo "   This bootloader has dropped parts of large images before, so do not skip it."
     echo "3. Switch to Linux once the check passes."
@@ -757,7 +762,7 @@ flash_linux() {
     echo "This restarts the phone into the bootloader if Android is running."
     confirm "FLASH LINUX"
     enter_fastboot
-    linux_partition_ok || fail "The phone has no $(gib "$bytes") ryu_linux partition. Repartition first: dualboot-45g/grow-55g/README.md"
+    linux_partition_ok || fail "The phone has no $(gib "$bytes") ryu_linux partition. Make it first: $(basename "$SELF") repartition"
     # Before any write, so an interrupted flash still starts Android.
     select_slot_a || fail "Could not make slot A active. Nothing was written."
     for part in "${SLOT_B[@]}"; do fb flash "${part}_b" "$BUNDLE/$part.img" || slot_b_incomplete; done
@@ -785,6 +790,108 @@ flash_both() {
     confirm "$( ((WIPE)) && echo 'FLASH BOTH AND WIPE' || echo 'FLASH BOTH')"
     "$FB/flash-dualboot-clean.sh" "${args[@]}" --flash
     [[ $(bundle_layout) != ryu_linux ]] || { say "Next"; verify_steps; }
+}
+
+# ---------------------------------------------------------------- 55 GiB partition
+# sda, in 4 KiB blocks. repartition-55g.sh checks the disk size again on the phone.
+SDA_BLOCKS=61390848
+STOCK_USERDATA=241153290240   # sda13 2515528-61390842, the layout Nothing ships
+SMALL_USERDATA=182096461824   # sda13 2515528-46972671, next to ryu_linux
+rec() { "$ADB" -s "$SERIAL" "$@" </dev/null; }
+wait_recovery() {
+    for _ in $(seq 1 60); do
+        [[ $(rec get-state 2>/dev/null) != recovery ]] || return 0
+        sleep 1
+    done
+    return 1
+}
+save_table() {   # DIR NAME: copy the phone's live partition table to the PC
+    rec exec-out "dd if=/dev/block/sda bs=4096 count=6 2>/dev/null" > "$1/primary.$2" &&
+        rec exec-out "dd if=/dev/block/sda bs=4096 skip=$((SDA_BLOCKS - 5)) count=5 2>/dev/null" > "$1/secondary.$2"
+}
+same_table() { cmp -s "$1/primary.$2" "$1/primary.$3" && cmp -s "$1/secondary.$2" "$1/secondary.$3"; }
+partition_bytes() {
+    local size
+    size=$(getvar "partition-size:$1")
+    [[ $size =~ ^(0[xX][0-9a-fA-F]{1,15}|[1-9][0-9]{0,17})$ ]] || size=0
+    echo $((size))
+}
+flash_after_repartition() { echo "$SELF flash both --wipe --go --bundle \"$BUNDLE\""; }
+
+do_repartition() {
+    local tools=$FB/dualboot-45g/grow-55g keep file
+    prepare_linux_flash
+    say "Plan: make the 55 GiB Linux partition for dual boot"
+    echo "ERASES THE PHONE: Android data, and Linux if it was installed as Solo. Back up first."
+    echo "Now:    userdata 224.59 GiB, no Linux partition (checked on the phone before any write)"
+    echo "After:  userdata 169.59 GiB, ryu_linux 55 GiB"
+    echo "Steps:  1. bootloader: check the phone, make slot A active"
+    echo "        2. slot A recovery: save the live partition table under $TOOLS/backups/"
+    echo "        3. build the new table from that copy, write it, read it back"
+    echo "        4. bootloader: check both sizes, then erase and format userdata"
+    echo "Then:   $(flash_after_repartition)"
+    echo "Keep the phone charged and the cable still. Android does not start until that flash is done."
+    for file in make-gpt.py make-gpt-stock.py repartition-55g.sh; do
+        [[ -f $tools/$file ]] || fail "Missing $tools/$file"
+    done
+    say "Checking the images that go on afterwards"
+    "$FB/flash-dualboot-clean.sh" "--$LINUX_OS" --ryu-dir "$BUNDLE" --check
+    dry_run_end
+    confirm "ERASE THE PHONE AND REPARTITION IT"
+
+    enter_fastboot
+    if linux_partition_ok; then
+        say "This phone already has the 55 GiB Linux partition. Nothing was changed."
+        echo "Next: $(flash_after_repartition)"
+        return
+    fi
+    [[ $(getvar partition-size:ryu_linux) != [0-9]* ]] || fail "ryu_linux exists with another size. Nothing was changed."
+    [[ $(partition_bytes userdata) == "$STOCK_USERDATA" ]] ||
+        fail "userdata is not the stock size, so this table is unknown. Nothing was changed."
+    [[ $(getvar battery-soc-ok) != no ]] || fail "The battery is too low. Charge the phone first. Nothing was changed."
+    # Slot B has no recovery of its own while Linux is on it.
+    select_slot_a || fail "Could not make slot A active. The partition table was not changed."
+    echo "Restarting into recovery"
+    fb reboot recovery || fail "Could not start recovery. The partition table was not changed."
+    wait_recovery || fail "Recovery did not appear over adb. The partition table was not changed."
+    rec root >/dev/null 2>&1 || true
+    sleep 2
+    wait_recovery || fail "Recovery did not come back. The partition table was not changed."
+    [[ $(rec shell id -u | tr -d '\r') == 0 ]] || fail "Recovery gave no root over adb. The partition table was not changed."
+    [[ $(rec shell readlink -f /dev/block/by-name/userdata | tr -d '\r') == /dev/block/sda13 ]] ||
+        fail "userdata is not sda13. The partition table was not changed."
+    rec shell 'sync; umount /data/user/0; umount /data' >/dev/null 2>&1 || true
+
+    # Built from the live table: saved copies go stale, because the slot flags in it change.
+    keep=$TOOLS/backups/repartition-$(date +%Y%m%d-%H%M%S)
+    (umask 077; mkdir -p "$TOOLS/backups"; mkdir "$keep") || fail "Cannot create $keep"
+    save_table "$keep" old || fail "Could not read the partition table. Nothing was changed."
+    python3 -B "$tools/make-gpt-stock.py" "$keep/primary.old" "$keep/secondary.old" "$keep/primary.new" "$keep/secondary.new" ||
+        fail "Refusing this partition table. Nothing was changed."
+    (cd "$keep" && sha256sum primary.old secondary.old primary.new secondary.new > SHA256SUMS)
+    echo "Saved the old and new tables in $keep"
+    rec shell 'rm -rf /tmp/ryu-gpt && mkdir /tmp/ryu-gpt' || fail "Cannot use /tmp in recovery. The partition table was not changed."
+    for file in "$keep"/{primary,secondary}.{old,new} "$keep/SHA256SUMS" "$tools/repartition-55g.sh"; do
+        rec push "$file" /tmp/ryu-gpt/ >/dev/null || fail "Copy to the phone failed. The partition table was not changed."
+    done
+    say "Writing the partition table. Do not unplug the phone."
+    # Judged by reading the table back, not by this exit status: the cable may drop after the write.
+    rec shell 'cd /tmp/ryu-gpt && sha256sum -c SHA256SUMS >/dev/null && TMPDIR=/tmp sh repartition-55g.sh primary.new secondary.new primary.old secondary.old --yes' || true
+    rec shell 'echo 3 > /proc/sys/vm/drop_caches' >/dev/null 2>&1 || true
+    if ! save_table "$keep" live || ! same_table "$keep" live new; then
+        ! same_table "$keep" live old || fail "The table was not written and the phone still has the old one. To start slot B again: fastboot set_active b"
+        fail "The table on the phone could not be confirmed. LEAVE THE PHONE ON in recovery. The old table is in $keep"
+    fi
+    echo "Read back: the phone has the new table"
+
+    enter_fastboot
+    linux_partition_ok && [[ $(partition_bytes userdata) == "$SMALL_USERDATA" ]] ||
+        fail "The bootloader does not show the new sizes. Do not flash. The old table is in $keep"
+    # The erase also removes a Solo Linux table inside userdata.
+    { fb erase userdata && fb -w; } ||
+        fail "The partition is ready but userdata was not formatted. Continue with: $(flash_after_repartition)"
+    say "The 55 GiB Linux partition is ready. The phone is empty and in the bootloader."
+    echo "Next: $(flash_after_repartition)"
 }
 
 # One phone for every check here and for verify-ryu-linux.sh, which follows ANDROID_SERIAL.

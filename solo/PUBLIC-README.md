@@ -1,16 +1,16 @@
 # RyuKaeru NetHunter Pro for Nothing Phone (4a) Pro (FroggerPro)
 
-Kali NetHunter Pro with the Phosh phone desktop, running as the only system on the phone.
-This is an early build. Read all of this page before you start.
+Kali NetHunter Pro @DESKTOP@, running as the only system on the phone.
+**Test release.** This exact image has not been confirmed on a phone yet. Read all of this page before you start.
 
-> **Phone calls do not work, and that includes emergency calls such as 911 or 112.** Do not use
-> this as your only phone. Keep another working phone with you.
+> **Emergency calls such as 911 or 112 are untested.** Do not rely on this phone for them. Keep
+> another working phone with you.
 
-## What does not work yet
+## Calls and mobile data
 
-* **Calls**: they stay on "Calling" and never connect. Carriers that carry calls over LTE need
-  VoLTE, which this system does not have yet. Expect incoming calls to fail too.
-* **Mobile data**: the switch in Settings does not work on this phone's modem. Use Wi-Fi.
+* **Calls and mobile data** worked with a physical SIM on our test phone and carrier. Other
+  carriers may differ.
+* **eSIM** is untested.
 * **SIM changes**: restart the phone after you insert or move a SIM.
 
 ## What it does to your phone
@@ -18,11 +18,14 @@ This is an early build. Read all of this page before you start.
 * **Erases every app, photo and file on the phone.** Back up first.
 * Writes the start-up images of slot B and the `userdata` partition. Slot A, `super` and the
   partition table are not touched, so the stock system stays in slot A.
-* The Linux system is **not encrypted**. Anyone who has the phone can read its files.
+* The first start **encrypts Linux** with a passphrase you choose on the phone (at least 12
+  characters). Nobody can recover a forgotten one. The image itself holds no key or passphrase.
 
 ## You need
 
-* A Nothing Phone (4a) Pro with an **unlocked bootloader** and its original partition table.
+* A Nothing Phone (4a) Pro with an **unlocked bootloader** and its original partition table. If you
+  made the dual boot partition before, `./repartition.sh --undo` restores the original layout and
+  erases the phone.
 * A Linux computer with `fastboot`, `adb`, `python3` and `openssl`.
 * A charged battery and a good USB cable.
 
@@ -44,11 +47,15 @@ This phone's bootloader has sometimes dropped parts of large writes. If slot A h
 that gives `adb root`, run `./install.sh . --verify` from there before the first start, and
 `--repair` if parts differ. Stock recovery cannot do this check.
 
-## After the first start
+## The first start
 
-* The user is `ryu`. Servers, SSH included, are off until you start them.
-* The image has the basic NetHunter tools. For the full Kali set, open
-  **RyuHeart > Packages > Install everything** (about 10 GB to download, 42 GB free space needed).
+1. Connect the charger. The phone asks for a **new passphrase**, twice, then encrypts all of Linux.
+   This covers about 224 GB and takes a while. It continues after an interruption.
+2. Later starts ask for that passphrase, then the lock screen asks for the password from step 5.
+
+* The user is `@USER@`. Servers, SSH included, are off until you start them.
+* The image has the basic NetHunter tools. To add more, use `sudo apt install`, for example
+  `kali-linux-default` (many GB, use Wi-Fi).
 
 ## Go back to Android
 

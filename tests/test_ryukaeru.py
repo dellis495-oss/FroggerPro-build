@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 import uuid
+import zlib
 from pathlib import Path
 
 FB = Path(__file__).resolve().parents[1]
@@ -68,6 +69,10 @@ class Ryukaeru(unittest.TestCase):
             path.mkdir(parents=True)
         for name in ("ryukaeru.sh", "dualboot_bundle.py", "ryu_linux_layout.py"):
             shutil.copy2(FB / name, self.fb / name)
+        grow = "dualboot-45g/grow-55g"
+        (self.fb / grow).mkdir(parents=True)
+        for name in ("make-gpt.py", "make-gpt-stock.py", "repartition-55g.sh"):
+            shutil.copy2(FB / grow / name, self.fb / grow / name)
         for name in CHILDREN:
             self.script(self.fb / name, STUB)
         self.script(self.fake / "bin/fastboot", FASTBOOT)
@@ -173,9 +178,9 @@ class Ryukaeru(unittest.TestCase):
                 keys.extend(["1", str(choice), "1", "1", str(choice), "2"])
             else:
                 keys.extend(["1", str(choice)])
-        for choice in range(1, 6):
+        for choice in range(1, 7):
             keys.extend(["2", str(choice)])
-            if choice in (2, 3, 5):
+            if choice in (2, 3, 5, 6):
                 keys.append("1")
         keys.extend("3 1 3 2 3 3 3 4 2 4 1 4 2 4 3 5 2 1 5 3 1 0".split())
         result = self.run_it("menu", "--check", answer="\n".join(keys))
@@ -185,7 +190,7 @@ class Ryukaeru(unittest.TestCase):
         for route in ("build all --linux nethunter", "build all --linux arch",
                       "build all --clean --linux nethunter", "build all --clean --linux arch",
                       "build android", "build release", "image --check",
-                      "flash A", "flash B", "flash both", "clean staging", "clean out",
+                      "flash A", "flash B", "flash both", "repartition --bundle", "clean staging", "clean out",
                       "clean partial", "clean images --keep 2", "publish rom", "publish apps",
                       "stage", "verify --repair"):
             self.assertIn("ryukaeru.sh " + route, result.stdout)
@@ -308,6 +313,7 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         self.release("1.0.6", "new", "1.0.5", "old")
         for args in (["status"], ["build", "android"], ["build", "all"], ["build", "release"], ["image"],
                      ["flash", "android"], ["flash", "linux"], ["flash", "both"], ["flash", "both", "--wipe"],
+                     ["repartition"],
                      ["clean", "staging"], ["clean", "out"], ["clean", "partial"], ["clean", "images"],
                      ["verify"], ["verify", "--repair"], ["publish", "rom"], ["publish", "apps"]):
             result = self.run_it(*args)
@@ -342,7 +348,7 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
     def test_go_needs_a_terminal_and_the_phrase(self):
         self.bundle("A")
         for args in (["build", "all"], ["image"], ["flash", "android"], ["flash", "linux"], ["flash", "both"],
-                     ["clean", "out"]):
+                     ["clean", "out"], ["repartition"]):
             self.assertIn("needs a terminal", self.run_it(*args, "--go").stdout)
             self.assertIn("Not confirmed", self.run_it(*args, "--go", answer="yes").stdout)
         self.assertEqual(self.writes(), [])
@@ -803,9 +809,149 @@ esac
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("refusing to overwrite", bad.stdout)
 
+    def stock_phone(self):
+        """A stand-in phone with a stock partition table on a sparse disk. The real scripts run on it."""
+        lbas, size = 61390848, 32 * 128
+        entries = bytearray(4 * 4096)
+        for n in range(1, 14):
+            first, last, name = (2515528, 61390842, "userdata") if n == 13 else (n * 8, n * 8 + 7, f"p{n}")
+            struct.pack_into("<16s16sQQQ72s", entries, (n - 1) * 128, b"T" * 16, bytes([n]) * 16, first, last,
+                             n << 48, name.encode("utf-16le"))
+        crc = zlib.crc32(entries[:size])
+
+        def header(cur, bak, table):
+            h = bytearray(struct.pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 0x10000, 92, 0, 0, cur, bak, 6, lbas - 6,
+                                      b"D" * 16, table, 32, 128, crc))
+            struct.pack_into("<I", h, 16, zlib.crc32(h))
+            return bytes(h).ljust(4096, b"\0")
+        self.old = (bytes(4096) + header(1, lbas - 1, 2) + entries, bytes(entries) + header(lbas - 1, 1, lbas - 5))
+        with (self.fake / "disk").open("wb") as disk:
+            disk.truncate(lbas * 4096)
+            disk.write(self.old[0])
+            disk.seek((lbas - 5) * 4096)
+            disk.write(self.old[1])
+        self.state(mode="fastboot", slot="b", mounts="none / rootfs\n")
+        self.script(self.fake / "bin/fastboot", """#!/usr/bin/env bash
+mode=$(<"$FAKE/mode")
+if [[ $1 == devices ]]; then [[ $mode != fastboot ]] || echo "SER1 fastboot"; exit 0; fi
+shift 2
+echo "fastboot $*" >> "$FAKE/calls"
+[[ $mode == fastboot ]] || exit 1
+size() { python3 -I - "$FAKE/disk" "$1" <<'PY'
+import struct, sys
+with open(sys.argv[1], "rb") as f:
+    f.seek(8192 + (int(sys.argv[2]) - 1) * 128 + 32)
+    first, last = struct.unpack("<QQ", f.read(16))
+print(hex((last - first + 1) * 4096) if last else "")
+PY
+}
+case "$*" in
+    "getvar product") echo "product: FroggerPro" >&2 ;;
+    "getvar unlocked") echo "unlocked: yes" >&2 ;;
+    "getvar battery-soc-ok") echo "battery-soc-ok: $(cat "$FAKE/battery" 2>/dev/null || echo yes)" >&2 ;;
+    "getvar current-slot") echo "current-slot: $(<"$FAKE/slot")" >&2 ;;
+    "getvar partition-size:userdata") echo "partition-size:userdata:  $(size 13)" >&2 ;;
+    "getvar partition-size:ryu_linux") s=$(size 14)
+        if [[ -n $s ]]; then echo "partition-size:ryu_linux:  $s" >&2
+        else echo "getvar:partition-size:ryu_linux FAILED (remote: 'GetVar Variable Not found')" >&2; exit 1; fi ;;
+    "set_active a") echo a > "$FAKE/slot" ;;
+    "reboot recovery") echo recovery > "$FAKE/mode" ;;
+esac
+""")
+        self.script(self.fake / "bin/blockdev", f"#!/bin/sh\n[ $1 = --getsz ] && echo {lbas * 8}\n")
+        self.script(self.fake / "bin/sgdisk", "#!/bin/sh\n")
+        self.script(self.fake / "bin/adb", """#!/usr/bin/env bash
+mode=$(<"$FAKE/mode")
+[[ $1 != -s ]] || shift 2
+[[ $mode == recovery ]] || exit 1
+case "$1" in
+    get-state) echo recovery; exit ;;
+    get-serialno) echo SER1; exit ;;
+    root) exit ;;
+    reboot) echo fastboot > "$FAKE/mode"; exit ;;
+esac
+echo "adb $*" >> "$FAKE/calls"
+here() { local t=${1//\\/tmp\\/ryu-gpt/$FAKE/gpt}; echo "${t//\\/dev\\/block\\/sda/$FAKE/disk}"; }
+case "$1 ${2:-}" in
+    push*) cp "$2" "$(here "$3")" ;;
+    "shell id") echo 0 ;;
+    "shell readlink") echo /dev/block/sda13 ;;
+    "shell getprop") echo FroggerPro ;;
+    "shell sync"*|"shell echo"*) ;;
+    *) command=$(here "${*:2}")
+       [[ $command != *repartition-55g* || ! -f $FAKE/cut ]] || exit 1
+       SDA_DISK=$FAKE/disk SDA_MOUNTS=$FAKE/mounts SDA_HOLDERS=$FAKE/none \
+           sh -c "${command//TMPDIR=\\/tmp/TMPDIR=$FAKE}" ;;
+esac
+""")
+
+    def table(self):
+        with (self.fake / "disk").open("rb") as disk:
+            primary = disk.read(6 * 4096)
+            disk.seek((61390848 - 5) * 4096)
+            return primary, disk.read()
+
+    def test_repartition_writes_the_table_then_formats(self):
+        path = self.bundle("A")
+        self.stock_phone()
+        result = self.run_it("repartition", "--go", answer="y")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        primary, secondary = self.table()
+        self.assertEqual(struct.unpack_from("<QQ", primary, 8192 + 12 * 128 + 32), (2515528, 46972671))
+        self.assertEqual(struct.unpack_from("<QQ", primary, 8192 + 13 * 128 + 32), (46972672, 61390591))
+        self.assertEqual(primary[8192:], secondary[:16384])
+        self.assertEqual(primary[8192:8192 + 12 * 128], self.old[0][8192:8192 + 12 * 128])
+        self.assertEqual(self.writes(), ["fastboot set_active a", "fastboot reboot recovery",
+                                         "fastboot erase userdata", "fastboot -w"])
+        self.assertIn(f"flash-dualboot-clean.sh --nethunter --ryu-dir {path} --check", self.calls())
+        self.assertNotIn("--flash", " ".join(self.calls()))
+        [saved] = (self.fb / "backups").glob("repartition-*")
+        self.assertEqual((saved / "primary.old").read_bytes(), self.old[0])
+        self.assertEqual((saved / "secondary.old").read_bytes(), self.old[1])
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o700)
+        # A second run finds the partition and leaves the phone alone.
+        (self.fake / "calls").unlink()
+        again = self.run_it("repartition", "--go", answer="y")
+        self.assertEqual(again.returncode, 0, again.stdout)
+        self.assertIn("already has", again.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_repartition_stops_without_erasing(self):
+        self.bundle("A")
+        self.stock_phone()
+        for state, message in (({"cut": "x"}, "still has the old one"),
+                               ({"mounts": "/dev/block/sda13 /data f2fs\n"}, "still has the old one"),
+                               ({"battery": "no"}, "battery is too low")):
+            with self.subTest(state):
+                self.state(mode="fastboot", mounts="none / rootfs\n")
+                (self.fake / "cut").unlink(missing_ok=True)
+                self.state(**state)
+                result = self.run_it("repartition", "--go", answer="y")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(message, result.stdout)
+                self.assertEqual(self.table(), self.old)
+                self.assertFalse({"fastboot erase userdata", "fastboot -w"} & set(self.writes()))
+                shutil.rmtree(self.fb / "backups", ignore_errors=True)
+
+    def test_repartition_refuses_unknown_table_and_failed_image_check(self):
+        self.bundle("A")
+        self.stock_phone()
+        with (self.fake / "disk").open("r+b") as disk:   # userdata one block short
+            disk.seek(8192 + 12 * 128 + 40)
+            disk.write(struct.pack("<Q", 61390841))
+        before = self.table()
+        self.assertIn("not the stock size", self.run_it("repartition", "--go", answer="y").stdout)
+        self.assertEqual(self.table(), before)
+        self.assertEqual(self.writes(), [])
+        self.script(self.fb / "flash-dualboot-clean.sh", "#!/bin/sh\nexit 1\n")
+        (self.fake / "calls").unlink()
+        self.assertNotEqual(self.run_it("repartition", "--go", answer="y").returncode, 0)
+        self.assertEqual(self.calls(), [])
+
     def test_misplaced_options_stop(self):
         for args in (["flash"], ["flash", "linux", "--wipe"], ["publish", "rom", "--clean"], ["status", "--go"],
-                     ["clean", "images", "--keep", "0"], ["build", "all", "extra"], ["nonsense"]):
+                     ["clean", "images", "--keep", "0"], ["build", "all", "extra"], ["nonsense"],
+                     ["repartition", "--wipe"], ["repartition", "all"]):
             self.assertNotEqual(self.run_it(*args).returncode, 0, args)
         self.assertEqual(self.calls(), [])
 
