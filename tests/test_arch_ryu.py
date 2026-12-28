@@ -102,7 +102,7 @@ class RyuArchTests(unittest.TestCase):
         hook = (FB / "arch-ryu/customize.sh").read_text()
         part = hook[hook.index("# Kaeru apps: Files"):hook.index("# Loading screen. Set in")]
         packages = (FB / "arch-ryu/packages").read_text().split("\n")
-        for name in ("python-cryptography", "qrencode", "zxing-cpp", "ffmpeg"):
+        for name in ("plasma5support", "python-cryptography", "qrencode", "zxing-cpp", "ffmpeg"):
             self.assertIn(name, packages)
         with tempfile.TemporaryDirectory() as tmp:
             work, root = Path(tmp, "work"), Path(tmp, "root")
@@ -115,8 +115,17 @@ class RyuArchTests(unittest.TestCase):
             launchers = root / "usr/share/applications"
             launchers.mkdir(parents=True)
             (launchers / "designer.desktop").write_text("[Desktop Entry]\nName=Designer\n[Desktop Action x]\nName=y\n")
+            qml = root / "usr/lib/qt6/qml/org/kde"
+            for module in ("kirigami", "plasma/components", "plasma/core", "plasma/plasmoid", "plasma/private/mobileshell/state",
+                           "plasma/private/mobileshell/quicksettingsplugin"):
+                (qml / module).mkdir(parents=True)
             script = 'set -euo pipefail\ncopy() { install -D -m "${3:-644}" "$1" "$r/$2"; }\n' + part
-            subprocess.run(["bash", "-c", script], env={**os.environ, "WORK": str(work), "r": str(root)}, check=True)
+            env = {**os.environ, "WORK": str(work), "r": str(root)}
+            missing = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("need org.kde.plasma.plasma5support", missing.stderr)
+            (qml / "plasma/plasma5support").mkdir()
+            subprocess.run(["bash", "-c", script], env=env, check=True)
             for app in ("kaeru-files", "kaeru-assistant", "kaeru-privacy", "kaeru-qr", "kaeru-camera"):
                 self.assertTrue(os.access(root / "usr/bin" / app, os.X_OK), app)
                 launcher = (launchers / f"org.froggerpro.{app.replace('-', '')}.desktop").read_text()

@@ -501,6 +501,10 @@ copy "$WORK/look/plasma/ryuheart-status" usr/libexec/ryuheart-status 755
 (cd "$WORK/look/plasma" && find quicksettings plasmoids -type f) | while read -r part; do
     copy "$WORK/look/plasma/$part" "usr/share/plasma/$part"
 done
+# A missing module shows up only on the phone, as an empty widget or button.
+grep -rhoE '^import org\.kde\.[A-Za-z0-9_.]+' "$WORK/look/plasma" | cut -d' ' -f2 | sort -u | while read -r module; do
+    [[ -d $r/usr/lib/qt6/qml/${module//.//} ]] || { echo "The RyuHeart Plasma parts need $module" >&2; exit 1; }
+done
 # Loading screen. Set in the user's own files: it shows before ryu-look can run.
 splash=usr/share/plasma/look-and-feel/org.froggerpro.ryuarch
 copy "$WORK/look/org.froggerpro.ryuarch/metadata.json" "$splash/metadata.json"
