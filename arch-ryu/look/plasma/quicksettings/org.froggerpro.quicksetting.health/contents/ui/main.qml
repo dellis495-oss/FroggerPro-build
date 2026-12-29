@@ -9,7 +9,7 @@ import org.kde.plasma.private.mobileshell.state as MobileShellState
 
 QS.QuickSetting {
     text: "Device Health"
-    status: "Tap to open"
+    status: "Live telemetry"
     icon: "/usr/share/ryukaeru/icons/kaeru-heart.svg"
     enabled: false
 

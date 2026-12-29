@@ -8,9 +8,9 @@ import org.kde.plasma.private.mobileshell.quicksettingsplugin as QS
 import org.kde.plasma.private.mobileshell.state as MobileShellState
 
 QS.QuickSetting {
-    text: "RyuHeart Terminal"
-    status: "Tap to open"
-    icon: "/usr/share/ryukaeru/icons/kaeru-heart.svg"
+    text: "Terminal"
+    status: "Open console"
+    icon: "/usr/share/ryukaeru/icons/utilities-terminal.svg"
     enabled: false
 
     function toggle() {

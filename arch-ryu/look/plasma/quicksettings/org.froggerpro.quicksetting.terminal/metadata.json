@@ -7,10 +7,10 @@
             }
         ],
         "Description": "RyuHeart's terminal tabs",
-        "Icon": "/usr/share/ryukaeru/icons/kaeru-heart.svg",
+        "Icon": "/usr/share/ryukaeru/icons/utilities-terminal.svg",
         "Id": "org.froggerpro.quicksetting.terminal",
         "License": "GPL-3.0-only",
-        "Name": "RyuHeart Terminal",
+        "Name": "Terminal",
         "Version": "1.0"
     }
 }

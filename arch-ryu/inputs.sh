@@ -80,7 +80,7 @@ files=(
     -C "$CFG_DIR" brand.py customize.sh packages ryu-plasma.service froggerpro-display-setup froggerpro-display-setup.service froggerpro-backlight-kick froggerpro-backlight-kick.service ryu-usb-ncm ryu-usb-ncm.service ryu-usb.nmconnection ryu-wifi-diag ryu-sim-activate ryu-sim-activate.service 95-ryu-arch-display.conf 99-ryu-accel.rules firstboot roles session gpu look blackarch
     -C "$TURNIP" libvulkan_freedreno.so
     -C "$NH_MOBILE" ryu-android-confirm ryukaeru-gtk4.css icons/kaeru-android.svg icons/kaeru-heart.svg icons/kaeru-search.svg icons/kaeru-tools.svg
-    -C "$TOP" device/nothing/FroggerPro/branding/{kaeru-emblem-512.png,kaeru-wallpaper-1260x2800.jpg,icons/mipmap-xxxhdpi/ic_launcher.png}
+    -C "$TOP" device/nothing/FroggerPro/branding/{kaeru-emblem-512.png,kaeru-wallpaper-1260x2800.jpg,icons/mipmap-xxxhdpi/ic_launcher.png} device/nothing/FroggerPro/apps/KaeruCommon/res/font/{barlow_medium.ttf,barlow_bold.ttf}
     -C "$LINUX" ryu-linux-base/{install.sh,apps/ryu-control.py,apps/ryuheart_core.py,apps/kaeru-osint-linux.py,bin,etc,systemd,share}
     -C "$HW" "usr/lib/modules/$KVER" usr/lib/firmware usr/bin/qbootctl usr/lib/ld-musl-aarch64.so.1
     usr/sbin/msm-firmware-loader{,-unpack}.sh usr/lib/systemd/system/msm-firmware-loader{,-unpack}.service

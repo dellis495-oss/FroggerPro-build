@@ -8,8 +8,8 @@ import org.kde.plasma.private.mobileshell.quicksettingsplugin as QS
 import org.kde.plasma.private.mobileshell.state as MobileShellState
 
 QS.QuickSetting {
-    text: "Android"
-    status: "Tap to restart"
+    text: "Boot Android"
+    status: "Confirm restart"
     icon: "/usr/share/ryukaeru/icons/kaeru-android.svg"
     enabled: false
 

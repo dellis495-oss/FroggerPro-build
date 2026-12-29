@@ -16,12 +16,18 @@ for key in Image PreviewImage; do
 done
 kwriteconfig6 --file kscreenlockerrc --group Greeter --key WallpaperPlugin org.kde.image
 gsettings set org.gnome.desktop.interface color-scheme prefer-dark || true
+gsettings set org.gnome.desktop.interface font-name "Barlow Medium 11" || true
 gsettings set org.gnome.desktop.sound theme-name ryu || true
 
 # The shell takes a while to come up on a first start.
 n=0
 while [ "$n" -lt 30 ]; do
     if plasma-apply-wallpaperimage "$art/ryu-home.png" && plasma-apply-colorscheme RyuArch; then
+        kwriteconfig6 --file kdeglobals --group General --key font "Barlow,10,-1,5,500,0,0,0,0,0"
+        kwriteconfig6 --file kdeglobals --group General --key menuFont "Barlow,10,-1,5,500,0,0,0,0,0"
+        kwriteconfig6 --file kdeglobals --group General --key toolBarFont "Barlow,10,-1,5,500,0,0,0,0,0"
+        kwriteconfig6 --file kdeglobals --group General --key taskbarFont "Barlow,10,-1,5,500,0,0,0,0,0"
+        kwriteconfig6 --file kdeglobals --group General --key smallestReadableFont "Barlow,9,-1,5,500,0,0,0,0,0"
         kwriteconfig6 --file kdeglobals --group Icons --key Theme ryu
         "${RYU_LOOK_ICONS:-/usr/lib/plasma-changeicons}" ryu || true
         : > "$marker"

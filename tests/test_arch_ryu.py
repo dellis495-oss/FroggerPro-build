@@ -98,6 +98,14 @@ class RyuArchTests(unittest.TestCase):
         icons = look / "icons/ryu/scalable/apps"
         for name in ("org.gnome.Calls", "sm.puri.Chatty", "utilities-terminal", "kaeru-heart", "kaeru-search", "kaeru-android"):
             self.assertIn("<svg", (icons / f"{name}.svg").read_text())
+        for svg in sorted(icons.glob("*.svg")):
+            self.assertNotIn("<filter", svg.read_text().lower(), svg.name)
+        colors_text = (look / "RyuArch.colors").read_text()
+        self.assertIn("BackgroundNormal=8,8,11", colors_text)
+        self.assertIn("DecorationFocus=46,232,180", colors_text)
+        self.assertIn("barlow_medium.ttf", (FB / "arch-ryu/inputs.sh").read_text())
+        self.assertIn("barlow_bold.ttf", (FB / "arch-ryu/inputs.sh").read_text())
+        self.assertIn("usr/share/fonts/TTF/$font", hook)
 
     def test_kaeru_apps_are_staged(self):
         hook = (FB / "arch-ryu/customize.sh").read_text()
@@ -723,6 +731,8 @@ esac
                 "device/nothing/FroggerPro/branding/kaeru-emblem-512.png",
                 "device/nothing/FroggerPro/branding/kaeru-wallpaper-1260x2800.jpg",
                 "device/nothing/FroggerPro/branding/icons/mipmap-xxxhdpi/ic_launcher.png",
+                "device/nothing/FroggerPro/apps/KaeruCommon/res/font/barlow_medium.ttf",
+                "device/nothing/FroggerPro/apps/KaeruCommon/res/font/barlow_bold.ttf",
             ):
                 p = top / rel
                 p.parent.mkdir(parents=True, exist_ok=True)

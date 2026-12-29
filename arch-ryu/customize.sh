@@ -475,8 +475,12 @@ printf 'LANG=C.UTF-8\n' > "$r/etc/locale.conf"
 # Brand as Ryu Arch (keeps ID=archarm intact).
 python3 "$WORK/brand.py" "$r"
 
-# The Ryu Arch look: colours, home and lock pictures, applied once at each user's first login.
+# The Ryu Arch look: colours, Barlow typography, home and lock pictures, applied once at each user's first login.
 copy "$WORK/look/RyuArch.colors" usr/share/color-schemes/RyuArch.colors
+for font in barlow_medium.ttf barlow_bold.ttf; do
+    copy "$TOP/device/nothing/FroggerPro/apps/KaeruCommon/res/font/$font" "usr/share/fonts/TTF/$font"
+done
+[[ ! -x $r/usr/bin/fc-cache ]] || chroot "$r" /usr/bin/fc-cache -f /usr/share/fonts/TTF >/dev/null 2>&1 || true
 for art in ryu-home.png ryu-lock.png; do
     copy "$WORK/look/$art" "usr/share/backgrounds/ryukaeru/$art"
 done
@@ -489,10 +493,11 @@ copy "$WORK/look/org.sigxcpu.Feedback.service" usr/local/share/dbus-1/services/o
 (cd "$WORK/look/icons" && find ryu -type f) | while read -r icon; do
     copy "$WORK/look/icons/$icon" "usr/share/icons/$icon"
 done
-# These launchers name their icon by full path.
+# These launchers and quick settings name their icon by full path.
 for icon in heart search android; do
     copy "$WORK/look/icons/ryu/scalable/apps/kaeru-$icon.svg" "usr/share/ryukaeru/icons/kaeru-$icon.svg"
 done
+copy "$WORK/look/icons/ryu/scalable/apps/utilities-terminal.svg" usr/share/ryukaeru/icons/utilities-terminal.svg
 # Kaeru apps: Files, Crybaby (kaeru-assistant), Privacy, QR and Camera are shared with Kali.
 sh "$WORK/kaeru-apps/install.sh" "$r"
 # A public image makes this table on the phone (ryu-camera-table.service).
