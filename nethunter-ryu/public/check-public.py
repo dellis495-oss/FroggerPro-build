@@ -39,6 +39,21 @@ WORD_SCAN_SKIP = {"usr/share/kaeru-keyboard/words.tsv"}
 # The published contact address in our licence headers. A build user named "reaper" would match it.
 PUBLIC_ADDRESS = re.compile(rb"(?<![\w.+-])reaper@reapingonline\.org(?![\w-]|\.\w)")
 
+# Ways to become root without a password. systemctl, nft -f or a shell in such a rule gives any app the phone.
+ROOT_TOOLS = re.compile(r"""["'/](systemctl|nft|sh|bash|env|python3?|macchanger|podman|ryu-box|cryptsetup|mount)["']""")
+
+
+def free_root(name, text):
+    """Why a sudo or polkit file hands out root, or None."""
+    code = "\n".join(re.sub(r"^\s*(#|//).*", "", line) for line in text.splitlines())
+    if name == "etc/sudoers" or name.startswith("etc/sudoers.d/"):
+        return "sudo without a password" if "NOPASSWD" in code or "!authenticate" in code else None
+    if re.fullmatch(r"(etc|usr/share)/polkit-1/rules\.d/[^/]+\.rules", name) and "policykit.exec" in code \
+            and "Result.YES" in code:
+        if 'lookup("command_line")' not in code or ROOT_TOOLS.search(code):
+            return "any app can run a tool as root without a password"
+    return None
+
 
 def digests(folders):
     """sha256 of every vendor file that is large enough to be recognisable."""
@@ -68,6 +83,9 @@ def problems(tar, words=(), vendor=None):
                 users[name, user] = password
                 if password.strip("!*") or not password:
                     found.append(f"{name}: {user} has a login or an empty password")
+        reason = free_root(name, data.decode(errors="replace")) if "sudoers" in name or "polkit-1" in name else None
+        if reason:
+            found.append(f"{reason}: {name}")
         if name == "etc/machine-id" and data.strip():
             found.append("machine-id is set")
         if name == "var/lib/dbus/machine-id":

@@ -45,6 +45,20 @@ class CheckPublic(unittest.TestCase):
                       {"etc/ryu-login-slot": b"short"}, {"etc/notes": b"my-word"}):
             self.assertTrue(problems({**GOOD, **extra}, ["my-word"]), extra)
 
+    def test_root_without_a_password_is_refused(self):
+        rules = "etc/polkit-1/rules.d/50-ryu-control.rules"
+        ours = HERE.parents[4] / "../ryu-linux/ryu-linux-base" / rules
+        old = b'''polkit.addRule(function(action, subject) {
+            if (action.id == "org.freedesktop.policykit.exec" && subject.isInGroup("wheel")) {
+                var allowed = ["/usr/bin/ryu-mode", "/usr/bin/systemctl"];
+                if (allowed.indexOf(action.lookup("program")) !== -1) return polkit.Result.YES; } });'''
+        self.assertTrue(problems({**GOOD, rules: old}))
+        self.assertTrue(problems({**GOOD, rules: old.replace(b'"program"', b'"command_line"')}))
+        self.assertTrue(problems({**GOOD, "etc/sudoers.d/x": b"ryu ALL=(ALL) NOPASSWD: ALL\n"}))
+        self.assertEqual(problems({**GOOD, "etc/sudoers.d/x": b"# NOPASSWD: ALL\n%wheel ALL=(ALL:ALL) ALL\n"}), [])
+        if ours.exists():
+            self.assertEqual(problems({**GOOD, rules: ours.read_bytes()}), [])
+
     def test_vendor_files_are_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "secret.bin").write_bytes(b"v" * 300)

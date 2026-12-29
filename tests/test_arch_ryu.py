@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
 """Offline tests for the Ryu Arch (Arch Linux ARM / Plasma Mobile) Slot B pipeline."""
+import shutil
 import json
 import os
 import re
@@ -441,6 +442,22 @@ esac
             "sshd.service",
         ):
             self.assertIn(expected, customize)
+
+    @unittest.skipUnless(shutil.which("sshd") or os.path.exists("/usr/bin/sshd"), "needs sshd")
+    def test_ssh_takes_passwords_only_over_the_cable(self):
+        config = (ARCH / "customize.sh").read_text().split("20-ryu-arch.conf\" <<'SSH'\n", 1)[1].split("\nSSH\n", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            key, conf = Path(tmp) / "key", Path(tmp) / "conf"
+            subprocess.run(["ssh-keygen", "-qt", "ed25519", "-N", "", "-f", key], check=True)
+            # As on the phone: included first, with the system's own settings after it.
+            (Path(tmp) / "20.conf").write_text(config + "\n")
+            conf.write_text(f"Include {tmp}/20.conf\nHostKey {key}\nPasswordAuthentication yes\n")
+            for addr, laddr, want in (("192.168.1.5", "192.168.1.9", "no"), ("172.16.42.2", "192.168.1.9", "no"),
+                                      ("172.16.42.2", "172.16.42.1", "yes")):
+                out = subprocess.run(["/usr/bin/sshd", "-T", "-f", conf, "-C", f"user=ryu,host=x,addr={addr},laddr={laddr},lport=22"],
+                                     capture_output=True, text=True, check=True).stdout.lower()
+                self.assertIn(f"\npasswordauthentication {want}\n", out, addr)
+                self.assertIn("\nkbdinteractiveauthentication no\n", out)
 
     def test_deep_audit_fixes(self):
         inputs = (ARCH / "inputs.sh").read_text()

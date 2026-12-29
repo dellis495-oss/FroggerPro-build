@@ -141,6 +141,7 @@ STAMP="$FB/.build-and-publish.stamp"
 touch "$STAMP"
 
 # --- Build Phase -------------------------------------------------------------------------
+"$ROOT/frogger-build/security-check.sh" || die "the security check failed"
 if [[ "${SKIP_BUILD:-0}" != 1 && "$DUALBOOT_ONLY" != 1 ]]; then
   say "Pre-flight packaging check (Blueprints, XMLs & dependencies)"
   python3 "$ROOT/device/nothing/FroggerPro/tools/check-kaeru-packaging.py"

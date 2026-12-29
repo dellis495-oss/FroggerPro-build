@@ -325,6 +325,13 @@ printf '6000\n' > "$r/var/lib/systemd/backlight/platform-ae00000.qcom,mdss_mdp:b
 install -d "$r/etc/systemd/system/seatd.service.d"
 printf '[Service]\nEnvironment=SEATD_VTBOUND=0\n' > "$r/etc/systemd/system/seatd.service.d/froggerpro.conf"
 
+# Do not announce the phone or answer name questions from the local network.
+install -Dm644 /dev/stdin "$r/etc/systemd/resolved.conf.d/50-ryu-quiet.conf" <<'RESOLVED'
+[Resolve]
+LLMNR=no
+MulticastDNS=no
+RESOLVED
+
 # First-boot per-phone keyring/machine-id setup + resumable role installer.
 copy "$WORK/firstboot/ryu-firstboot" usr/libexec/ryu-firstboot 755
 copy "$WORK/firstboot/ryu-firstboot.service" usr/lib/systemd/system/ryu-firstboot.service
@@ -380,9 +387,15 @@ polkit.addRule(function(action, subject) {
 POLICY
 chmod 644 "$r/etc/polkit-1/rules.d/49-ryu-power.rules" "$r/etc/polkit-1/rules.d/49-ryu-network.rules"
 cat > "$r/etc/ssh/sshd_config.d/20-ryu-arch.conf" <<'SSH'
+# SSH is off. If you turn it on: keys only, except from a computer on the USB cable. The phone's
+# password is usually a short number, which anyone on the same Wi-Fi could guess.
 PermitRootLogin no
 PubkeyAuthentication yes
-PasswordAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+MaxAuthTries 3
+Match LocalAddress 172.16.42.1 Address 172.16.42.0/24
+    PasswordAuthentication yes
 SSH
 chmod 644 "$r/etc/ssh/sshd_config.d/20-ryu-arch.conf"
 

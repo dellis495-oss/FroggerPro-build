@@ -110,8 +110,7 @@
     <div class="card card-warn">
       <p>Calls, 911 and mobile data work on our test phone with a physical SIM on our carrier, on NetHunter and on
         Ryu Arch. Other carriers and countries may differ, so keep another working phone with you. eSIM is untested.
-        <strong>Ryu Arch was tested as a private build; these public Ryu Arch downloads have not been installed on a
-        phone yet.</strong></p>
+        Ryu Arch was tested as a private build.</p>
     </div>
     <h3>Kali NetHunter Pro (Phosh)</h3>
     <table>
@@ -162,43 +161,11 @@
         </tr>
       </tbody>
     </table>
-    <h3 id="arch">Ryu Arch (Plasma Mobile) · test build</h3>
-    <table>
-      <thead>
-        <tr>
-          <th>Version</th>
-          <th>Needs</th>
-          <th>What it does</th>
-          <th>Package &amp; Checksum</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td><strong>Ryu Arch · Solo</strong><br>Arch Linux ARM with RyuHeart™ and the Kaeru apps. User <code>ryu</code><br><code>1.0.8</code> · 2026-12-28</td>
-          <td>Unlocked bootloader and the original partition table</td>
-          <td><strong>Erases every app, photo and file on the phone.</strong> Linux becomes the only usable system. Android system files stay in slot A.</td>
-          <td>
-            <div class="actions mb-sm">
-              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/linux/1.0.8-20261228/RyuArch-1.0.8-Solo-FroggerPro-20261228.tar.zst" rel="noopener noreferrer">Download (.tar.zst · 1106 MiB)</a>
-              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/linux/1.0.8-20261228/SHA256SUMS" rel="noopener noreferrer">SHA256SUMS</a>
-            </div>
-            <div><small><code>d6734505d15a6ab5bf5af95271b2db0cbe3ddf251ae2010b2bddf6be6126fc8d</code></small></div>
-          </td>
-        </tr>
-        <tr>
-          <td><strong>Ryu Arch · Dual boot</strong><br>The same system, next to Android. User <code>ryu</code><br><code>1.0.8</code> · 2026-12-28</td>
-          <td>Unlocked bootloader and Ryū KaeruOS 1.0.7 or newer running from slot A</td>
-          <td>Runs next to Android. <strong>Making the Linux partition erases the phone the first time.</strong> Later Linux updates keep Android.</td>
-          <td>
-            <div class="actions mb-sm">
-              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/linux/1.0.8-20261228/RyuArch-1.0.8-DualBoot-FroggerPro-20261228.tar.zst" rel="noopener noreferrer">Download (.tar.zst · 1105 MiB)</a>
-              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/linux/1.0.8-20261228/SHA256SUMS" rel="noopener noreferrer">SHA256SUMS</a>
-            </div>
-            <div><small><code>9eae53f66f8b2b6ae6334ad1b004298181b277fa4f81fe35aa47f4ff00303f51</code></small></div>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+    <h3 id="arch">Ryu Arch (Plasma Mobile)</h3>
+    <div class="card card-warn">
+      <p><strong>Version 1.0.8 was withdrawn.</strong> A permission rule in it let any app take full control of the
+        system without a password. A fixed version is being built.</p>
+    </div>
     <p>Linux asks for a new passphrase on the first start and encrypts itself. A forgotten passphrase
       cannot be recovered. You choose its password during installation.</p>
 

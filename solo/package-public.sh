@@ -10,6 +10,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TOP=$(dirname "$(dirname "$HERE")")
 fail() { echo "STOPPED: $*" >&2; exit 1; }
 [[ $# == 3 ]] || { sed -n '5,7p' "$0"; exit 2; }
+"$TOP/frogger-build/security-check.sh" || fail "the security check failed"
 B=$(cd "$1" && pwd) OUT=$2 NAME=$3
 [[ $NAME =~ ^[A-Za-z0-9._-]+$ ]] || fail "bad name"
 [[ ! -e $OUT ]] || fail "$OUT exists"
