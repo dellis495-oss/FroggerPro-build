@@ -161,11 +161,52 @@
         </tr>
       </tbody>
     </table>
-    <h3 id="arch">Ryu Arch (Plasma Mobile)</h3>
+    <h3 id="arch">Ryu Arch (Plasma Mobile) · test build</h3>
     <div class="card card-warn">
-      <p><strong>Version 1.0.8 was withdrawn.</strong> A permission rule in it let any app take full control of the
-        system without a password. A fixed version is being built.</p>
+      <p><strong>Version 1.0.9 has not been installed on a phone yet.</strong> It fixes a serious fault in 1.0.8, where
+        any app could take full control of the system without a password. If you have 1.0.8, run
+        <code>sudo rm /etc/polkit-1/rules.d/50-ryu-control.rules</code> now, then install 1.0.9.</p>
     </div>
+    <p>New in 1.0.9: incoming connections are blocked from the start, with a switch in RyuHeart. Tor mode cuts
+      connections that were already open. Panic locks every vault. Security alerts appear on screen. New features:
+      Glyph lights for calls, texts and charging, and a RyuHeart widget. Dual boot also gets a Restart into Android
+      button and can send files to Android.</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Version</th>
+          <th>Needs</th>
+          <th>What it does</th>
+          <th>Package &amp; Checksum</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Ryu Arch · Solo</strong><br>Arch Linux ARM with RyuHeart™ and the Kaeru apps. User <code>ryu</code><br><code>1.0.9</code> · 2026-12-28</td>
+          <td>Unlocked bootloader and the original partition table</td>
+          <td><strong>Erases every app, photo and file on the phone.</strong> Linux becomes the only usable system. Android system files stay in slot A.</td>
+          <td>
+            <div class="actions mb-sm">
+              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/linux/1.0.9-20261228/RyuArch-1.0.9-Solo-FroggerPro-20261228.tar.zst" rel="noopener noreferrer">Download (.tar.zst · 1107 MiB)</a>
+              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/linux/1.0.9-20261228/SHA256SUMS" rel="noopener noreferrer">SHA256SUMS</a>
+            </div>
+            <div><small><code>5dbc267977ec74f1dc93f46c9c42e7ee0eea15337b132bda38a0503a374a3ac2</code></small></div>
+          </td>
+        </tr>
+        <tr>
+          <td><strong>Ryu Arch · Dual boot</strong><br>The same system, next to Android. User <code>ryu</code><br><code>1.0.9</code> · 2026-12-28</td>
+          <td>Unlocked bootloader and Ryū KaeruOS 1.0.7 or newer running from slot A</td>
+          <td>Runs next to Android. <strong>Making the Linux partition erases the phone the first time.</strong> Later Linux updates keep Android.</td>
+          <td>
+            <div class="actions mb-sm">
+              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/linux/1.0.9-20261228/RyuArch-1.0.9-DualBoot-FroggerPro-20261228.tar.zst" rel="noopener noreferrer">Download (.tar.zst · 1107 MiB)</a>
+              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/linux/1.0.9-20261228/SHA256SUMS" rel="noopener noreferrer">SHA256SUMS</a>
+            </div>
+            <div><small><code>6d806009ea6c54d998f6cee4192a45bc6c3b7d28cac032be88dfce613370972d</code></small></div>
+          </td>
+        </tr>
+      </tbody>
+    </table>
     <p>Linux asks for a new passphrase on the first start and encrypts itself. A forgotten passphrase
       cannot be recovered. You choose its password during installation.</p>
 
