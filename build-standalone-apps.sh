@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Build, align, sign, and verify ALL 10 standalone Kaeru Suite APKs for any ARM64 Android phone
+# Build, align, sign, and verify ALL 16 standalone Kaeru Suite APKs for any ARM64 Android phone
 # (each with its own `.standalone` package ID and dedicated standalone signing key — never the
 # ROM releasekey and never the public AOSP testkey):
 #
@@ -16,6 +16,12 @@
 #   - KaeruCamera       (org.froggerpro.camera.standalone)
 #   - KaeruQR           (org.froggerpro.qr.standalone)
 #   - KaeruLauncher     (org.froggerpro.launcher.standalone)
+#   - KaeruPass         (org.froggerpro.pass.standalone)
+#   - KaeruNotes        (org.froggerpro.notes.standalone)
+#   - KaeruNet          (org.froggerpro.net.standalone)
+#   - KaeruDrop         (org.froggerpro.drop.standalone)
+#   - KaeruVoice        (org.froggerpro.voice.standalone)
+#   - KaeruSDR          (org.froggerpro.sdr.standalone)
 #
 # Usage:
 #   frogger-build/build-standalone-apps.sh [version] [--repack] [--variant user|userdebug] [--out-dir DIR]
@@ -60,7 +66,7 @@ if [ "$REPACK" -eq 0 ]; then
         [ -r "$f" ] || { echo "Broken asset link: $f" >&2; exit 1; }
     done
 
-    echo "== Building all 10 standalone Kaeru Suite APKs (variant: $VARIANT, out: $APK_OUT_DIR)"
+    echo "== Building all 16 standalone Kaeru Suite APKs (variant: $VARIANT, out: $APK_OUT_DIR)"
     (
         cd "$ROOT"
         unset -f grep || true
@@ -87,6 +93,12 @@ if [ "$REPACK" -eq 0 ]; then
             KaeruCameraStandalone
             KaeruQRStandalone
             KaeruLauncherStandalone
+            KaeruPassStandalone
+            KaeruNotesStandalone
+            KaeruNetStandalone
+            KaeruDropStandalone
+            KaeruVoiceStandalone
+            KaeruSDRStandalone
         )
         if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && systemd-run --user --scope --quiet --collect true 2>/dev/null; then
             ./frogger-build/mem-limit.sh "${build_cmd[@]}"
@@ -96,7 +108,7 @@ if [ "$REPACK" -eq 0 ]; then
     )
 fi
 
-TOTAL_APPS=10
+TOTAL_APPS=16
 
 # 1. Pack & sign RyuHeart (includes JNI libtermux + PRoot/XZ .so injection)
 echo
@@ -188,6 +200,12 @@ pack_pure_app 7  KaeruKeyboardStandalone     KaeruKeyboard     org.froggerpro.ke
 pack_pure_app 8  KaeruCameraStandalone       KaeruCamera       org.froggerpro.camera
 pack_pure_app 9  KaeruQRStandalone           KaeruQR           org.froggerpro.qr       libzxingcpp_android.so
 pack_pure_app 10 KaeruLauncherStandalone     KaeruLauncher     org.froggerpro.launcher libtermux.so
+pack_pure_app 11 KaeruPassStandalone         KaeruPass         org.froggerpro.pass
+pack_pure_app 12 KaeruNotesStandalone        KaeruNotes        org.froggerpro.notes
+pack_pure_app 13 KaeruNetStandalone          KaeruNet          org.froggerpro.net
+pack_pure_app 14 KaeruDropStandalone         KaeruDrop         org.froggerpro.drop
+pack_pure_app 15 KaeruVoiceStandalone        KaeruVoice        org.froggerpro.voice
+pack_pure_app 16 KaeruSDRStandalone          KaeruSDR          org.froggerpro.sdr
 
 # Generate unified SHA256SUMS + Obtainium / F-Droid-R2 latest.json
 python3 - "$APK_OUT_DIR" "$VER" <<'PY'
@@ -205,6 +223,12 @@ apps_spec = [
     ("KaeruCamera",       "org.froggerpro.camera.standalone",       "Zero-INTERNET/LOCATION multi-lens CameraX privacy camera with lossless EXIF/GPS scrub, Night/HDR/Bokeh & 4K video"),
     ("KaeruQR",           "org.froggerpro.qr.standalone",           "Zero-INTERNET zxing-cpp QR/barcode scanner & offline generator with URL tracker stripping, phishing alerts & ephemeral mode"),
     ("KaeruLauncher",     "org.froggerpro.launcher.standalone",     "Privacy-first Compose Home Launcher with swipe-up T-UI terminal, Kaeru security/suite panel, Notes & Burn Cleanup"),
+    ("KaeruPass",         "org.froggerpro.pass.standalone",         "Zero-INTERNET KPV1 encrypted password vault, RFC 6238 TOTP authenticator, SSH fingerprint inspector & 45s burn clipboard"),
+    ("KaeruNotes",        "org.froggerpro.notes.standalone",        "Zero-INTERNET KNV1 encrypted Markdown field ops notebook with templates, tag filters & self-destructing Burn Notes"),
+    ("KaeruNet",          "org.froggerpro.net.standalone",          "Zero-INTERNET visual firewall & live connection map with tracker heuristics, nftables preview & PCAP export"),
+    ("KaeruDrop",         "org.froggerpro.drop.standalone",         "Offline P2P KDRP1 encrypted local file transfer (X25519 + AES-256-GCM + 6-digit SAS, zero cloud)"),
+    ("KaeruVoice",        "org.froggerpro.voice.standalone",        "Zero-INTERNET encrypted .kvoc voice memo vault with live waveform & offline local Whisper transcription"),
+    ("KaeruSDR",          "org.froggerpro.sdr.standalone",          "Zero-INTERNET tactical RF spectrum & waterfall viewer with FFT PSD, band presets, peak detector & CSV export"),
 ]
 
 sha_lines = []

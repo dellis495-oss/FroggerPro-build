@@ -158,6 +158,7 @@ class Ryukaeru(unittest.TestCase):
         (device / "tools").mkdir()
         (device / "tools/check-kaeru-packaging.py").write_text("pass\n")
         (self.fb / "releases/standalone-1.0.2").mkdir(parents=True)
+        self.script(self.fb / "security-check.sh", "#!/bin/sh\nexit 0\n")
         self.script(self.fb / "release.sh", "#!/bin/sh\nexit 73\n")
         for publish in ("1", "0"):
             result = subprocess.run(["bash", script, "--build", "--source-versions", "--no-dualboot"],
@@ -951,9 +952,109 @@ esac
     def test_misplaced_options_stop(self):
         for args in (["flash"], ["flash", "linux", "--wipe"], ["publish", "rom", "--clean"], ["status", "--go"],
                      ["clean", "images", "--keep", "0"], ["build", "all", "extra"], ["nonsense"],
-                     ["repartition", "--wipe"], ["repartition", "all"]):
+                     ["repartition", "--wipe"], ["repartition", "all"],
+                     ["test", "--go"], ["clean", "out", "--recovery", "ryu"],
+                     ["build", "android", "--recovery", "bogus"], ["flash", "A", "--recovery", "ryu"]):
             self.assertNotEqual(self.run_it(*args).returncode, 0, args)
         self.assertEqual(self.calls(), [])
+
+    def test_build_apps_dry_run_and_go(self):
+        self.script(self.fb / "build-standalone-apps.sh", STUB)
+        bp = self.root / "device/nothing/FroggerPro/apps/KaeruCommon/Android.bp"
+        bp.parent.mkdir(parents=True)
+        bp.write_text('"--version-code", "50", "--version-name", "1.2.3"\n')
+        dry = self.run_it("build", "apps", "--recovery", "ryu")
+        self.assertEqual(dry.returncode, 0, dry.stdout)
+        self.assertIn("16 standalone Kaeru Suite APKs", dry.stdout)
+        self.assertIn("Recovery:    ryu", dry.stdout)
+        self.assertEqual(self.calls(), [])
+        go = self.run_it("build", "apps", "--recovery", "ryu", "--go", answer="y")
+        self.assertEqual(go.returncode, 0, go.stdout)
+        self.assertIn(f"build-standalone-apps.sh 1.2.3 --variant user --out-dir {self.root}/out-standalone", self.calls())
+        self.assertIn("recovery=ryu", go.stdout)
+
+    def test_flash_recovery_guards_and_writes_recovery_a(self):
+        # Missing recovery.img stops before calling fastboot.
+        self.assertNotEqual(self.run_it("flash", "recovery").returncode, 0)
+        (self.out / "recovery.img").write_bytes(b"rec")
+        # Rollback mismatch stops cleanly.
+        self.bundle("R", rollback="9")
+        bad_rb = self.run_it("flash", "recovery")
+        self.assertNotEqual(bad_rb.returncode, 0)
+        self.assertIn("Rollback index differs", bad_rb.stdout)
+        # Matching rollback: Slot B active refused (protects Linux).
+        ok_b = self.bundle("M", rollback="7", age=-10)
+        self.state(slot="b")
+        bad_slot = self.run_it("flash", "recovery", "--bundle", str(ok_b), "--go", answer="y")
+        self.assertNotEqual(bad_slot.returncode, 0)
+        self.assertIn("Slot B is active", bad_slot.stdout)
+        self.assertEqual(self.writes(), [])
+        # Slot A active: dry run writes nothing, --go flashes ONLY recovery_a.
+        self.state(slot="a")
+        dry = self.run_it("flash", "recovery", "--bundle", str(ok_b))
+        self.assertEqual(dry.returncode, 0, dry.stdout)
+        self.assertEqual(self.writes(), [])
+        go = self.run_it("flash", "recovery", "--bundle", str(ok_b), "--go", answer="y")
+        self.assertEqual(go.returncode, 0, go.stdout)
+        self.assertEqual(self.writes(), [f"fastboot flash recovery_a {self.out}/recovery.img"])
+
+    def test_publish_site_guards_and_wrangler(self):
+        self.assertNotEqual(self.run_it("publish", "site").returncode, 0)
+        site = self.fb / "site"
+        site.mkdir()
+        (site / "updates.json").write_text("[]")
+        (site / "downloads.html").write_text("<html></html>")
+        self.script(self.fb / "security-check.sh", "#!/bin/sh\nexit 1\n")
+        self.assertIn("security-check.sh failed", self.run_it("publish", "site").stdout)
+        self.script(self.fb / "security-check.sh", STUB)
+        self.script(self.fake / "bin/wrangler", STUB)
+        dry = self.run_it("publish", "site")
+        self.assertEqual(dry.returncode, 0, dry.stdout)
+        self.assertIn("wrangler pages deploy", dry.stdout)
+        self.assertFalse([c for c in self.calls() if c.startswith("wrangler ")])
+        go = self.run_it("publish", "site", "--go", answer="y")
+        self.assertEqual(go.returncode, 0, go.stdout)
+        self.assertIn(
+            f"wrangler pages deploy {site} --project-name reapingonline --branch main --commit-dirty=true",
+            self.calls(),
+        )
+
+    def test_test_command_refuses_go_and_summarizes(self):
+        pkg = self.root / "device/nothing/FroggerPro/tools/check-kaeru-packaging.py"
+        pkg.parent.mkdir(parents=True)
+        pkg.write_text("print('pkg ok')\n")
+        res = self.run_it("test")
+        self.assertEqual(res.returncode, 0, res.stdout)
+        self.assertIn("PASS  check-kaeru-packaging.py", res.stdout)
+        self.assertIn("Verification summary", res.stdout)
+        self.assertIn("1 passed, 0 failed", res.stdout)
+        pkg.write_text("raise SystemExit(1)\n")
+        bad = self.run_it("test")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("FAIL  check-kaeru-packaging.py", bad.stdout)
+
+    def test_status_four_repos_and_no_ansi_when_piped(self):
+        for rel in ("frogger-build", "device/nothing/FroggerPro", "packages/apps/SetupWizard"):
+            repo = self.root / rel
+            repo.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@t"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True)
+            (repo / "README").write_text("x\n")
+            subprocess.run(["git", "-C", str(repo), "add", "README"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+        st = self.run_it("status")
+        self.assertEqual(st.returncode, 0, st.stdout)
+        self.assertNotIn("\x1b[", st.stdout)
+        for label in ("frogger-build", "FroggerPro", "SetupWizard", "Recovery", "Standalone", "16 apps", "Phone"):
+            self.assertIn(label, st.stdout)
+        hp = self.run_it("--help")
+        self.assertEqual(hp.returncode, 0, hp.stdout)
+        self.assertNotIn("\x1b[", hp.stdout)
+        self.assertIn("--recovery", hp.stdout)
+        self.assertIn("build android|all|release|apps", hp.stdout)
+        self.assertIn("flash A|B|both|recovery", hp.stdout)
+        self.assertIn("publish rom|apps|site", hp.stdout)
 
 
 if __name__ == "__main__":

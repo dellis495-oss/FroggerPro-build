@@ -7,16 +7,17 @@
 #
 #   ryukaeru.sh / ryukaeru.bat              interactive menu (also: menu --check for previews only)
 #   ryukaeru.sh status                      what is built, staged and running right now
-#   ryukaeru.sh build android|all|release   Android OTA | OTA + apps + 55 GiB image | versioned release
+#   ryukaeru.sh build android|all|release|apps   Android OTA | OTA + apps + 55 GiB image | versioned release | 16 standalone APKs
 #   ryukaeru.sh image                       55 GiB Linux image for slot B, reusing built Android
 #   ryukaeru.sh repartition                 first dual boot setup: make the 55 GiB Linux partition.
 #                                           ERASES THE PHONE; run "flash both --wipe" straight after
-#   ryukaeru.sh flash A|B|both              android (A), linux (B) or both slots
+#   ryukaeru.sh flash A|B|both|recovery     android (A), linux (B), both slots, or recovery_a only
 #   ryukaeru.sh verify --go                 compare the flashed 55 GiB partition with its image;
 #                                           only between a flash and the first Linux start
+#   ryukaeru.sh test                        read-only verification runner (packaging, host, offline tests)
 #   ryukaeru.sh clean staging|out|partial|images   see "Clean" below
 #   ryukaeru.sh stage                       stage already-built Android OTA and apps into releases/ without rebuilding
-#   ryukaeru.sh publish rom|apps            upload an already built release (rom also uploads the apps)
+#   ryukaeru.sh publish rom|apps|site       upload an already built release (rom also uploads apps) or deploy site
 #
 # Every command is a dry run until you add --go. With --go it prints the plan again and asks
 # you to confirm [y/N]. One --go is one job: a build never flashes, and nothing publishes itself.
@@ -26,6 +27,7 @@
 #   --go              Do it. Needs a terminal, because it asks you to type a phrase.
 #   --clean           build android|all: delete out/ first (full rebuild, many hours).
 #   -j N              build release: parallel jobs (default: half the CPUs).
+#   --recovery NAME   build android|all|release|apps: ryu, aera (default), orangefox or lineage.
 #   --linux NAME      image, build all, repartition, flash, verify: nethunter (default) or arch.
 #   --bundle DIR      image check, repartition, flash, verify: use this slot B image, not the newest one.
 #   --wipe            flash android|both: also erase Android userdata and metadata.
@@ -58,7 +60,7 @@ ryukaeru_build_environment() {
     # nsjail creates an empty file here if the cache directory is missing.
     mkdir -p "$("$CCACHE_EXEC" -k cache_dir)" || return 1
     export RELEASE=RELEASE RELEASE_TYPE=RELEASE KAERU_RELEASE_HARDEN=true
-    export FROGGER_RECOVERY=aera FROGGER_GAPPS=sandboxed
+    export FROGGER_RECOVERY="${FROGGER_RECOVERY:-aera}" FROGGER_GAPPS=sandboxed
     if [[ -z ${BUILD_NUMBER:-} ]]; then
         BUILD_NUMBER="kaeru.$(date -u +%Y%m%d%H%M%S)" || return 1
     fi
@@ -85,13 +87,36 @@ OWNER=$(stat -c %U "$SELF")
 ARGS=("$@")
 # Every slot B image that the bootloader checks. The root filesystem is flashed after these.
 SLOT_B=(boot init_boot dtbo vendor_boot pvmfw vbmeta recovery vbmeta_system vbmeta_vendor)
+STANDALONE_APPS_COUNT=16
 # Which Linux goes on slot B. LINUX_SET stays empty until someone chooses with --linux.
 LINUX_OS=nethunter LINUX_SET=""
+RECOVERY_SET=""
 linux_name() { if [[ $LINUX_OS == arch ]]; then echo "Ryu Arch"; else echo "NetHunter Pro"; fi; }
 
+# TTY-only Obsidian + Emerald ANSI palette (ZERO escape codes when piped or NO_COLOR is set).
+if [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then
+    C_EM=$'\033[38;2;22;184;112m'
+    C_GL=$'\033[38;2;44;232;150m'
+    C_MT=$'\033[38;2;159;216;190m'
+    C_AM=$'\033[38;2;245;158;11m'
+    C_CR=$'\033[38;2;240;82;79m'
+    C_DIM=$'\033[38;2;160;169;166m'
+    C_BD=$'\033[1m'
+    C_RS=$'\033[0m'
+else
+    C_EM="" C_GL="" C_MT="" C_AM="" C_CR="" C_DIM="" C_BD="" C_RS=""
+fi
+if [[ -t 2 && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then
+    E_CR=$'\033[38;2;240;82;79m'
+    E_BD=$'\033[1m'
+    E_RS=$'\033[0m'
+else
+    E_CR="" E_BD="" E_RS=""
+fi
+
 usage() { sed -n '5,/^# The whole file/{ /^# The whole file/!s/^# \{0,1\}//p; }' "$SELF"; }
-fail()  { echo "STOP: $*" >&2; exit 1; }
-say()   { printf '\n== %s\n' "$*"; }
+fail()  { printf '%s%sSTOP:%s %s\n' "$E_BD" "$E_CR" "$E_RS" "$*" >&2; exit 1; }
+say()   { printf '\n%s%s== %s%s\n' "$C_BD" "$C_EM" "$*" "$C_RS"; }
 
 # Each child gets its own option parser, private mount namespace and locks.
 # Never turn menu input into shell code or carry an approval into another job.
@@ -180,10 +205,11 @@ interactive_menu() {
     while :; do
         job=()
         back=Exit
-        printf '\nRyuKaeruOS  /  Nothing Phone 4a Pro\n'
-        if (( preview )); then echo "Preview only. Execution is disabled."
-        else echo "Every action starts with a dry run. Enter cancels at the approval prompt."; fi
-        menu_pick "Main menu" "Build or create a 55 GiB image" "Flash" "Clean" "Publish" "Verify or repair" "Status"
+        printf '\n%s%sRyuKaeruOS%s  %s/%s  %sNothing Phone 4a Pro%s  %s(recovery=%s, %s apps)%s\n' \
+            "$C_BD" "$C_GL" "$C_RS" "$C_EM" "$C_RS" "$C_BD" "$C_RS" "$C_DIM" "${FROGGER_RECOVERY:-aera}" "$STANDALONE_APPS_COUNT" "$C_RS"
+        if (( preview )); then printf '%sPreview only. Execution is disabled.%s\n' "$C_AM" "$C_RS"
+        else printf '%sEvery action starts with a dry run. Enter cancels at the approval prompt.%s\n' "$C_DIM" "$C_RS"; fi
+        menu_pick "Main menu" "Build or create a 55 GiB image" "Flash" "Clean" "Publish" "Verify or repair" "Status" "Test suite (read-only)"
         section=$choice
         back=Back
         case $section in
@@ -193,24 +219,26 @@ interactive_menu() {
                     "Slot A - Android only" "Slot B - create 55 GiB .img and .simg using existing Android" \
                     "Stage a ROM and apps release without publishing" \
                     "Clean full build - delete Android out/ first" "Clean Android build - delete out/ first" \
-                    "Slot B - create 55 GiB Ryu Arch image using existing Android"
+                    "Slot B - create 55 GiB Ryu Arch image using existing Android" \
+                    "Standalone apps - build & sign all ${STANDALONE_APPS_COUNT} APKs"
                 case $choice in
                     1) job=(build all); menu_linux || continue ;; 2) job=(build android) ;; 3) job=(image) ;;
                     4) job=(build release) ;; 5) job=(build all --clean); menu_linux || continue ;; 6) job=(build android --clean) ;;
-                    7) job=(image --linux arch) ;;
+                    7) job=(image --linux arch) ;; 8) job=(build apps) ;;
                     0) continue ;;
                 esac ;;
             2)
                 menu_pick "Flash" "Slot A - Android" "Slot B - replace Linux" "Both - replace Linux, keep Android data" \
                     "Slot A - wipe Android data" "Both - erase Android and Linux data" \
-                    "First dual boot setup - make the 55 GiB Linux partition (ERASES THE PHONE)"
+                    "First dual boot setup - make the 55 GiB Linux partition (ERASES THE PHONE)" \
+                    "Slot A recovery - flash recovery_a only"
                 case $choice in
                     1) job=(flash A) ;; 2) job=(flash B) ;; 3) job=(flash both) ;;
                     4) job=(flash A --wipe) ;; 5) job=(flash both --wipe) ;;
-                    6) job=(repartition) ;;
+                    6) job=(repartition) ;; 7) job=(flash recovery) ;;
                     0) continue ;;
                 esac
-                if [[ ${job[1]:-} != A ]]; then menu_bundle || continue; fi ;;
+                if [[ ${job[1]:-} != A && ${job[1]:-} != recovery ]]; then menu_bundle || continue; fi ;;
             3)
                 menu_pick "Clean" "Clear staged Android files" "Delete Android out/" \
                     "Remove incomplete image runs" "Remove old completed image runs"
@@ -223,9 +251,10 @@ interactive_menu() {
                 esac ;;
             4)
                 menu_pick "Publish staged files to R2" "ROM and apps" "Apps only" \
-                    "Stage built ROM and apps into releases/ (no rebuild)"
+                    "Stage built ROM and apps into releases/ (no rebuild)" \
+                    "Deploy reapingonline.org site"
                 case $choice in
-                    1) job=(publish rom) ;; 2) job=(publish apps) ;; 3) job=(stage) ;; 0) continue ;;
+                    1) job=(publish rom) ;; 2) job=(publish apps) ;; 3) job=(stage) ;; 4) job=(publish site) ;; 0) continue ;;
                 esac ;;
             5)
                 menu_pick "Verify before first Linux boot" "Check a local image" "Compare phone with bundle" \
@@ -233,13 +262,14 @@ interactive_menu() {
                 case $choice in 1) job=(image --verify) ;; 2) job=(verify) ;; 3) job=(verify --repair) ;; 0) continue ;; esac
                 menu_bundle || continue ;;
             6) job=(status) ;;
+            7) job=(test) ;;
         esac
         printf '\nPreview: '; printf '%q ' "$SELF" "${job[@]}" --check; printf '\n'
         if ! bash "$SELF" "${job[@]}" --check </dev/null; then
             echo "Check failed. No action started."
             continue
         fi
-        if (( preview )) || [[ ${job[0]} == status || ${job[1]:-} == --verify ]]; then continue; fi
+        if (( preview )) || [[ ${job[0]} == status || ${job[0]} == test || ${job[1]:-} == --verify ]]; then continue; fi
         read -r -p "Continue? [y/N]: " reply || return 0
         if [[ $reply != [yY] ]]; then echo "Cancelled."; continue; fi
         if ! bash "$SELF" "${job[@]}" --go; then
@@ -276,6 +306,8 @@ while (( $# )); do
         -j)              JOBS=${2:-}; [[ $JOBS =~ ^[1-9][0-9]*$ ]] || fail "-j needs a number"; shift ;;
         --linux)         [[ ${2:-} == arch || ${2:-} == nethunter ]] || fail "--linux needs arch or nethunter"
                          LINUX_OS=$2 LINUX_SET=1; shift ;;
+        --recovery)      case ${2:-} in ryu|aera|orangefox|lineage) export FROGGER_RECOVERY=$2; RECOVERY_SET=1 ;;
+                         *) fail "--recovery needs ryu, aera, orangefox or lineage" ;; esac; shift ;;
         --bundle)        [[ -n ${2:-} && $2 != -* ]] || fail "--bundle needs a directory"; BUNDLE=$2; shift ;;
         -h|--help)       usage; exit 0 ;;
         -*)              fail "Unknown option: $1 (see --help)" ;;
@@ -302,20 +334,21 @@ only_for() {
     fail "$option does nothing for '$JOB'"
 }
 case "$JOB" in
-    status|image|verify|stage|repartition) ;;
-    "build android"|"build all"|"build release") ;;
-    "flash android"|"flash linux"|"flash both") ;;
+    status|image|verify|stage|repartition|test) ;;
+    "build android"|"build all"|"build release"|"build apps") ;;
+    "flash android"|"flash linux"|"flash both"|"flash recovery") ;;
     "clean staging"|"clean out"|"clean partial"|"clean images") ;;
-    "publish rom"|"publish apps") ;;
-    build)   fail "Say what to build: android, all or release" ;;
-    flash)   fail "Say which side to flash: android (slot A), linux (slot B) or both" ;;
+    "publish rom"|"publish apps"|"publish site") ;;
+    build)   fail "Say what to build: android, all, release or apps" ;;
+    flash)   fail "Say which side to flash: android (slot A), linux (slot B), both or recovery" ;;
     clean)   fail "Say what to clean: staging, out, partial or images" ;;
-    publish) fail "Say what to publish: rom or apps" ;;
+    publish) fail "Say what to publish: rom, apps or site" ;;
     *)       fail "Unknown command: $JOB (see --help)" ;;
 esac
 only_for --clean "$CLEAN" "build android" "build all"
 only_for -j "$JOBS" "build release"
-only_for --bundle "$BUNDLE" image repartition "flash android" "flash linux" "flash both" verify
+only_for --recovery "$RECOVERY_SET" "build android" "build all" "build release" "build apps"
+only_for --bundle "$BUNDLE" image repartition "flash android" "flash linux" "flash both" "flash recovery" verify
 only_for --linux "$LINUX_SET" image repartition "build all" "flash android" "flash linux" "flash both" verify
 only_for --wipe "$WIPE" "flash android" "flash both"
 only_for --replace-linux "$REPLACE_LINUX" "flash android"
@@ -324,6 +357,7 @@ only_for --verify "$VERIFY" image
 only_for --again "$AGAIN" "publish rom" "publish apps"
 only_for --keep "$KEEP" "clean images"
 [[ $JOB != status ]] || (( ! GO )) || fail "status never changes anything; drop --go"
+[[ $JOB != test ]] || (( ! GO )) || fail "test only reads; drop --go"
 (( ! (VERIFY && GO) )) || fail "image --verify only reads; drop --go"
 [[ $JOB != image || -z $BUNDLE || $VERIFY == 1 ]] || fail "--bundle needs --verify here"
 
@@ -357,13 +391,13 @@ fi
 #   here   this checkout only
 case "$JOB" in
     "build release"|"clean staging"|"clean out"|publish*) AREA=layer ;;
-    image|stage|repartition|"build android"|"build all"|"flash android"|"flash both") AREA=both ;;
+    image|stage|repartition|"build android"|"build all"|"build apps"|"flash android"|"flash both"|"flash recovery") AREA=both ;;
     *) AREA=here ;;
 esac
 [[ -n $ROM_LOWER ]] || AREA=here
 
 keep_env=()
-for name in RYUKAERU_HOST BUILD_NUMBER ANDROID_SERIAL RYU_PASSWORD_HASH_FILE WSL_INTEROP WSL_DISTRO_NAME TERM; do
+for name in RYUKAERU_HOST BUILD_NUMBER FROGGER_RECOVERY ANDROID_SERIAL RYU_PASSWORD_HASH_FILE WSL_INTEROP WSL_DISTRO_NAME TERM NO_COLOR; do
     [[ -z ${!name:-} ]] || keep_env+=("$name=${!name}")
 done
 as_owner() {
@@ -456,14 +490,15 @@ hold_lock() {   # the lock combined-build-only.sh takes, so no image changes und
 }
 dry_run_end() {
     (( ! GO )) || return 0
-    say "Dry run: nothing was built, flashed, deleted or uploaded. Add --go to do it."
+    printf '\n%s%s== Dry run:%s nothing was built, flashed, deleted or uploaded. Add %s--go%s to do it.\n' \
+        "$C_BD" "$C_AM" "$C_RS" "$C_GL" "$C_RS"
     exit 0
 }
 confirm() {
     local answer
     [[ -t 0 ]] || fail "--go needs a terminal so you can confirm"
     echo
-    read -r -p "Confirm $1? [y/N]: " answer
+    read -r -p "${C_BD}${C_AM}Confirm $1?${C_RS} [y/N]: " answer
     [[ $answer == [yY] ]] || fail "Not confirmed. Nothing was changed."
 }
 pick_bundle() {
@@ -551,9 +586,33 @@ select_slot_a() {   # this bootloader has refused a first set_active for no reas
     return 1
 }
 
+repo_status_line() {
+    local label=$1 path=$2 branch sha dirty
+    [[ -d $path/.git || -f $path/.git ]] || return 0
+    branch=$(git -C "$path" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?")
+    sha=$(git -C "$path" rev-parse --short HEAD 2>/dev/null || echo "?")
+    dirty=$(git -C "$path" status --porcelain 2>/dev/null | wc -l)
+    printf '%-18s %s  %s  (%s dirty)\n' "$label" "$branch" "$sha" "$dirty"
+}
+
+phone_status_line() {
+    local adb_out="" fb_out=""
+    if command -v adb >/dev/null 2>&1 || [[ -x $ADB ]]; then
+        adb_out=$("$ADB" devices 2>/dev/null | awk 'NR>1 && ($2=="device" || $2=="recovery" || $2=="sideload") {print $1" ("$2")"}' | paste -sd ', ' - || true)
+    fi
+    if command -v fastboot >/dev/null 2>&1 || [[ -x $FASTBOOT ]]; then
+        fb_out=$("$FASTBOOT" devices 2>/dev/null | awk '$2=="fastboot" {print $1" (fastboot)"}' | paste -sd ', ' - || true)
+    fi
+    if [[ -n $adb_out || -n $fb_out ]]; then
+        printf '%s%s\n' "${adb_out:+$adb_out}${adb_out:+${fb_out:+, }}" "$fb_out"
+    else
+        echo "none connected"
+    fi
+}
+
 # ---------------------------------------------------------------- commands
 do_status() {
-    local dir image count=0 partials=0 memory disk log_file log_tail
+    local dir image count=0 partials=0 memory disk log_file log_tail ryu_repo
     say "Running now"
     dir=$(busy_jobs)
     echo "${dir:-no build, flash or upload}"
@@ -568,8 +627,19 @@ do_status() {
     memory=$(awk '/^(MemTotal|SwapTotal)/ {s += $2} END {print int(s / 1048576)}' /proc/meminfo 2>/dev/null || echo "?")
     disk=$(df -PB1G "$TOOLS" 2>/dev/null | awk 'NR == 2 {print $4}' || echo "?")
     echo "Resources      $memory GiB memory+swap, $disk GiB free disk"
+    echo "Recovery       ${FROGGER_RECOVERY:-aera}"
+    echo "Standalone     ${STANDALONE_APPS_COUNT} apps"
+    echo "Phone          $(phone_status_line)"
     say "Source"
-    git -C "$TOOLS" log -1 --format='frogger-build  %h %s (%cs)' 2>/dev/null || echo "frogger-build: not a git checkout"
+    repo_status_line "frogger-build" "$TOOLS"
+    repo_status_line "FroggerPro" "$ROOT/device/nothing/FroggerPro"
+    repo_status_line "SetupWizard" "$ROOT/packages/apps/SetupWizard"
+    for ryu_repo in "${RYU_ROOT:-}" "$(dirname "$(dirname "$ROOT")")/ryu-linux" "$(dirname "$ROOT")/ryu-linux"; do
+        if [[ -n $ryu_repo && ( -d $ryu_repo/.git || -f $ryu_repo/.git ) ]]; then
+            repo_status_line "ryu-linux" "$ryu_repo"
+            break
+        fi
+    done
     version_line
     say "Android images ($OUT)"
     if [[ -s $OUT/vbmeta.img ]]; then android_line; else echo "not built"; fi
@@ -624,15 +694,18 @@ do_build() {
     case "$WHAT" in
         android)
             say "Plan: build the Android user OTA (slot A) at the current source"
+            echo "Recovery: ${FROGGER_RECOVERY:-aera}"
             echo "Runs: $( ((CLEAN)) && echo 'FULL_CLEAN=1 ')combined-build.sh"
             echo "Then: $OUT" ;;
         all)
             say "Plan: build the Android OTA, the standalone apps and the 55 GiB $(linux_name) slot B image"
+            echo "Recovery: ${FROGGER_RECOVERY:-aera}"
             echo "Bundle: $BUILDS/RyuKaeru-FroggerPro-<run>/$LINUX_OS/"
             echo "Runs: combined-build-only.sh --$LINUX_OS --build ${clean_args[*]}"
             "$FB/combined-build-only.sh" "--$LINUX_OS" --check "${clean_args[@]}" ;;
         release)
-            say "Plan: build a public release (ROM and apps) without uploading it"
+            say "Plan: build a public release (ROM and ${STANDALONE_APPS_COUNT} apps) without uploading it"
+            echo "Recovery: ${FROGGER_RECOVERY:-aera}"
             if (( ${#release_args[@]} )); then
                 echo "Uses the Android checkout's ROM and app versions without editing it."
             else
@@ -641,6 +714,17 @@ do_build() {
             echo "Runs: PUBLISH=0 build-and-publish.sh --build --no-dualboot ${release_args[*]} -j ${JOBS:-$HALF}"
             echo "Then: $RELEASES"
             "$FB/release.sh" --check-only ;;
+        apps)
+            local app_ver="1.0" app_out="$ROOT/out-standalone"
+            if [[ -r $ROOT/device/nothing/FroggerPro/apps/KaeruCommon/Android.bp ]]; then
+                app_ver=$(sed -nE 's/.*"--version-name", "([^"]+)".*/\1/p' "$ROOT/device/nothing/FroggerPro/apps/KaeruCommon/Android.bp" | head -n1 || true)
+                app_ver=${app_ver:-1.0}
+            fi
+            say "Plan: build & sign all ${STANDALONE_APPS_COUNT} standalone Kaeru Suite APKs"
+            echo "App version: $app_ver"
+            echo "Recovery:    ${FROGGER_RECOVERY:-aera}"
+            echo "Runs:        build-standalone-apps.sh $app_ver --variant user --out-dir $app_out"
+            echo "Then:        $app_out" ;;
     esac
     (( ! CLEAN )) || echo "--clean deletes $ROOT/out first."
     say "Source and room"
@@ -651,11 +735,18 @@ do_build() {
     confirm "BUILD ${WHAT^^}"
     export RYUKAERU_MAIN="$SELF"
     ryukaeru_build_environment
-    echo "Android build number: $BUILD_NUMBER"
+    echo "Android build number: $BUILD_NUMBER (recovery=${FROGGER_RECOVERY:-aera})"
     case "$WHAT" in
         android) FULL_CLEAN=$CLEAN gently bash "$FB/combined-build.sh" ;;
         all)     gently "$FB/combined-build-only.sh" "--$LINUX_OS" --build "${clean_args[@]}" ;;
         release) env -u SKIP_BUILD PUBLISH=0 nice -n 19 taskset -c "0-$((HALF - 1))" bash "$FB/build-and-publish.sh" --build --no-dualboot "${release_args[@]}" -j "${JOBS:-$HALF}" ;;
+        apps)
+            local app_ver="1.0" app_out="$ROOT/out-standalone"
+            if [[ -r $ROOT/device/nothing/FroggerPro/apps/KaeruCommon/Android.bp ]]; then
+                app_ver=$(sed -nE 's/.*"--version-name", "([^"]+)".*/\1/p' "$ROOT/device/nothing/FroggerPro/apps/KaeruCommon/Android.bp" | head -n1 || true)
+                app_ver=${app_ver:-1.0}
+            fi
+            gently bash "$FB/build-standalone-apps.sh" "$app_ver" --variant user --out-dir "$app_out" ;;
     esac
     say "Build finished. Nothing was flashed or published."
 }
@@ -744,6 +835,36 @@ flash_android() {
     fi
     export RYU_EXPECT_SLOT=a
     if (( WIPE )); then "$FB/flash-lineage.sh" --wipe; else "$FB/flash-lineage.sh"; fi
+}
+
+flash_recovery() {
+    local mine theirs
+    [[ -s $OUT/recovery.img ]] || fail "Missing recovery image: $OUT/recovery.img"
+    [[ -s $OUT/vbmeta.img ]] || fail "Missing vbmeta image: $OUT/vbmeta.img"
+    say "Plan: flash recovery_a only"
+    echo "Image:  $OUT/recovery.img"
+    echo "Slot A: $(android_line)"
+    echo "Slot B: not written (Linux protected)"
+    if [[ -n $BUNDLE || -n $(ls -d "$BUILDS"/RyuKaeru-FroggerPro-*/"$LINUX_OS" 2>/dev/null) ]]; then
+        pick_bundle
+        mine=$(rollback_of "$OUT/vbmeta.img")
+        theirs=$(rollback_of "$BUNDLE/vbmeta.img")
+        [[ -n $mine && $mine == "$theirs" ]] ||
+            fail "Rollback index differs: Android ${mine:-none}, slot B image ${theirs:-none} ($BUNDLE). Pass --bundle matching the phone or rebuild both."
+        echo "Rollback index $mine matches $BUNDLE"
+    else
+        echo "NOT checked: no slot B image here to compare the rollback index with."
+    fi
+    dry_run_end
+    hold_phone_lock
+    require_phone_idle
+    echo
+    echo "This restarts the phone into the bootloader and writes ONLY recovery_a."
+    confirm "FLASH RECOVERY"
+    enter_fastboot
+    [[ $(getvar current-slot) == a ]] || fail "Slot B is active, so this would not target Android recovery_a. Run: fastboot -s $SERIAL set_active a   then start again."
+    fb flash recovery_a "$OUT/recovery.img"
+    say "recovery_a written. Slot B was left untouched."
 }
 
 flash_linux() {
@@ -1229,6 +1350,34 @@ do_stage() {
 }
 
 do_publish() {
+    if [[ $WHAT == site ]]; then
+        local site_dir="$FB/site" deploy_cmd=()
+        [[ -f $site_dir/updates.json ]] || fail "Missing $site_dir/updates.json"
+        [[ -f $site_dir/downloads.html ]] || fail "Missing $site_dir/downloads.html"
+        if [[ -x $FB/security-check.sh ]]; then
+            "$FB/security-check.sh" || fail "security-check.sh failed"
+        fi
+        say "Plan: deploy reapingonline.org site"
+        echo "Source: $site_dir (updates.json + downloads.html present)"
+        if command -v wrangler >/dev/null 2>&1; then
+            deploy_cmd=(wrangler pages deploy "$site_dir" --project-name reapingonline --branch main --commit-dirty=true)
+        elif command -v npx >/dev/null 2>&1; then
+            deploy_cmd=(npx --yes wrangler pages deploy "$site_dir" --project-name reapingonline --branch main --commit-dirty=true)
+        else
+            deploy_cmd=(wrangler pages deploy "$site_dir" --project-name reapingonline --branch main --commit-dirty=true)
+        fi
+        echo "Runs:   ${deploy_cmd[*]}"
+        dry_run_end
+        require_idle
+        confirm "PUBLISH SITE"
+        if [[ -x $FB/security-check.sh ]]; then
+            "$FB/security-check.sh" || fail "security-check.sh failed"
+        fi
+        command -v "${deploy_cmd[0]}" >/dev/null 2>&1 || fail "${deploy_cmd[0]} is not installed; install npm/wrangler first"
+        "${deploy_cmd[@]}"
+        say "Site deployed."
+        return 0
+    fi
     local sr="" feed="" rel="" apps version="" staged_rom_ver="" br="" ba="" br_ver="" ba_ver="" stale=()
     local args=(--no-dualboot)
     # Pick highest semantic version (not mtime) from releases/.
@@ -1293,6 +1442,68 @@ do_publish() {
     require_idle
     confirm "PUBLISH ${WHAT^^} $( [[ $WHAT == rom ]] && basename "$rel" | cut -d- -f2 || echo "$version")"
     SKIP_BUILD=1 PUBLISH=1 OTA_PRUNE_PREVIOUS=false bash "$FB/build-and-publish.sh" "${args[@]}" --apps "$version"
+}
+
+do_test() {
+    local passed=0 failed=0 skipped=0 name
+    local -a results=()
+    run_check() {
+        local label=$1
+        shift
+        say "Test: $label"
+        if "$@"; then
+            passed=$((passed + 1))
+            results+=("${C_GL}PASS${C_RS}  $label")
+        else
+            failed=$((failed + 1))
+            results+=("${C_CR}FAIL${C_RS}  $label")
+        fi
+    }
+    skip_check() {
+        skipped=$((skipped + 1))
+        results+=("${C_AM}SKIP${C_RS}  $1 ($2)")
+    }
+
+    local pkg_check="$ROOT/device/nothing/FroggerPro/tools/check-kaeru-packaging.py"
+    if [[ -f $pkg_check ]]; then
+        run_check "check-kaeru-packaging.py" python3 "$pkg_check"
+    else
+        skip_check "check-kaeru-packaging.py" "not present"
+    fi
+
+    if [[ -f $FB/tests/test_ryukaeru.py ]]; then
+        if [[ ${RYUKAERU_IN_TEST:-0} == 1 ]]; then
+            skip_check "tests/test_ryukaeru.py" "already inside test run"
+        else
+            run_check "tests/test_ryukaeru.py" env RYUKAERU_IN_TEST=1 python3 -m pytest -p no:cacheprovider -q "$FB/tests/test_ryukaeru.py"
+        fi
+    else
+        skip_check "tests/test_ryukaeru.py" "not present"
+    fi
+
+    local rec_tests="$ROOT/device/nothing/FroggerPro/recovery/ryu/tests/run-host-tests.sh"
+    if [[ -f $rec_tests ]]; then
+        run_check "recovery/ryu/tests/run-host-tests.sh" bash "$rec_tests"
+    else
+        skip_check "recovery/ryu/tests/run-host-tests.sh" "not present"
+    fi
+
+    local off_tests=""
+    for cand in "$ROOT/support/offline-tests.sh" "$(dirname "$(dirname "$ROOT")")/support/offline-tests.sh"; do
+        if [[ -f $cand ]]; then off_tests=$cand; break; fi
+    done
+    if [[ -n $off_tests ]]; then
+        run_check "support/offline-tests.sh" bash "$off_tests"
+    else
+        skip_check "support/offline-tests.sh" "not present"
+    fi
+
+    say "Verification summary"
+    for name in "${results[@]}"; do
+        printf '  %s\n' "$name"
+    done
+    printf '\nTotal: %d passed, %d failed, %d skipped\n' "$passed" "$failed" "$skipped"
+    (( failed == 0 )) || fail "$failed verification check(s) failed"
 }
 
 case "$CMD" in
