@@ -18,19 +18,23 @@ from kaeru_ui import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk
 from gi.repository import GdkPixbuf
 
 CSS = """
-window.camera { background: #000000; }
-.cam-bar { background: rgba(7,11,15,0.86); padding: 10px 12px 16px 12px; }
+window.camera { background: #050507; font-family: "Barlow", "Cantarell", "Noto Sans", sans-serif; }
+.cam-bar { background: rgba(13,13,17,0.92); border-top: 1px solid #2A2B36;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.08); padding: 10px 12px 16px 12px; }
 .cam-chip { border-radius: 999px; min-width: 46px; min-height: 40px; padding: 0 6px; font-weight: 700; font-size: 14px;
-  background: rgba(17,25,35,0.8); color: #eaeff4; border: 1px solid #243242; box-shadow: none; }
-.cam-chip:checked { background: #143524; border-color: #3ddc84; color: #a7f7c8; }
-.cam-shutter { border-radius: 999px; min-width: 74px; min-height: 74px; padding: 0; background: #ffffff; border: 5px solid #3ddc84; box-shadow: none; }
-.cam-shutter:active { background: #a7f7c8; }
-.cam-shutter:disabled { opacity: 0.45; }
-.cam-shutter.video { background: #ee5a50; border-color: #ffffff; }
-.cam-shutter.running { background: #ffffff; border-color: #ee5a50; }
-.cam-round { border-radius: 999px; min-width: 54px; min-height: 54px; padding: 0; background: #111923; border: 1px solid #243242; box-shadow: none; }
-.cam-note { background: rgba(7,11,15,0.75); border-radius: 999px; padding: 6px 14px; font-weight: 700; }
-.cam-count { font-size: 96px; font-weight: 800; }
+  background: rgba(20,20,26,0.88); color: #F0F3F1; border: 1px solid #2A2B36;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.08); }
+.cam-chip:checked { background: #0F3524; border-color: #2CE896; color: #2CE896; }
+.cam-shutter { border-radius: 999px; min-width: 74px; min-height: 74px; padding: 0; background: #F0F3F1; border: 5px solid #16B870; box-shadow: 0 0 16px rgba(22,184,112,0.28); }
+.cam-shutter:active { background: #2CE896; }
+.cam-shutter:disabled { opacity: 0.45; box-shadow: none; }
+.cam-shutter.video { background: #F0524F; border-color: #F0F3F1; box-shadow: 0 0 16px rgba(240,82,79,0.28); }
+.cam-shutter.running { background: #F0F3F1; border-color: #F0524F; }
+.cam-round { border-radius: 999px; min-width: 54px; min-height: 54px; padding: 0;
+  background-color: #14141A; background-image: linear-gradient(180deg, #191922 0%, #121218 100%);
+  border: 1px solid #2A2B36; box-shadow: inset 0 1px 0 rgba(255,255,255,0.08); }
+.cam-note { background: rgba(13,13,17,0.84); border: 1px solid #2A2B36; border-radius: 999px; padding: 6px 14px; font-weight: 700; color: #F0F3F1; }
+.cam-count { font-size: 96px; font-weight: 700; color: #F0F3F1; }
 """
 LENS_ORDER = (("ultrawide", "0.6×"), ("wide", "1×"), ("tele", "3.5×"))
 TILTS = {"normal": 0, "left-up": 90, "bottom-up": 180, "right-up": 270}
@@ -79,7 +83,7 @@ class Viewfinder(Gtk.Widget):
                 snapshot.append_color(colour, Graphene.Rect().init(left + bw * k / 3, top, 1, bh))
                 snapshot.append_color(colour, Graphene.Rect().init(left, top + bh * k / 3, bw, 1))
         if self.mark:
-            colour.parse("#3ddc84" if self.mark[2] else "rgba(255,255,255,0.8)")
+            colour.parse("#2CE896" if self.mark[2] else "rgba(240,243,241,0.82)")
             x, y = self.mark[:2]
             snapshot.append_stroke(Gsk.Path.parse(f"M{x - 34} {y - 34}h68v68h-68z"), Gsk.Stroke.new(2), colour)
         if self.blink:

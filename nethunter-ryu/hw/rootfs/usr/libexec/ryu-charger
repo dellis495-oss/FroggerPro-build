@@ -8,6 +8,7 @@ Hold power 1.5 s: continue to the desktop. Short press: light the screen. Unplug
 `ryu-charger --ui` is the window, run inside phoc.
 """
 import glob
+import math
 import os
 import select
 import signal
@@ -25,6 +26,85 @@ BACKLIGHT = "/sys/class/backlight/panel0-backlight/brightness"
 BRIGHTNESS = 1200   # of 16383
 EVENT = struct.Struct("llHHi")
 EV_KEY, KEY_POWER = 1, 116
+
+CHARGER_CSS = b"""
+window {
+    background-color: #08080B;
+    background-image: radial-gradient(ellipse at 50% 44%, #0F3524 0%, #08080B 62%, #050507 100%);
+    color: #F0F3F1;
+    font-family: "Barlow", "Noto Sans", sans-serif;
+}
+.charger-card {
+    background-color: #14141A;
+    background-image: linear-gradient(180deg, #191922 0%, #14141A 100%);
+    border: 1px solid #2A2B36;
+    border-radius: 28px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 16px 40px rgba(0, 0, 0, 0.55);
+    padding: 36px 32px 30px 32px;
+}
+.eyebrow {
+    color: #6E7774;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+}
+.eyebrow-dot {
+    background-color: #16B870;
+    border-radius: 999px;
+    min-width: 7px;
+    min-height: 7px;
+}
+.level {
+    color: #F0F3F1;
+    font-size: 62px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+}
+.level-unit {
+    color: #2CE896;
+    font-size: 20px;
+    font-weight: 700;
+}
+.status-pill {
+    background-color: #0F3524;
+    color: #2CE896;
+    border: 1px solid rgba(22, 184, 112, 0.42);
+    border-radius: 999px;
+    padding: 6px 18px;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+}
+.status-pill.low {
+    background-color: rgba(245, 158, 11, 0.14);
+    color: #F59E0B;
+    border-color: rgba(245, 158, 11, 0.45);
+}
+.status-pill.reading {
+    background-color: #1C1C24;
+    color: #A0A9A6;
+    border-color: #2A2B36;
+}
+.divider {
+    background-color: #2A2B36;
+    min-height: 1px;
+}
+.hint-pill {
+    background-color: #0D0D11;
+    color: #A0A9A6;
+    border: 1px solid #2A2B36;
+    border-radius: 999px;
+    padding: 9px 20px;
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+}
+.hint {
+    color: #A0A9A6;
+    font-size: 14px;
+    font-weight: 500;
+}
+"""
 
 
 def read(path):
@@ -45,6 +125,14 @@ def plugged(root=SUPPLIES):
 def battery_text(root=SUPPLIES):
     level, status = read(f"{root}/battery/capacity"), read(f"{root}/battery/status")
     return (f"{level}%" if level else "…"), {"Full": "Fully charged"}.get(status, status or "Reading battery")
+
+
+def _parse_level(text):
+    raw = text.rstrip("%").strip()
+    try:
+        return max(0, min(100, int(raw)))
+    except ValueError:
+        return None
 
 
 class Charger:
@@ -127,6 +215,68 @@ def main():
             os.killpg(screen.pid, signal.SIGKILL)
 
 
+def _draw_ring(area, cr, width, height, state):
+    cx, cy = width / 2.0, height / 2.0
+    radius = min(width, height) / 2.0 - 18.0
+    start_ang = -math.pi / 2.0
+
+    # Outer Obsidian hairline rim
+    cr.arc(cx, cy, radius + 9.0, 0, 2 * math.pi)
+    cr.set_source_rgba(0x2A / 255.0, 0x2B / 255.0, 0x36 / 255.0, 0.85)
+    cr.set_line_width(1.2)
+    cr.stroke()
+
+    # Track background
+    cr.arc(cx, cy, radius, 0, 2 * math.pi)
+    cr.set_source_rgba(0x25 / 255.0, 0x26 / 255.0, 0x30 / 255.0, 1.0)
+    cr.set_line_width(11.0)
+    cr.stroke()
+
+    pct = state["pct"]
+    frac = 0.25 if pct is None else max(0.02, pct / 100.0)
+    end_ang = start_ang + 2 * math.pi * frac
+
+    if pct is None:
+        base_r, base_g, base_b = 0x6E / 255.0, 0x77 / 255.0, 0x74 / 255.0
+        glow_r, glow_g, glow_b = 0x16 / 255.0, 0xB8 / 255.0, 0x70 / 255.0
+    elif pct <= 20:
+        base_r, base_g, base_b = 0xF5 / 255.0, 0x9E / 255.0, 0x0B / 255.0
+        glow_r, glow_g, glow_b = 0xFB / 255.0, 0xBF / 255.0, 0x24 / 255.0
+    else:
+        base_r, base_g, base_b = 0x16 / 255.0, 0xB8 / 255.0, 0x70 / 255.0
+        glow_r, glow_g, glow_b = 0x2C / 255.0, 0xE8 / 255.0, 0x96 / 255.0
+
+    # Soft glow halo stroke
+    cr.set_line_cap(1)  # CAIRO_LINE_CAP_ROUND
+    cr.arc(cx, cy, radius, start_ang, end_ang)
+    cr.set_source_rgba(base_r, base_g, base_b, 0.28)
+    cr.set_line_width(21.0)
+    cr.stroke()
+
+    # Main luminous arc
+    cr.arc(cx, cy, radius, start_ang, end_ang)
+    cr.set_source_rgba(base_r, base_g, base_b, 1.0)
+    cr.set_line_width(11.0)
+    cr.stroke()
+
+    # Crisp inner specular arc
+    cr.arc(cx, cy, radius, start_ang, end_ang)
+    cr.set_source_rgba(glow_r, glow_g, glow_b, 0.85)
+    cr.set_line_width(4.0)
+    cr.stroke()
+
+    # Leading specular endpoint dot
+    if pct is not None and pct > 0:
+        ex = cx + radius * math.cos(end_ang)
+        ey = cy + radius * math.sin(end_ang)
+        cr.arc(ex, ey, 7.0, 0, 2 * math.pi)
+        cr.set_source_rgba(glow_r, glow_g, glow_b, 0.45)
+        cr.fill()
+        cr.arc(ex, ey, 3.6, 0, 2 * math.pi)
+        cr.set_source_rgba(0xF0 / 255.0, 0xF3 / 255.0, 0xF1 / 255.0, 1.0)
+        cr.fill()
+
+
 def ui():
     import gi
     gi.require_version("Gdk", "4.0")
@@ -135,21 +285,90 @@ def ui():
 
     Gtk.init()
     style = Gtk.CssProvider()
-    style.load_from_data(b"window{background:#000;color:#3ddc84;}.level{font-size:72px;font-weight:300;}"
-                         b".hint{color:#8a8a8a;}")
+    style.load_from_data(CHARGER_CSS)
     Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), style, 800)
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, valign=Gtk.Align.CENTER)
-    level, status = Gtk.Label(css_classes=["level"]), Gtk.Label()
-    hint = Gtk.Label(label="Hold power to start Linux", css_classes=["hint"], margin_top=48)
-    for label in (level, status, hint):
-        box.append(label)
-    window = Gtk.Window(child=box, decorated=False, title="Charging")
+
+    state = {"pct": None}
+    card = Gtk.Box(
+        orientation=Gtk.Orientation.VERTICAL,
+        spacing=18,
+        halign=Gtk.Align.CENTER,
+        valign=Gtk.Align.CENTER,
+        css_classes=["charger-card"],
+    )
+    card.set_size_request(312, -1)
+
+    eyebrow_row = Gtk.Box(
+        orientation=Gtk.Orientation.HORIZONTAL,
+        spacing=8,
+        halign=Gtk.Align.CENTER,
+    )
+    eyebrow_dot = Gtk.Box(valign=Gtk.Align.CENTER, css_classes=["eyebrow-dot"])
+    eyebrow = Gtk.Label(label="RYUKAERU · POWER", css_classes=["eyebrow"])
+    eyebrow_row.append(eyebrow_dot)
+    eyebrow_row.append(eyebrow)
+    card.append(eyebrow_row)
+
+    ring = Gtk.DrawingArea()
+    ring.set_content_width(228)
+    ring.set_content_height(228)
+    ring.set_halign(Gtk.Align.CENTER)
+    ring.set_draw_func(_draw_ring, state)
+
+    level_box = Gtk.Box(
+        orientation=Gtk.Orientation.VERTICAL,
+        spacing=2,
+        halign=Gtk.Align.CENTER,
+        valign=Gtk.Align.CENTER,
+    )
+    level = Gtk.Label(css_classes=["level"])
+    sub = Gtk.Label(label="BATTERY", css_classes=["eyebrow"])
+    level_box.append(level)
+    level_box.append(sub)
+
+    overlay = Gtk.Overlay(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+    overlay.set_child(ring)
+    overlay.add_overlay(level_box)
+    card.append(overlay)
+
+    status = Gtk.Label(css_classes=["status-pill"], halign=Gtk.Align.CENTER)
+    card.append(status)
+
+    divider = Gtk.Box(css_classes=["divider"], margin_top=6)
+    divider.set_hexpand(True)
+    card.append(divider)
+
+    hint = Gtk.Label(
+        label="Hold power 1.5s to start Linux",
+        css_classes=["hint", "hint-pill"],
+        halign=Gtk.Align.CENTER,
+    )
+    card.append(hint)
+
+    root = Gtk.Box(
+        orientation=Gtk.Orientation.VERTICAL,
+        valign=Gtk.Align.CENTER,
+        halign=Gtk.Align.CENTER,
+    )
+    root.append(card)
+
+    window = Gtk.Window(child=root, decorated=False, title="Charging")
 
     def refresh():
-        text = battery_text()
-        level.set_text(text[0])
-        status.set_text(text[1])
+        lvl_text, st_text = battery_text()
+        pct = _parse_level(lvl_text)
+        state["pct"] = pct
+        level.set_text(lvl_text)
+        status.set_text(st_text.upper())
+        status.remove_css_class("low")
+        status.remove_css_class("reading")
+        if pct is None:
+            status.add_css_class("reading")
+        elif pct <= 20:
+            status.add_css_class("low")
+        ring.queue_draw()
         return True
+
     refresh()
     GLib.timeout_add_seconds(5, refresh)
     window.fullscreen()

@@ -31,6 +31,7 @@ class Pages(Adw.ApplicationWindow):
         self.tabs[self.PAGES[0][0]].set_active(True)
         self.toasts = Adw.ToastOverlay(child=self.stack)
         self.header = Adw.HeaderBar(title_widget=ui.label(self.TITLE, "kaeru-title"))
+        self.header.add_css_class("kaeru-header")
         view = Adw.ToolbarView(content=self.toasts)
         view.add_top_bar(self.header)
         view.add_bottom_bar(nav)

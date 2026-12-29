@@ -1,32 +1,84 @@
 #!/bin/sh
 set -eu
+
+RYU_CSS="/usr/share/ryukaeru/ryukaeru-gtk4.css"
+ensure_gtk_css() {
+    [ -r "$RYU_CSS" ] || return 0
+    cfg="${XDG_CONFIG_HOME:-$HOME/.config}/gtk-4.0"
+    css="$cfg/gtk.css"
+    import_line="@import url(\"file://$RYU_CSS\");"
+    if [ -f "$css" ] && grep -qF "ryukaeru-gtk4.css" "$css"; then
+        return 0
+    fi
+    mkdir -p "$cfg"
+    tmp="$(mktemp "$cfg/.gtk.css.XXXXXX")"
+    {
+        printf '%s\n' "$import_line"
+        if [ -f "$css" ]; then
+            cat "$css"
+        fi
+    } > "$tmp"
+    mv "$tmp" "$css"
+}
+
+ensure_gtk_css
+
 # Flatpak apps cannot start on a kernel without user namespaces, so offer Kali packages.
 if [ ! -e /proc/self/ns/user ]; then
-    exec kgx -- bash -c '
-echo "Install an app from Kali. This kernel cannot run Flathub apps yet."
+    exec kgx --title="RyuKaeru App Store" -- bash -c '
+if [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+    C_EM="\033[38;2;22;184;112m"
+    C_GL="\033[38;2;44;232;150m"
+    C_CR="\033[38;2;240;82;79m"
+    C_MU="\033[38;2;160;169;166m"
+    C_TX="\033[38;2;240;243;241m"
+    C_BD="\033[1m"
+    C_RS="\033[0m"
+else
+    C_EM="" C_GL="" C_CR="" C_MU="" C_TX="" C_BD="" C_RS=""
+fi
+printf "\n${C_EM}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${C_RS}\n"
+printf "${C_BD}${C_TX}  RYUKAERU${C_RS} ${C_GL}NETHUNTER${C_RS} ${C_MU}· APP STORE${C_RS}\n"
+printf "${C_CR}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${C_RS}\n"
+printf "${C_MU}Install packages from Kali Rolling (Flathub requires user namespaces).${C_RS}\n\n"
 sudo apt-get update || { read -r -p "Update failed. Press Enter to close"; exit 1; }
-while read -r -p "Search for (Enter to close): " words && [ -n "$words" ]; do
+while printf "\n${C_GL}Search for${C_RS} (Enter to close): " && IFS= read -r words && [ -n "$words" ]; do
     apt-cache search --names-only -- "$words" | head -40
-    read -r -p "Package to install (Enter to search again): " name
+    printf "${C_GL}Package to install${C_RS} (Enter to search again): "
+    IFS= read -r name
     [ -n "$name" ] || continue
-    if ! [[ $name =~ ^[a-z0-9][a-z0-9+.-]+$ ]]; then echo "Invalid package name."; continue; fi
-    sudo apt-get --no-remove install "$name" || echo "Not installed. Review the messages above."
+    if ! [[ $name =~ ^[a-z0-9][a-z0-9+.-]+$ ]]; then printf "${C_CR}Invalid package name.${C_RS}\n"; continue; fi
+    sudo apt-get --no-remove install "$name" || printf "${C_CR}Not installed. Review the messages above.${C_RS}\n"
 done
 '
 fi
 if command -v gnome-software >/dev/null && command -v flatpak >/dev/null && flatpak remotes --columns=name | grep -qx flathub; then
     exec gnome-software
 fi
-exec kgx -- bash -c '
-echo "Set up GNOME Software and Flathub using your configured package sources."
+exec kgx --title="RyuKaeru App Store" -- bash -c '
+if [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+    C_EM="\033[38;2;22;184;112m"
+    C_GL="\033[38;2;44;232;150m"
+    C_CR="\033[38;2;240;82;79m"
+    C_MU="\033[38;2;160;169;166m"
+    C_TX="\033[38;2;240;243;241m"
+    C_BD="\033[1m"
+    C_RS="\033[0m"
+else
+    C_EM="" C_GL="" C_CR="" C_MU="" C_TX="" C_BD="" C_RS=""
+fi
+printf "\n${C_EM}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${C_RS}\n"
+printf "${C_BD}${C_TX}  RYUKAERU${C_RS} ${C_GL}NETHUNTER${C_RS} ${C_MU}· APP STORE SETUP${C_RS}\n"
+printf "${C_CR}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${C_RS}\n"
+printf "${C_MU}Set up GNOME Software and Flathub using your configured package sources.${C_RS}\n\n"
 read -r -p "Download and install now? [y/N] " choice
 case "$choice" in y|Y) ;; *) exit 0 ;; esac
 if sudo apt-get update &&
    sudo apt-get --no-remove --no-install-recommends install gnome-software flatpak gnome-software-plugin-flatpak &&
    sudo flatpak remote-add --system --if-not-exists flathub /usr/share/ryukaeru/flathub.flatpakrepo; then
-    echo "Ready. Tap App store to open it."
+    printf "${C_GL}Ready. Tap App store to open it.${C_RS}\n"
 else
-    echo "Install incomplete. Review the messages above."
+    printf "${C_CR}Install incomplete. Review the messages above.${C_RS}\n"
 fi
 read -r -p "Press Enter to close"
 '

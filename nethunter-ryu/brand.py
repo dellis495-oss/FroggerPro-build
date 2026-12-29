@@ -7,9 +7,10 @@ import sys
 ASSETS = {
     "kaeru-emblem-512.png": "usr/share/icons/hicolor/512x512/apps/ryukaeru.png",
     "icons/mipmap-xxxhdpi/ic_launcher.png": "usr/share/pixmaps/ryukaeru-heart.png",
-    "kaeru-wallpaper-1260x2800.jpg": "usr/share/backgrounds/ryukaeru/mobile.jpg",
 }
-WALLPAPER = "file:///" + ASSETS["kaeru-wallpaper-1260x2800.jpg"]
+WALLPAPER_SRC = Path(__file__).resolve().parent / "mobile/ryu-nethunter-wall.jpg"
+WALLPAPER_DEST = "usr/share/backgrounds/ryukaeru/mobile.jpg"
+WALLPAPER = "file:///" + WALLPAPER_DEST
 LAUNCHERS = {
     "ryucontrol": ("RyuHeart", "heart"),
     "kaeruosint": ("Kaeru OSINT", "search"),
@@ -134,6 +135,12 @@ def install(root, assets):
         path = root / dest
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(assets / source, path)
+    if WALLPAPER_SRC.is_file():
+        wall_dest = root / WALLPAPER_DEST
+        wall_dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(WALLPAPER_SRC, wall_dest)
+    else:
+        raise SystemExit(f"Missing NetHunter wallpaper: {WALLPAPER_SRC}")
     files = {
         "os-release": release(vendor.read_text()),
         "hostname": "ryukaeru-nethunter\n",
@@ -198,5 +205,7 @@ if __name__ == "__main__":
     for source in ASSETS:
         if not (assets / source).is_file():
             raise SystemExit(f"Missing RyuKaeru artwork: {source}")
+    if not WALLPAPER_SRC.is_file():
+        raise SystemExit(f"Missing NetHunter wallpaper: {WALLPAPER_SRC}")
     if sys.argv[1:] != ["--check"]:
         install(Path(sys.argv[1]), assets)

@@ -1184,7 +1184,7 @@ class NetHunterTests(unittest.TestCase):
         self.assertIn("kgx-terminal vte-terminal", gtk_css)
         self.assertNotIn("\nvte-terminal {", gtk_css)
         charger = (cfg / "hw/rootfs/usr/libexec/ryu-charger").read_text()
-        self.assertIn("#3ddc84", charger)
+        self.assertIn("#16B870", charger)
         self.assertNotIn("#9fe8b4", charger)
 
     def test_froggerpro_wifi_init_and_service(self):

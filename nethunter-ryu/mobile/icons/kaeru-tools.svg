@@ -1,12 +1,69 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-<defs>
-<linearGradient id="rim" x2="0" y2="1"><stop stop-color="#43f9d6"/><stop offset="1" stop-color="#039896"/></linearGradient>
-<linearGradient id="face" x2=".2" y2="1"><stop stop-color="#039896"/><stop offset="1" stop-color="#101729"/></linearGradient>
-</defs>
-<rect x="7" y="13" width="114" height="111" rx="32" fill="#080e1c"/>
-<path d="M8 50Q8 37 15 29C15 4 42-3 55 17H73C86-3 113 4 113 29Q120 37 120 50V89Q120 120 89 120H39Q8 120 8 89Z" fill="url(#rim)"/>
-<rect x="13" y="27" width="102" height="87" rx="27" fill="url(#face)"/>
-<g fill="#0c1524"><circle cx="35" cy="23" r="10"/><circle cx="93" cy="23" r="10"/></g>
-<g fill="white"><circle cx="38" cy="20" r="3"/><circle cx="90" cy="20" r="3"/></g>
-<g fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><path d="M31 50h66M31 72h66M31 94h66"/><g fill="#093c41"><circle cx="49" cy="50" r="7"/><circle cx="79" cy="72" r="7"/><circle cx="55" cy="94" r="7"/></g></g>
+  <defs>
+    <linearGradient id="shell" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#181922"/>
+      <stop offset="55%" stop-color="#0E0E14"/>
+      <stop offset="100%" stop-color="#08080B"/>
+    </linearGradient>
+    <linearGradient id="face" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#14141A"/>
+      <stop offset="100%" stop-color="#08080B"/>
+    </linearGradient>
+    <linearGradient id="spec" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="40%" stop-color="#16B870" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#F0524F" stop-opacity="0.22"/>
+    </linearGradient>
+    <radialGradient id="auraEm" cx="0.30" cy="0.46" r="0.50">
+      <stop offset="0%" stop-color="#16B870" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#16B870" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="auraCr" cx="0.72" cy="0.62" r="0.44">
+      <stop offset="0%" stop-color="#F0524F" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#F0524F" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <!-- Layered translucent drop shadow -->
+  <path d="M8 54Q8 41 15 33C15 8 42 1 55 21H73C86 1 113 8 113 33Q120 41 120 54V93Q120 124 89 124H39Q8 124 8 93Z" fill="#050507" fill-opacity="0.55"/>
+  <path d="M10 52Q10 39 17 31C17 6 43 -1 55 19H73C85 -1 111 6 111 31Q118 39 118 52V91Q118 122 87 122H41Q10 122 10 91Z" fill="#050507" fill-opacity="0.75"/>
+  <!-- Outer Obsidian Kaeru squircle shell -->
+  <path d="M8 50Q8 37 15 29C15 4 42 -3 55 17H73C86 -3 113 4 113 29Q120 37 120 50V89Q120 120 89 120H39Q8 120 8 89Z" fill="url(#shell)" stroke="#2A2B36" stroke-width="1.5"/>
+  <!-- Specular top rim -->
+  <path d="M8.8 50Q8.8 37.3 15.7 29.4C15.7 4.9 42.1 -1.8 55 17.8H73C85.9 -1.8 112.3 4.9 112.3 29.4Q119.2 37.3 119.2 50V89Q119.2 119.2 89 119.2H39Q8.8 119.2 8.8 89Z" fill="none" stroke="url(#spec)" stroke-width="1.4"/>
+  <!-- Inner recessed Obsidian plate -->
+  <rect x="14" y="29" width="100" height="84" rx="25" fill="url(#face)" stroke="#252630" stroke-width="1"/>
+  <rect x="14" y="29" width="100" height="84" rx="25" fill="url(#auraEm)"/>
+  <rect x="14" y="29" width="100" height="84" rx="25" fill="url(#auraCr)"/>
+  <!-- Corner HUD brackets -->
+  <path d="M23 43V37H29M105 43V37H99M23 99V105H29M105 99V105H99" fill="none" stroke="#6E7774" stroke-opacity="0.45" stroke-width="1.5" stroke-linecap="round"/>
+  <!-- Kaeru frog eyes -->
+  <g fill="#08080B" stroke="#2A2B36" stroke-width="1.2">
+    <circle cx="35" cy="23" r="9.5"/>
+    <circle cx="93" cy="23" r="9.5"/>
+  </g>
+  <circle cx="35" cy="23" r="5" fill="#16B870"/>
+  <circle cx="93" cy="23" r="5" fill="#F0524F"/>
+  <circle cx="37.2" cy="20.6" r="2.1" fill="#F0F3F1"/>
+  <circle cx="95.2" cy="20.6" r="2.1" fill="#F0F3F1"/>
+  <!-- Tactical slider matrix -->
+  <g stroke-linecap="round">
+    <!-- Track rails -->
+    <line x1="30" y1="50" x2="98" y2="50" stroke="#2A2B36" stroke-width="7"/>
+    <line x1="30" y1="71" x2="98" y2="71" stroke="#2A2B36" stroke-width="7"/>
+    <line x1="30" y1="92" x2="98" y2="92" stroke="#2A2B36" stroke-width="7"/>
+    <!-- Active fill bars (translucent halo + crisp core) -->
+    <line x1="30" y1="50" x2="50" y2="50" stroke="#16B870" stroke-opacity="0.30" stroke-width="12"/>
+    <line x1="30" y1="50" x2="50" y2="50" stroke="#2CE896" stroke-width="5.5"/>
+    <line x1="30" y1="71" x2="78" y2="71" stroke="#F0524F" stroke-opacity="0.30" stroke-width="12"/>
+    <line x1="30" y1="71" x2="78" y2="71" stroke="#F0524F" stroke-width="5.5"/>
+    <line x1="30" y1="92" x2="58" y2="92" stroke="#16B870" stroke-opacity="0.30" stroke-width="12"/>
+    <line x1="30" y1="92" x2="58" y2="92" stroke="#16B870" stroke-width="5.5"/>
+  </g>
+  <!-- Knobs -->
+  <circle cx="50" cy="50" r="8.5" fill="#0D0D11" stroke="#F0F3F1" stroke-width="3.2"/>
+  <circle cx="50" cy="50" r="3.2" fill="#2CE896"/>
+  <circle cx="78" cy="71" r="8.5" fill="#0D0D11" stroke="#F0F3F1" stroke-width="3.2"/>
+  <circle cx="78" cy="71" r="3.2" fill="#FF6B66"/>
+  <circle cx="58" cy="92" r="8.5" fill="#0D0D11" stroke="#F0F3F1" stroke-width="3.2"/>
+  <circle cx="58" cy="92" r="3.2" fill="#16B870"/>
 </svg>

@@ -151,14 +151,23 @@ class MobileTests(unittest.TestCase):
             icons = list((root / "usr/share/ryukaeru/icons").glob("*.svg"))
             self.assertEqual(len({p.read_bytes() for p in icons}), 4)
             for path in icons:
+                svg_text = path.read_text()
                 self.assertTrue(ET.parse(path).getroot().tag.endswith("svg"))
+                self.assertNotIn("<filter", svg_text.lower())
             for command in ("ryu-layout", "ryu-app-store", "ryu-android-confirm"):
                 self.assertTrue((root / "usr/bin" / command).stat().st_mode & 0o111)
             repo = (root / "etc/flatpak/remotes.d/flathub.flatpakrepo").read_text()
             self.assertIn("Url=https://dl.flathub.org/repo/", repo)
             self.assertIn("GPGKey=", repo)
+            wall = root / "usr/share/backgrounds/ryukaeru/mobile.jpg"
+            self.assertTrue(wall.is_file())
+            self.assertGreater(wall.stat().st_size, 0)
             css = (root / "usr/share/ryukaeru/ryukaeru-gtk4.css").read_text()
-            for token in ("#0a0f14", "#121a24", "#161f2a", "#1f2d3e", "#3ddc84", "#f1f5f9", "#8c9bae"):
+            for token in (
+                "#08080B", "#0D0D11", "#14141A", "#1C1C24", "#2A2B36",
+                "#16B870", "#2CE896", "#0F3524", "#F0524F", "#FF7A70",
+                "#F0F3F1", "#A0A9A6", "#6E7774", "Barlow",
+            ):
                 self.assertIn(token, css)
 
     def test_layout_consolidation_order_and_restore(self):

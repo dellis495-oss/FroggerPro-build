@@ -1,45 +1,526 @@
-/* RyuKaeru Obsidian + Emerald shared GTK4/libadwaita stylesheet */
-@define-color window_bg_color #0a0f14;
-@define-color window_fg_color #f1f5f9;
-@define-color view_bg_color #0a0f14;
-@define-color view_fg_color #f1f5f9;
-@define-color headerbar_bg_color #0a0f14;
-@define-color headerbar_fg_color #f1f5f9;
-@define-color headerbar_border_color #1f2d3e;
-@define-color card_bg_color #121a24;
-@define-color card_fg_color #f1f5f9;
-@define-color popover_bg_color #161f2a;
-@define-color popover_fg_color #f1f5f9;
-@define-color dialog_bg_color #121a24;
-@define-color dialog_fg_color #f1f5f9;
-@define-color accent_bg_color #3ddc84;
-@define-color accent_fg_color #0a0f14;
-@define-color accent_color #3ddc84;
+/* RyuKaeru NetHunter Pro — Hybrid Ronin + Tactical Depth GTK4/libadwaita stylesheet */
 
-window, .background {
-    background-color: #0a0f14;
-    color: #f1f5f9;
+/* Shared Obsidian Canvas */
+@define-color ryu_void #050507;
+@define-color ryu_bg #08080B;
+@define-color ryu_nav #0D0D11;
+@define-color ryu_card #14141A;
+@define-color ryu_elevated #1C1C24;
+@define-color ryu_highest #252630;
+@define-color ryu_border #2A2B36;
+@define-color ryu_text #F0F3F1;
+@define-color ryu_secondary #A0A9A6;
+@define-color ryu_muted #6E7774;
+
+/* Shared Emerald Core */
+@define-color ryu_emerald #16B870;
+@define-color ryu_on_emerald #040E09;
+@define-color ryu_emerald_container #0F3524;
+@define-color ryu_emerald_glow #2CE896;
+@define-color ryu_amber #F59E0B;
+
+/* NetHunter Secondary Accent — Tactical Crimson */
+@define-color ryu_crimson #F0524F;
+@define-color ryu_crimson_glow #FF6B66;
+@define-color ryu_error_text #FF7A70;
+
+/* libadwaita semantic tokens */
+@define-color window_bg_color #08080B;
+@define-color window_fg_color #F0F3F1;
+@define-color view_bg_color #08080B;
+@define-color view_fg_color #F0F3F1;
+@define-color headerbar_bg_color #0D0D11;
+@define-color headerbar_fg_color #F0F3F1;
+@define-color headerbar_border_color #2A2B36;
+@define-color headerbar_backdrop_color #08080B;
+@define-color headerbar_shade_color rgba(0, 0, 0, 0.45);
+@define-color sidebar_bg_color #0D0D11;
+@define-color sidebar_fg_color #F0F3F1;
+@define-color sidebar_border_color #2A2B36;
+@define-color secondary_sidebar_bg_color #0D0D11;
+@define-color secondary_sidebar_fg_color #F0F3F1;
+@define-color card_bg_color #14141A;
+@define-color card_fg_color #F0F3F1;
+@define-color card_shade_color rgba(0, 0, 0, 0.42);
+@define-color popover_bg_color #1C1C24;
+@define-color popover_fg_color #F0F3F1;
+@define-color dialog_bg_color #14141A;
+@define-color dialog_fg_color #F0F3F1;
+@define-color thumbnail_bg_color #1C1C24;
+@define-color thumbnail_fg_color #F0F3F1;
+@define-color shade_color rgba(0, 0, 0, 0.45);
+@define-color scrollbar_outline_color rgba(255, 255, 255, 0.08);
+@define-color borders #2A2B36;
+
+@define-color accent_bg_color #16B870;
+@define-color accent_fg_color #040E09;
+@define-color accent_color #2CE896;
+
+@define-color destructive_bg_color #F0524F;
+@define-color destructive_fg_color #FFFFFF;
+@define-color destructive_color #FF7A70;
+
+@define-color error_bg_color #F0524F;
+@define-color error_fg_color #FFFFFF;
+@define-color error_color #FF7A70;
+
+@define-color success_bg_color #16B870;
+@define-color success_fg_color #040E09;
+@define-color success_color #2CE896;
+
+@define-color warning_bg_color #F59E0B;
+@define-color warning_fg_color #08080B;
+@define-color warning_color #F59E0B;
+
+/* Canvas & Typography */
+window,
+.background {
+    background-color: #08080B;
+    color: #F0F3F1;
+    font-family: "Barlow", "Noto Sans", sans-serif;
 }
+
+window:backdrop,
+.background:backdrop {
+    background-color: #050507;
+    color: #A0A9A6;
+}
+
+/* Preserve monospace for terminals and code views */
+vte-terminal,
+textview.monospace,
+.monospace,
+code {
+    font-family: "JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", monospace;
+}
+
+/* Headerbar & Navigation Surfaces */
 headerbar {
-    background-color: #0a0f14;
-    border-bottom: 1px solid #1f2d3e;
+    background-color: #0D0D11;
+    background-image: linear-gradient(180deg, #121218 0%, #0D0D11 100%);
+    color: #F0F3F1;
+    border-bottom: 1px solid #2A2B36;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
-viewswitcherbar actionbar, .viewswitcherbar {
-    background-color: #0a0f14;
-    border-top: 1px solid #1f2d3e;
+
+headerbar:backdrop {
+    background-color: #08080B;
+    background-image: none;
+    border-bottom-color: #1C1C24;
+    box-shadow: none;
 }
-list.boxed-list, list.boxed-list > row, .card {
-    background-color: #121a24;
-    color: #f1f5f9;
-    border: 1px solid #1f2d3e;
+
+headerbar .title {
+    color: #F0F3F1;
+    font-weight: 700;
+    letter-spacing: 0.02em;
 }
-list.boxed-list > row:hover, list.boxed-list > row:active, .card:hover, .card:active {
-    background-color: #161f2a;
+
+headerbar .subtitle {
+    color: #A0A9A6;
+    font-size: 0.85em;
 }
-.dim-label, .caption, row .subtitle {
-    color: #8c9bae;
+
+/* Bottom ViewSwitcher & ActionBar */
+viewswitcherbar actionbar,
+.viewswitcherbar,
+actionbar > revealer > box {
+    background-color: #0D0D11;
+    background-image: linear-gradient(180deg, #101016 0%, #08080B 100%);
+    border-top: 1px solid #2A2B36;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
+
+viewswitcher button {
+    border-radius: 10px;
+    margin: 4px 2px;
+    color: #A0A9A6;
+    font-weight: 500;
+    border: 1px solid transparent;
+    transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+viewswitcher button:hover {
+    background-color: #1C1C24;
+    color: #F0F3F1;
+}
+
 viewswitcher button:checked {
-    color: #3ddc84;
-    background-color: rgba(61, 220, 132, 0.14);
+    color: #2CE896;
+    background-color: #0F3524;
+    border: 1px solid rgba(22, 184, 112, 0.35);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 -2px 0 #16B870;
+    font-weight: 700;
+}
+
+/* Layered Obsidian Cards & Boxed Lists */
+list.boxed-list,
+list.boxed-list-separate > row,
+.card {
+    background-color: #14141A;
+    background-image: linear-gradient(180deg, #191922 0%, #14141A 100%);
+    color: #F0F3F1;
+    border: 1px solid #2A2B36;
+    border-radius: 14px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+list.boxed-list > row {
+    background-color: transparent;
+    background-image: none;
+    color: #F0F3F1;
+    border: none;
+    border-bottom: 1px solid #252630;
+    transition: background-color 120ms ease;
+}
+
+list.boxed-list > row:last-child {
+    border-bottom: none;
+}
+
+list.boxed-list > row:hover,
+.card:hover {
+    background-color: #1C1C24;
+    background-image: linear-gradient(180deg, #21222C 0%, #1C1C24 100%);
+}
+
+list.boxed-list > row:active,
+.card:active {
+    background-color: #252630;
+}
+
+/* Tactical Crimson Alert Card */
+.card.ryu-crimson-card {
+    background-color: #1A1215;
+    background-image: linear-gradient(180deg, rgba(240, 82, 79, 0.14) 0%, #14141A 100%);
+    border: 1px solid rgba(240, 82, 79, 0.45);
+    border-left: 3px solid #F0524F;
+    box-shadow: inset 0 1px 0 rgba(255, 107, 102, 0.18), 0 6px 16px rgba(0, 0, 0, 0.40);
+}
+
+.ryu-crimson-label {
+    color: #FF7A70;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+}
+
+.ryu-emerald-badge {
+    background-color: #0F3524;
+    color: #2CE896;
+    border: 1px solid rgba(22, 184, 112, 0.42);
+    border-radius: 999px;
+    padding: 2px 10px;
+    font-size: 0.78em;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+}
+
+.ryu-crimson-badge {
+    background-color: rgba(240, 82, 79, 0.16);
+    color: #FF7A70;
+    border: 1px solid rgba(240, 82, 79, 0.48);
+    border-radius: 999px;
+    padding: 2px 10px;
+    font-size: 0.78em;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+}
+
+/* Typography Roles */
+.title-1,
+.title-2,
+.title-3,
+statuspage .title {
+    color: #F0F3F1;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+}
+
+.dim-label,
+.caption,
+row .subtitle,
+statuspage .description {
+    color: #A0A9A6;
+}
+
+.caption.dim-label,
+.ryu-muted {
+    color: #6E7774;
+}
+
+.error,
+.ryu-error {
+    color: #FF7A70;
+}
+
+.success,
+.accent {
+    color: #2CE896;
+}
+
+.warning {
+    color: #F59E0B;
+}
+
+/* Buttons */
+button {
+    background-color: #1C1C24;
+    background-image: linear-gradient(180deg, #22232D 0%, #1C1C24 100%);
+    color: #F0F3F1;
+    border: 1px solid #2A2B36;
+    border-radius: 12px;
+    font-weight: 600;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+button:hover {
+    background-color: #252630;
+    background-image: linear-gradient(180deg, #2B2C38 0%, #252630 100%);
+    border-color: #3A3C4B;
+}
+
+button:active {
+    background-color: #14141A;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+button:disabled {
+    background-color: #14141A;
+    background-image: none;
+    color: #6E7774;
+    border-color: #1C1C24;
+    box-shadow: none;
+}
+
+button.flat {
+    background-color: transparent;
+    background-image: none;
+    border-color: transparent;
+    box-shadow: none;
+    color: #F0F3F1;
+}
+
+button.flat:hover {
+    background-color: #1C1C24;
+    border-color: rgba(255, 255, 255, 0.06);
+}
+
+button.suggested-action {
+    background-color: #16B870;
+    background-image: linear-gradient(180deg, #20CA7E 0%, #16B870 100%);
+    color: #040E09;
+    border: 1px solid #2CE896;
+    font-weight: 700;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 4px 14px rgba(22, 184, 112, 0.25);
+}
+
+button.suggested-action:hover {
+    background-color: #2CE896;
+    background-image: linear-gradient(180deg, #3BF0A1 0%, #1ED281 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 6px 18px rgba(44, 232, 150, 0.30);
+}
+
+button.destructive-action {
+    background-color: #F0524F;
+    background-image: linear-gradient(180deg, #FF6B66 0%, #F0524F 55%, #D9413E 100%);
+    color: #FFFFFF;
+    border: 1px solid #FF6B66;
+    font-weight: 700;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 4px 14px rgba(240, 82, 79, 0.32);
+}
+
+button.destructive-action:hover {
+    background-color: #FF6B66;
+    background-image: linear-gradient(180deg, #FF7A70 0%, #F0524F 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30), 0 6px 18px rgba(255, 107, 102, 0.38);
+}
+
+button.destructive-action:disabled {
+    background-color: #2A191A;
+    background-image: none;
+    color: #FF7A70;
+    border-color: rgba(240, 82, 79, 0.25);
+    box-shadow: none;
+    opacity: 0.65;
+}
+
+button.pill {
+    border-radius: 999px;
+}
+
+button:focus-visible,
+row:focus-visible,
+switch:focus-visible {
+    outline: 2px solid #2CE896;
+    outline-offset: 2px;
+}
+
+/* Switches */
+switch {
+    background-color: #1C1C24;
+    border: 1px solid #2A2B36;
+    border-radius: 999px;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+    transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+switch:checked {
+    background-color: #16B870;
+    background-image: linear-gradient(180deg, #1EC97C 0%, #16B870 100%);
+    border-color: #2CE896;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 0 10px rgba(22, 184, 112, 0.35);
+}
+
+switch > slider {
+    background-color: #F0F3F1;
+    border: 1px solid rgba(0, 0, 0, 0.20);
+    border-radius: 999px;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+/* Entries & Search */
+entry,
+passwordentry,
+spinbutton {
+    background-color: #0D0D11;
+    color: #F0F3F1;
+    border: 1px solid #2A2B36;
+    border-radius: 10px;
+    caret-color: #2CE896;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.40);
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+entry:focus-within,
+passwordentry:focus-within,
+spinbutton:focus-within {
+    border-color: #16B870;
+    box-shadow: 0 0 0 2px rgba(22, 184, 112, 0.22);
+}
+
+entry.error,
+entry.error:focus-within {
+    border-color: #F0524F;
+    box-shadow: 0 0 0 2px rgba(240, 82, 79, 0.22);
+}
+
+searchbar > revealer > box {
+    background-color: #0D0D11;
+    border-bottom: 1px solid #2A2B36;
+}
+
+/* Popovers, Menus, and Dialogs */
+popover > contents {
+    background-color: #1C1C24;
+    background-image: linear-gradient(180deg, #21222C 0%, #1C1C24 100%);
+    color: #F0F3F1;
+    border: 1px solid #2A2B36;
+    border-radius: 14px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 12px 32px rgba(0, 0, 0, 0.65);
+}
+
+popover modelbutton:hover,
+popover modelbutton:selected {
+    background-color: #0F3524;
+    color: #2CE896;
+    border-radius: 8px;
+}
+
+dialog,
+messagedialog,
+alertdialog {
+    background-color: #14141A;
+    color: #F0F3F1;
+    border: 1px solid #2A2B36;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 16px 40px rgba(0, 0, 0, 0.72);
+}
+
+/* Toasts */
+toast {
+    background-color: #1C1C24;
+    background-image: linear-gradient(180deg, #252630 0%, #1C1C24 100%);
+    color: #F0F3F1;
+    border: 1px solid #2A2B36;
+    border-radius: 999px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 24px rgba(0, 0, 0, 0.60);
+}
+
+toast button {
+    background-color: transparent;
+    background-image: none;
+    border-color: transparent;
+    color: #2CE896;
+    box-shadow: none;
+}
+
+/* Progress, Level Bars & Spinners */
+progressbar trough,
+levelbar trough {
+    background-color: #1C1C24;
+    border: 1px solid #2A2B36;
+    border-radius: 999px;
+}
+
+progressbar progress,
+levelbar block.filled {
+    background-color: #16B870;
+    background-image: linear-gradient(90deg, #16B870 0%, #2CE896 100%);
+    border-radius: 999px;
+}
+
+levelbar block.low,
+levelbar block.empty {
+    background-color: #F0524F;
+    background-image: linear-gradient(90deg, #F0524F 0%, #FF6B66 100%);
+}
+
+spinner {
+    color: #2CE896;
+}
+
+/* Scrollbars */
+scrollbar {
+    background-color: transparent;
+}
+
+scrollbar > range > trough > slider {
+    background-color: #6E7774;
+    border: 2px solid transparent;
+    border-radius: 999px;
+    min-width: 6px;
+    min-height: 28px;
+    opacity: 0.55;
+    transition: background-color 140ms ease, opacity 140ms ease;
+}
+
+scrollbar > range > trough > slider:hover,
+scrollbar > range > trough > slider:active {
+    background-color: #16B870;
+    opacity: 0.95;
+}
+
+/* Separators & Selections */
+separator {
+    background-color: #2A2B36;
+}
+
+selection,
+entry selection {
+    background-color: rgba(22, 184, 112, 0.35);
+    color: #F0F3F1;
+}
+
+/* Check / Radio Controls */
+checkbutton > check:checked,
+checkbutton > radio:checked {
+    background-color: #16B870;
+    border-color: #2CE896;
+    color: #040E09;
+}
+
+checkbutton > check,
+checkbutton > radio {
+    background-color: #0D0D11;
+    border: 1px solid #2A2B36;
 }

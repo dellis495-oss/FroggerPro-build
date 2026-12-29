@@ -163,6 +163,19 @@ if (( PLAIN )); then
 else
     python3 "$(dirname "$0")/brand.py" "$r"
     sh "$WORK/mobile/install.sh" "$r"
+    for font in barlow_medium.ttf barlow_bold.ttf; do
+        copy "$TOP/device/nothing/FroggerPro/apps/KaeruCommon/res/font/$font" \
+            "usr/share/fonts/truetype/barlow/$font"
+    done
+    # Ensure GTK4/libadwaita apps inherit the shared Obsidian + Emerald + Crimson stylesheet
+    # while preserving hw/'s Console VTE inset rule.
+    skel_gtk="$r/etc/skel/.config/gtk-4.0/gtk.css"
+    if [[ -f $skel_gtk ]] && ! grep -qF "ryukaeru-gtk4.css" "$skel_gtk"; then
+        tmp_css=$(mktemp)
+        { printf '@import url("file:///usr/share/ryukaeru/ryukaeru-gtk4.css");\n'; cat "$skel_gtk"; } > "$tmp_css"
+        install -m 644 "$tmp_css" "$skel_gtk"
+        rm -f "$tmp_css"
+    fi
     sh "$WORK/apps/install.sh" "$r"
     RYU_STAGE="$r" python3 "$WORK/ryukaeru-tools.py" --stage
     # "Restart into Android" in quick settings; turned on in brand.py. build-solo.py takes it out again.
@@ -328,6 +341,7 @@ python3 -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM'
 update-mime-database /usr/share/mime
 # Files staged after the packages are missing from the icon cache that the packages made.
 if command -v gtk-update-icon-cache >/dev/null; then gtk-update-icon-cache -q -f /usr/share/icons/hicolor; fi
+if command -v fc-cache >/dev/null && [ -d /usr/share/fonts/truetype/barlow ]; then fc-cache -f /usr/share/fonts/truetype/barlow; fi
 if command -v update-desktop-database >/dev/null; then update-desktop-database /usr/share/applications; fi
 python3 -c 'import gi; gi.require_version("Gtk","3.0"); gi.require_version("Notify","0.7"); from gi.repository import Gtk, Notify'
 # flatpak reads remotes.d only when root next changes something, so the App store saw no Flathub.

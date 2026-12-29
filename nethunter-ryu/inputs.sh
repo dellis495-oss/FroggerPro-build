@@ -54,7 +54,8 @@ files=(
     -C "$(dirname "$SLOTB_HW")" "$(basename "$SLOTB_HW")"
     -C "$DEBIAN_CFG" ryukaeru-tools.py
     -C "$KALI_NH_PRO" overlays/kali-motd/disable-minimal-warning
-    -C "$TOP" device/nothing/FroggerPro/branding/{kaeru-emblem-512.png,kaeru-wallpaper-1260x2800.jpg,icons/mipmap-xxxhdpi/ic_launcher.png}
+    -C "$TOP" device/nothing/FroggerPro/branding/{kaeru-emblem-512.png,icons/mipmap-xxxhdpi/ic_launcher.png}
+    -C "$TOP" device/nothing/FroggerPro/apps/KaeruCommon/res/font/{barlow_medium.ttf,barlow_bold.ttf}
     -C "$LINUX" ryu-linux-base/{install.sh,apps/ryu-control.py,apps/ryuheart_core.py,apps/kaeru-osint-linux.py,bin,etc,systemd,share}
     -C "$HW" "usr/lib/modules/$KVER" usr/lib/firmware usr/bin/qbootctl usr/lib/ld-musl-aarch64.so.1
     usr/sbin/msm-firmware-loader{,-unpack}.sh usr/lib/systemd/system/msm-firmware-loader{,-unpack}.service
