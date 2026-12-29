@@ -1,0 +1,377 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Kaeru Recon for Linux: Wi-Fi spectrum, BLE scan, monitor mode & site baseline diffs."""
+import json
+import math
+from pathlib import Path
+import sys
+
+for _candidate in (
+    Path(__file__).resolve().parents[1] / "lib/ryukaeru",
+    Path(__file__).resolve().parents[1] / "lib",
+):
+    if _candidate.is_dir():
+        sys.path.insert(0, str(_candidate))
+
+import cairo  # noqa: E402
+import kaeru_recon_core as core  # noqa: E402
+import kaeru_ui as ui  # noqa: E402
+from kaeru_pages import Pages, card, entry, refill, run_app  # noqa: E402
+from kaeru_ui import GLib, Gtk  # noqa: E402
+
+BASELINE_DIR = Path.home() / ".local/state/kaeru-recon"
+
+
+def _signal_bars(rssi_dbm, width=28, height=18):
+    """Tiny Cairo signal-strength bars widget (4 bars, Obsidian + Emerald/Amber/Crimson)."""
+    area = Gtk.DrawingArea(valign=Gtk.Align.CENTER)
+    area.set_content_width(width)
+    area.set_content_height(height)
+
+    def draw(_a, cr, w, h):
+        level = 0
+        if rssi_dbm is None:
+            level = 0
+        elif rssi_dbm >= -55:
+            level = 4
+        elif rssi_dbm >= -67:
+            level = 3
+        elif rssi_dbm >= -78:
+            level = 2
+        elif rssi_dbm >= -88:
+            level = 1
+        color = (0.173, 0.910, 0.588) if level >= 3 else (0.961, 0.620, 0.043) if level == 2 else (0.941, 0.322, 0.310)
+        bw = max(3.0, (w - 9.0) / 4.0)
+        for i in range(4):
+            bh = h * (0.28 + 0.24 * i)
+            x = i * (bw + 3.0)
+            y = h - bh
+            if i < level:
+                cr.set_source_rgba(*color, 1.0)
+            else:
+                cr.set_source_rgba(0.24, 0.25, 0.30, 0.9)
+            cr.rectangle(x, y, bw, bh)
+            cr.fill()
+
+    area.set_draw_func(draw)
+    return area
+
+
+class SpectrumWidget:
+    """Cairo Wi-Fi spectrum & channel congestion chart."""
+
+    def __init__(self, height=136):
+        self.widget = Gtk.DrawingArea(hexpand=True)
+        self.widget.set_content_height(height)
+        self.aps = []
+        self.loads = []
+        self.band = "2.4GHz"
+        self.widget.set_draw_func(self._draw)
+
+    def update(self, aps, loads, band="2.4GHz"):
+        self.aps = list(aps)
+        self.loads = list(loads)
+        self.band = band
+        self.widget.queue_draw()
+
+    @staticmethod
+    def _rounded(cr, x, y, w, h, r):
+        cr.new_sub_path()
+        cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+        cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+        cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+        cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+        cr.close_path()
+
+    def _draw(self, _a, cr, width, height):
+        w, h = float(width), float(height)
+        if w < 60 or h < 40:
+            return
+        pl, pr, pt, pb = 36.0, 12.0, 12.0, 22.0
+        pw, ph = w - pl - pr, h - pt - pb
+
+        # Void obsidian plot well.
+        self._rounded(cr, 0.5, 0.5, w - 1.0, h - 1.0, 14.0)
+        cr.set_source_rgba(0.031, 0.031, 0.043, 1.0)
+        cr.fill_preserve()
+        cr.set_source_rgba(0.165, 0.169, 0.212, 1.0)
+        cr.set_line_width(1.0)
+        cr.stroke()
+
+        # dBm gridlines.
+        cr.select_font_face("Barlow", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(8.5)
+        for frac, text in ((0.0, "-30"), (0.5, "-65"), (1.0, "-100")):
+            y = pt + ph * frac
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.07 if frac != 0.5 else 0.11)
+            cr.set_dash([2.0, 3.0] if frac == 0.5 else [])
+            cr.move_to(pl, y)
+            cr.line_to(w - pr, y)
+            cr.stroke()
+            cr.set_dash([])
+            cr.set_source_rgba(0.431, 0.467, 0.455, 1.0)
+            ext = cr.text_extents(text)
+            cr.move_to(pl - ext.width - 5.0, y + ext.height / 2 - 0.5)
+            cr.show_text(text)
+
+        band_aps = [a for a in self.aps if core.channel_band(a.freq_mhz, a.channel) == self.band and a.channel > 0]
+        if self.band == "2.4GHz":
+            ch_min, ch_max, ticks = 0.0, 15.0, (1, 6, 11, 13)
+            half_w = 2.0
+        else:
+            chs = [a.channel for a in band_aps] or [36, 48, 149, 165]
+            ch_min, ch_max = float(min(chs) - 4), float(max(chs) + 4)
+            ticks = sorted({a.channel for a in band_aps})[:8] or [36, 48, 149, 165]
+            half_w = 2.6
+
+        for ch in ticks:
+            x = pl + pw * (ch - ch_min) / max(1.0, ch_max - ch_min)
+            lbl = str(ch)
+            ext = cr.text_extents(lbl)
+            cr.set_source_rgba(0.627, 0.663, 0.651, 0.9)
+            cr.move_to(x - ext.width / 2, h - 7.0)
+            cr.show_text(lbl)
+
+        if not band_aps:
+            cr.set_source_rgba(0.431, 0.467, 0.455, 0.9)
+            cr.set_font_size(10.5)
+            msg = f"No {self.band} networks yet — tap Scan"
+            ext = cr.text_extents(msg)
+            cr.move_to(pl + (pw - ext.width) / 2, pt + ph / 2 + ext.height / 2)
+            cr.show_text(msg)
+            return
+
+        palette = ((0.086, 0.722, 0.439), (0.180, 0.910, 0.706), (0.961, 0.620, 0.043), (0.941, 0.322, 0.310))
+        base_y = pt + ph
+        cr.save()
+        cr.rectangle(pl, pt, pw, ph)
+        cr.clip()
+        for idx, ap in enumerate(band_aps[:24]):
+            r, g, b = palette[idx % len(palette)]
+            if ap.security == "OPEN":
+                r, g, b = (0.941, 0.322, 0.310)
+            amp = max(0.08, min(1.0, (ap.rssi_dbm + 100.0) / 70.0))
+            cx = pl + pw * (ap.channel - ch_min) / max(1.0, ch_max - ch_min)
+            hw = pw * half_w / max(1.0, ch_max - ch_min)
+            top_y = base_y - ph * amp
+            cr.move_to(cx - hw, base_y)
+            cr.curve_to(cx - hw * 0.55, top_y, cx + hw * 0.55, top_y, cx + hw, base_y)
+            cr.close_path()
+            grad = cairo.LinearGradient(0, top_y, 0, base_y)
+            grad.add_color_stop_rgba(0.0, r, g, b, 0.34)
+            grad.add_color_stop_rgba(1.0, r, g, b, 0.02)
+            cr.set_source(grad)
+            cr.fill_preserve()
+            cr.set_source_rgba(r, g, b, 0.92)
+            cr.set_line_width(1.6)
+            cr.stroke()
+        cr.restore()
+
+
+class Window(Pages):
+    TITLE = "Kaeru Recon"
+    PAGES = (("wifi", "Wi-Fi", "activity"), ("ble", "BLE", "scan-search"), ("baseline", "Baseline", "shield-check"))
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.header.pack_end(ui.icon_button("refresh-cw", "Scan all", self.scan_all))
+        self.aps = []
+        self.ble = []
+        self.monitors = []
+        self.band = "2.4GHz"
+        self.baseline = None
+        self.spectrum = SpectrumWidget()
+        self.wifi_list = ui.column(spacing=8)
+        self.wifi_hero = ui.column()
+        self.ble_list = ui.column(spacing=8)
+        self.ble_hero = ui.column()
+        self.diff_out = ui.column(spacing=8)
+        self.site_name = "home"
+        self._build_wifi()
+        self._build_ble()
+        self._build_baseline()
+        self.refresh_monitors()
+
+    def _build_wifi(self):
+        def pick_band(name):
+            self.band = name
+            self.spectrum.update(self.aps, core.score_channels(self.aps), self.band)
+
+        refill(
+            self.bodies["wifi"],
+            self.wifi_hero,
+            card(
+                ui.line(ui.label("Spectrum", "kaeru-section", hexpand=True),
+                        ui.chips(("2.4GHz", "5GHz"), self.band, pick_band)),
+                self.spectrum.widget,
+            ),
+            ui.main_button("Scan Wi-Fi", self.scan_wifi),
+            self.wifi_list,
+        )
+        self._render_wifi("Ready to scan")
+
+    def _build_ble(self):
+        refill(
+            self.bodies["ble"],
+            self.ble_hero,
+            ui.main_button("Scan Bluetooth", self.scan_ble),
+            self.ble_list,
+        )
+        self._render_ble("Ready to scan")
+
+    def _build_baseline(self):
+        self.site_entry = entry("Site name (e.g. home, office)", lambda t: setattr(self, "site_name", t or "default"))
+        self.site_entry.set_text(self.site_name)
+        refill(
+            self.bodies["baseline"],
+            ui.hero("Site Baselines", "Diff rogue APs, encryption downgrades, hidden SSIDs & persistent BLE trackers.",
+                    ui.Icon("shield-check", 32, tile=62, tint="teal")),
+            card(
+                ui.label("Active site", "kaeru-section"),
+                self.site_entry,
+                ui.grid([
+                    ui.main_button("Save baseline", self.save_baseline),
+                    ui.press(ui.column(ui.Icon("folder-open", 20, tile=36, tint="teal"),
+                                       ui.label("Load & diff", halign=Gtk.Align.CENTER), spacing=4), self.load_baseline),
+                ]),
+            ),
+            self.diff_out,
+        )
+
+    def refresh_monitors(self):
+        ui.background(core.detect_monitor_interfaces, self._on_monitors, lambda _e: None)
+
+    def _on_monitors(self, mons):
+        self.monitors = mons
+        self._render_wifi(f"{len(self.aps)} networks")
+
+    def scan_all(self):
+        self.scan_wifi()
+        self.scan_ble()
+
+    def scan_wifi(self):
+        self._render_wifi("Scanning…")
+        ui.background(lambda: (core.detect_monitor_interfaces(), core.scan_wifi()),
+                      lambda res: self._on_wifi(res[0], res[1][0], res[1][1]), self.fail)
+
+    def _on_wifi(self, mons, source, aps):
+        self.monitors = mons
+        self.aps = aps
+        self.spectrum.update(aps, core.score_channels(aps), self.band)
+        self._render_wifi(f"{len(aps)} APs via {source}")
+        if self.baseline:
+            self._render_diff()
+
+    def _render_wifi(self, subtitle):
+        mon_text = f" · monitor: {', '.join(m.name for m in self.monitors)}" if self.monitors else " · no monitor iface"
+        refill(self.wifi_hero, ui.hero(
+            f"{len(self.aps)} Wi-Fi networks",
+            f"{subtitle}{mon_text}",
+            ui.Ring(min(1.0, len(self.aps) / 24.0) if self.aps else 0.0, 60),
+        ))
+        loads = core.score_channels(self.aps)
+        top_load = sorted(loads, key=lambda l: l.score, reverse=True)[:4]
+        widgets = []
+        if top_load:
+            summary = "  ·  ".join(f"{l.band} ch{l.channel}: {l.score}%" for l in top_load)
+            widgets.append(ui.group("Busiest channels", [ui.row("Congestion", summary, "sliders-horizontal")]))
+        rows = []
+        for ap in self.aps[:60]:
+            title = ap.ssid if not ap.hidden else "(Hidden SSID)"
+            sub = f"ch {ap.channel} · {ap.freq_mhz} MHz · {ap.bssid} · {ap.rssi_dbm} dBm"
+            kind = "danger" if ap.security in ("OPEN", "WEP") else "good" if "WPA3" in ap.security or ap.security == "WPA2" else "warn"
+            icon = "lock-open" if ap.security == "OPEN" else "eye" if ap.hidden else "lock"
+            suffix = ui.line(ui.badge(ap.security, kind), _signal_bars(ap.rssi_dbm), spacing=8)
+            rows.append(ui.row(title, sub, icon, suffix=suffix))
+        widgets.append(ui.group("Access points", rows or [ui.row("No scan results yet", icon="activity")]))
+        refill(self.wifi_list, *widgets)
+
+    def scan_ble(self):
+        self._render_ble("Scanning…")
+        ui.background(core.scan_ble, lambda res: self._on_ble(res[0], res[1]), self.fail)
+
+    def _on_ble(self, source, devs):
+        self.ble = devs
+        self._render_ble(f"{len(devs)} devices via {source}")
+        if self.baseline:
+            self._render_diff()
+
+    def _render_ble(self, subtitle):
+        refill(self.ble_hero, ui.hero(
+            f"{len(self.ble)} Bluetooth devices",
+            subtitle,
+            ui.Icon("scan-search", 30, tile=60, tint="teal"),
+            "blue",
+        ))
+        rows = []
+        for dev in self.ble[:80]:
+            rssi_txt = f"{dev.rssi_dbm} dBm" if dev.rssi_dbm is not None else "no RSSI"
+            rows.append(ui.row(dev.name, f"{dev.mac} · {rssi_txt}", "cpu", suffix=_signal_bars(dev.rssi_dbm)))
+        refill(self.ble_list, ui.group("Nearby BLE", rows or [ui.row("No devices observed", icon="info")]))
+
+    def save_baseline(self):
+        data = core.build_baseline(self.site_name, self.aps, self.ble)
+        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in data["site"]) or "default"
+        path = BASELINE_DIR / f"{safe}.json"
+        try:
+            core.save_baseline(path, data)
+            self.baseline = data
+            self.say(f"Saved baseline {path.name}")
+            self._render_diff()
+        except OSError as exc:
+            self.fail(exc)
+
+    def load_baseline(self):
+        def picked(dialog, result):
+            try:
+                path = dialog.open_finish(result).get_path()
+                if not path:
+                    return
+                self.baseline = core.load_baseline(path)
+                self.site_entry.set_text(self.baseline.get("site", "loaded"))
+                self._render_diff()
+                self.say(f"Loaded {Path(path).name}")
+            except (GLib.Error, ValueError, OSError) as exc:
+                if not (isinstance(exc, GLib.Error) and exc.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED)):
+                    self.fail(exc)
+
+        Gtk.FileDialog(title="Load Recon Baseline").open(self, None, picked)
+
+    def _render_diff(self):
+        diff = core.diff_baseline(self.baseline, self.aps, self.ble)
+        report = {
+            "site": self.baseline.get("site"),
+            "rogue_aps": diff.rogue_aps,
+            "downgrades": diff.downgrades,
+            "hidden_new": diff.hidden_new,
+            "persistent_ble": diff.persistent_ble,
+        }
+        sections = [
+            ui.group("Diff summary", [
+                ui.row("Rogue / new APs", f"{len(diff.rogue_aps)} flagged", "triangle-alert",
+                       suffix=ui.badge(str(len(diff.rogue_aps)), "danger" if diff.rogue_aps else "good")),
+                ui.row("Encryption downgrades", f"{len(diff.downgrades)} detected", "lock-open",
+                       suffix=ui.badge(str(len(diff.downgrades)), "danger" if diff.downgrades else "good")),
+                ui.row("New hidden SSIDs", f"{len(diff.hidden_new)} seen", "eye",
+                       suffix=ui.badge(str(len(diff.hidden_new)), "warn" if diff.hidden_new else "good")),
+                ui.row("Persistent BLE trackers", f"{len(diff.persistent_ble)} matched baseline", "activity",
+                       suffix=ui.badge(str(len(diff.persistent_ble)), "warn" if diff.persistent_ble else "good")),
+            ]),
+        ]
+        if diff.downgrades:
+            sections.append(ui.group("Downgrades", [
+                ui.row(d.get("ssid") or d["bssid"], d["reason"], "triangle-alert", red=True)
+                for d in diff.downgrades[:20]
+            ]))
+        if diff.rogue_aps:
+            sections.append(ui.group("Rogue / new APs", [
+                ui.row(d.get("ssid") or d["bssid"], f"{d['bssid']} · {d['reason']}", "scan-search")
+                for d in diff.rogue_aps[:20]
+            ]))
+        sections.append(ui.main_button("Copy JSON diff", lambda: self.copy(json.dumps(report, indent=2))))
+        refill(self.diff_out, *sections)
+
+
+if __name__ == "__main__":
+    sys.exit(run_app("org.froggerpro.kaerurecon", Window))

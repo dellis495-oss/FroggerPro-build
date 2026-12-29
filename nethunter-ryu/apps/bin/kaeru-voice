@@ -1,0 +1,252 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Kaeru Voice for Linux: offline encrypted (.kvoc) voice memos and local Whisper transcription."""
+from pathlib import Path
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
+import kaeru_voice_core as core
+import kaeru_ui as ui
+from kaeru_pages import Pages, card, entry, refill, run_app, value_text
+from kaeru_ui import GLib, Gtk
+
+VAULT_DIR = Path.home() / ".local/share/kaeru-voice/vault"
+SHARED_DIR = Path("/mnt/ryu_shared")
+
+
+class WaveformView(Gtk.DrawingArea):
+    def __init__(self):
+        super().__init__(content_width=320, content_height=110, hexpand=True)
+        self.peaks = [0.12 + 0.35 * ((i * 7) % 11) / 11.0 for i in range(64)]
+        self.set_draw_func(self._draw)
+
+    def set_peaks(self, peaks):
+        self.peaks = list(peaks) if peaks else [0.0] * 64
+        self.queue_draw()
+
+    def _draw(self, _area, cr, width, height):
+        cr.set_source_rgb(0.031, 0.031, 0.043)  # #08080B
+        cr.paint()
+        mid = height / 2.0
+        cr.set_source_rgba(0.165, 0.169, 0.212, 0.7)  # #2A2B36
+        cr.set_line_width(1.0)
+        cr.move_to(0, mid)
+        cr.line_to(width, mid)
+        cr.stroke()
+        n = max(1, len(self.peaks))
+        slot = width / n
+        bar_w = max(2.0, slot * 0.58)
+        for i, p in enumerate(self.peaks):
+            v = max(0.04, min(1.0, float(p)))
+            half_h = v * (height * 0.42)
+            x = i * slot + (slot - bar_w) / 2.0
+            if v > 0.72:
+                cr.set_source_rgb(0.173, 0.910, 0.588)  # #2CE896
+            elif v > 0.35:
+                cr.set_source_rgb(0.086, 0.722, 0.439)  # #16B870
+            else:
+                cr.set_source_rgb(0.24, 0.48, 0.39)
+            cr.rectangle(x, mid - half_h, bar_w, half_h * 2.0)
+            cr.fill()
+
+
+class Window(Pages):
+    TITLE = "Kaeru Voice"
+    PAGES = (
+        ("record", "Record", "music"),
+        ("vault", "Vault", "lock"),
+        ("whisper", "Whisper", "file-text"),
+    )
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.wav_bytes = core.make_test_tone_wav(1.5, 440.0)
+        self.stats = core.analyze_wav(self.wav_bytes)
+        self.current_meta = core.VoiceMetadata(
+            id="demo-memo",
+            title="Field Memo",
+            created_utc=core.utc_now_iso(),
+            duration_ms=self.stats.duration_ms,
+            sample_rate=self.stats.sample_rate,
+            channels=self.stats.channels,
+        )
+        self.segments = []
+        self.passphrase = ""
+        self.memo_title = "Field Memo"
+        self.model_path = ""
+        self._build_record()
+        self._build_vault()
+        self._build_whisper()
+
+    def _build_record(self):
+        self.wave = WaveformView()
+        self.wave.set_peaks(self.stats.peaks)
+        self.vu_label = ui.label(self._stats_text(), "kaeru-soft")
+        self.title_entry = entry("Memo title", self._on_title)
+        self.title_entry.set_text(self.memo_title)
+        self.pass_entry = entry("Vault passphrase (AES-256-GCM)", self._on_pass, secret=True)
+        refill(
+            self.bodies["record"],
+            ui.hero("Offline Voice Memo", "Zero network. Encrypted .kvoc container.", ui.Icon("music", 32, tile=60, tint="teal")),
+            card(ui.label("Live Waveform", "kaeru-section"), self.wave, self.vu_label),
+            card(
+                ui.label("Save to Vault", "kaeru-section"),
+                self.title_entry,
+                self.pass_entry,
+                ui.line(
+                    ui.main_button("Generate Sample", self._new_sample),
+                    ui.main_button("Encrypt & Save", self._save_memo),
+                    homogeneous=True,
+                ),
+            ),
+        )
+
+    def _build_vault(self):
+        self.vault_list = ui.column(spacing=8)
+        self._refresh_vault()
+        refill(
+            self.bodies["vault"],
+            card(
+                ui.label("Encrypted Vault (.kvoc)", "kaeru-section"),
+                ui.label("AES-256-GCM + PBKDF2-HMAC-SHA256. Title and transcript stay encrypted.", "kaeru-soft", wrap=True),
+                ui.main_button("Refresh Vault", self._refresh_vault),
+            ),
+            self.vault_list,
+        )
+
+    def _build_whisper(self):
+        exe = core.detect_whisper_binary()
+        status = f"Detected: {exe}" if exe else "No local whisper binary found (ryu-voice / whisper-cli)"
+        self.model_status = ui.label("Enter a local .bin / .gguf model path.", "kaeru-soft", wrap=True)
+        self.transcript_box = value_text("No transcript loaded yet.")
+        refill(
+            self.bodies["whisper"],
+            card(
+                ui.label("Local Whisper Engine", "kaeru-section"),
+                ui.label(status, "kaeru-soft", wrap=True),
+                entry("Path to ggml-*.bin model", self._on_model),
+                self.model_status,
+                ui.line(
+                    ui.main_button("Transcribe", self._transcribe),
+                    ui.main_button("Export Shared", self._export_shared),
+                    homogeneous=True,
+                ),
+            ),
+            card(ui.label("Transcript", "kaeru-section"), self.transcript_box),
+        )
+
+    def _stats_text(self):
+        return (
+            f"Duration {core.format_ms(self.stats.duration_ms)}  |  "
+            f"RMS {self.stats.rms_dbfs:.1f} dBFS  |  Peak {self.stats.peak_dbfs:.1f} dBFS"
+        )
+
+    def _on_title(self, text):
+        self.memo_title = text.strip() or "Field Memo"
+
+    def _on_pass(self, text):
+        self.passphrase = text
+
+    def _on_model(self, text):
+        self.model_path = text.strip()
+        ok, msg = core.validate_model_path(self.model_path)
+        self.model_status.set_text(msg if ok else f"Wait: {msg}")
+
+    def _new_sample(self):
+        self.wav_bytes = core.make_test_tone_wav(1.8, 523.25)
+        self.stats = core.analyze_wav(self.wav_bytes)
+        self.wave.set_peaks(self.stats.peaks)
+        self.vu_label.set_text(self._stats_text())
+        self.say("Generated 16 kHz PCM16 sample")
+
+    def _save_memo(self):
+        if not self.passphrase:
+            return self.say("Enter a passphrase first")
+        VAULT_DIR.mkdir(parents=True, exist_ok=True)
+        meta = core.VoiceMetadata(
+            id=core.uuid.uuid4().hex[:12],
+            title=self.memo_title,
+            created_utc=core.utc_now_iso(),
+            duration_ms=self.stats.duration_ms,
+            sample_rate=self.stats.sample_rate,
+            channels=self.stats.channels,
+            transcript=self.transcript_box.get_text() if self.segments else "",
+        )
+        blob = core.encrypt_kvoc(self.wav_bytes, self.passphrase, meta)
+        out = VAULT_DIR / f"{meta.id}.kvoc"
+        out.write_bytes(blob)
+        self.current_meta = meta
+        self._refresh_vault()
+        self.say(f"Saved encrypted memo ({len(blob):,} bytes)")
+
+    def _refresh_vault(self):
+        files = sorted(VAULT_DIR.glob("*.kvoc"), reverse=True) if VAULT_DIR.is_dir() else []
+        rows = []
+        for f in files:
+            try:
+                hdr = core.peek_kvoc_header(f.read_bytes())
+                rows.append(
+                    ui.row(
+                        hdr.id,
+                        f"{core.format_ms(hdr.duration_ms)}  |  {hdr.created_utc}",
+                        "lock",
+                        lambda path=f: self._unlock_memo(path),
+                        ui.badge(".kvoc", "good"),
+                    )
+                )
+            except Exception:
+                continue
+        refill(
+            self.vault_list,
+            ui.group("Memos", rows or [ui.row("No encrypted memos yet", icon="music")]),
+        )
+
+    def _unlock_memo(self, path):
+        if not self.passphrase:
+            return self.say("Enter your vault passphrase on the Record tab")
+        try:
+            meta, audio = core.decrypt_kvoc(path.read_bytes(), self.passphrase)
+            self.current_meta = meta
+            self.wav_bytes = audio
+            self.stats = core.analyze_wav(audio)
+            self.wave.set_peaks(self.stats.peaks)
+            self.vu_label.set_text(self._stats_text())
+            self.transcript_box.set_text(meta.transcript or "Decrypted memo (no transcript yet).")
+            self.say(f"Unlocked: {meta.title}")
+        except Exception as exc:
+            self.fail(exc)
+
+    def _transcribe(self):
+        exe = core.detect_whisper_binary()
+        if not exe:
+            return self.say("Install ryu-voice or whisper-cli locally")
+        ok, msg = core.validate_model_path(self.model_path)
+        if not ok:
+            return self.say(msg)
+
+        def job():
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tf:
+                tf.write(self.wav_bytes)
+                tf.flush()
+                return core.run_whisper(tf.name, self.model_path, binary=exe)
+
+        def done(result):
+            self.segments, text = result
+            self.transcript_box.set_text(text or "(Empty transcript)")
+            self.current_meta.transcript = text
+            self.say("Transcription complete")
+
+        ui.background(job, done, self.fail)
+
+    def _export_shared(self):
+        try:
+            out = core.write_shared_export(SHARED_DIR, self.current_meta, self.segments)
+            self.say(f"Exported to {out.name}")
+        except Exception as exc:
+            self.fail(exc)
+
+
+if __name__ == "__main__":
+    sys.exit(run_app("org.froggerpro.kaeruvoice", Window))

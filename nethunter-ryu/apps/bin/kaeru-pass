@@ -1,0 +1,391 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Kaeru Pass for Linux: encrypted KPV1 vault, RFC 6238 TOTP ring, SSH key inspector, generator."""
+from pathlib import Path
+import sys
+import time
+
+_BASE = Path(__file__).resolve().parents[1]
+for _cand in (_BASE / "lib/ryukaeru", _BASE / "lib"):
+    if _cand.is_dir():
+        sys.path.insert(0, str(_cand))
+
+import kaeru_pass_core as core
+import kaeru_ui as ui
+from kaeru_pages import Pages, card, entry, refill, run_app, text_box, value_text
+from kaeru_ui import GLib, Gtk
+
+
+class Window(Pages):
+    TITLE = "Kaeru Pass"
+    PAGES = (
+        ("vault", "Vault", "lock"),
+        ("totp", "TOTP", "history"),
+        ("tools", "Tools", "terminal"),
+    )
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.vault_path = core.default_vault_path()
+        self.passphrase = ""
+        self.vault = None
+        self.filter_query = ""
+        self.filter_group = "All"
+        self.gen_mode = "Password"
+        self.gen_length = 20
+        self.gen_words = 5
+        self.header.pack_end(ui.icon_button("lock", "Lock vault", self.lock_vault))
+        self.header.pack_end(ui.icon_button("plus", "New entry", self.new_entry_dialog))
+        self._render_vault()
+        self._render_totp()
+        self._render_tools()
+        GLib.timeout_add_seconds(1, self._tick_totp)
+
+    # ------------------------------------------------------------ Vault tab
+
+    def _render_vault(self):
+        body = self.bodies["vault"]
+        if self.vault is None:
+            exists = self.vault_path.is_file()
+            hero = ui.hero(
+                "Vault locked",
+                f"KPV1 AES-256-GCM · {self.vault_path}",
+                ui.Icon("folder-lock", 34, tile=64, tint="teal"),
+            )
+            pw_holder = {"value": ""}
+            pw_field = entry("Master passphrase", lambda t: pw_holder.__setitem__("value", t), secret=True)
+            btn_label = "Unlock vault" if exists else "Create vault"
+            pw_field.connect("activate", lambda *_: self.unlock_or_create(pw_holder["value"]))
+            refill(
+                body,
+                hero,
+                card(
+                    ui.label("Shared with Android KaeruPass", "kaeru-section"),
+                    ui.label(
+                        "Stored in ryu_shared/vaults when mounted. Uses PBKDF2-HMAC-SHA256 (200k) and AES-256-GCM.",
+                        "kaeru-soft",
+                        wrap=True,
+                    ),
+                    pw_field,
+                    ui.main_button(btn_label, lambda: self.unlock_or_create(pw_holder["value"])),
+                ),
+            )
+            return
+
+        total = len(self.vault.entries)
+        totp_count = sum(1 for e in self.vault.entries if e.totp_uri)
+        ssh_count = sum(1 for e in self.vault.entries if e.ssh_key)
+        hero = ui.hero(
+            f"{total} entr{'ies' if total != 1 else 'y'}",
+            f"{totp_count} TOTP · {ssh_count} SSH · {self.vault.name}",
+            ui.Icon("shield-check", 34, tile=64, tint="green"),
+        )
+        groups = ["All"] + self.vault.groups()
+        search_field = entry("Search title, username, URL or tag", self._set_search)
+        search_field.set_text(self.filter_query)
+        filtered = self.vault.search(self.filter_query, self.filter_group)
+        rows = [
+            ui.row(
+                e.title,
+                " · ".join(x for x in (e.username, e.group) if x) or "Encrypted entry",
+                "lock-open" if e.totp_uri else "lock",
+                lambda e=e: self.open_entry(e),
+                ui.badge("2FA", "good") if e.totp_uri else (ui.badge("SSH", "") if e.ssh_key else None),
+            )
+            for e in filtered
+        ]
+        actions = ui.line(
+            ui.main_button("New entry", self.new_entry_dialog),
+            ui.main_button("Export CSV", self._export_csv_sheet),
+            ui.main_button("KeePass XML", self._export_xml_sheet),
+            homogeneous=True,
+        )
+        refill(
+            body,
+            hero,
+            search_field,
+            ui.chips(groups, self.filter_group if self.filter_group in groups else "All", self._set_group),
+            actions,
+            ui.group("Entries", rows or [ui.row("No matching entries", "Tap New entry to add one.", "search")]),
+        )
+
+    def _set_search(self, text):
+        self.filter_query = text
+        self._render_vault()
+
+    def _set_group(self, group):
+        self.filter_group = group
+        self._render_vault()
+
+    def unlock_or_create(self, passphrase):
+        if not passphrase:
+            return self.say("Enter a master passphrase")
+        if self.vault_path.is_file():
+            ui.background(
+                lambda: core.load_vault_file(self.vault_path, passphrase),
+                lambda v: self._on_unlocked(v, passphrase, "Vault unlocked"),
+                self.fail,
+            )
+        else:
+            vault = core.PassVault(name="Field Vault")
+            ui.background(
+                lambda: core.save_vault_file(self.vault_path, vault, passphrase),
+                lambda _p: self._on_unlocked(vault, passphrase, "New vault created"),
+                self.fail,
+            )
+
+    def _on_unlocked(self, vault, passphrase, msg):
+        self.vault = vault
+        self.passphrase = passphrase
+        self.say(msg)
+        self._render_vault()
+        self._render_totp()
+
+    def lock_vault(self):
+        self.vault = None
+        self.passphrase = ""
+        self.filter_query = ""
+        self.filter_group = "All"
+        self.say("Vault locked")
+        self._render_vault()
+        self._render_totp()
+
+    def _persist(self, message="Vault saved"):
+        if self.vault is None or not self.passphrase:
+            return
+        vault = self.vault
+        pw = self.passphrase
+        ui.background(
+            lambda: core.save_vault_file(self.vault_path, vault, pw),
+            lambda _p: (self.say(message), self._render_vault(), self._render_totp()),
+            self.fail,
+        )
+
+    def open_entry(self, item):
+        parts = [ui.label(f"Group: {item.group}", "kaeru-soft")]
+        if item.username:
+            parts.append(card(ui.label("Username", "kaeru-soft"), value_text(item.username),
+                              ui.main_button("Copy username", lambda: self.copy(item.username))))
+        if item.password:
+            pw_lbl = value_text("•" * min(16, max(8, len(item.password))))
+            shown = {"on": False}
+
+            def toggle():
+                shown["on"] = not shown["on"]
+                pw_lbl.set_text(item.password if shown["on"] else "•" * min(16, max(8, len(item.password))))
+            parts.append(card(
+                ui.label("Password", "kaeru-soft"),
+                pw_lbl,
+                ui.line(
+                    ui.main_button("Copy (45s)", lambda: self.copy(item.password, secret=True)),
+                    ui.main_button("Show / Hide", toggle),
+                    homogeneous=True,
+                ),
+            ))
+        if item.totp_uri:
+            try:
+                spec = core.parse_otpauth(item.totp_uri)
+                code, rem = core.totp_code(spec.secret, period=spec.period, digits=spec.digits, algorithm=spec.algorithm)
+                parts.append(card(
+                    ui.line(ui.label(f"TOTP · {rem}s left", "kaeru-section"), ui.Ring(rem / spec.period)),
+                    value_text(code),
+                    ui.main_button("Copy code (45s)", lambda c=code: self.copy(c, secret=True)),
+                ))
+            except Exception as exc:
+                parts.append(ui.label(f"TOTP error: {exc}", "warning", wrap=True))
+        if item.ssh_key:
+            try:
+                info = core.inspect_ssh_key(item.ssh_key)
+                parts.append(card(
+                    ui.label(f"SSH Key · {info.key_type} ({info.bits}b)", "kaeru-section"),
+                    value_text(info.fingerprint_sha256),
+                    ui.main_button("Copy fingerprint", lambda fp=info.fingerprint_sha256: self.copy(fp)),
+                ))
+            except Exception as exc:
+                parts.append(ui.label(f"SSH key warning: {exc}", "warning", wrap=True))
+        if item.notes:
+            parts.append(card(ui.label("Notes", "kaeru-soft"), value_text(item.notes)))
+        footer = ui.line(
+            ui.main_button("Edit", lambda: self.new_entry_dialog(item)),
+            ui.main_button("Delete", lambda: self._confirm_delete(item), red=True),
+            homogeneous=True,
+        )
+        ui.sheet(item.title, *parts, footer=footer).present(self)
+
+    def _confirm_delete(self, item):
+        def do_del():
+            if self.vault and self.vault.delete(item.id):
+                self._persist("Entry deleted")
+        ui.ask(self, f"Delete {item.title}?", "This removes the entry from the encrypted vault.", "Delete", do_del, red=True)
+
+    def new_entry_dialog(self, existing=None):
+        if self.vault is None:
+            return self.say("Unlock the vault first")
+        data = {
+            "title": existing.title if existing else "",
+            "username": existing.username if existing else "",
+            "password": existing.password if existing else "",
+            "url": existing.url if existing else "",
+            "totp_uri": existing.totp_uri if existing else "",
+            "ssh_key": existing.ssh_key if existing else "",
+            "group": existing.group if existing else "General",
+            "tags": ",".join(existing.tags) if existing else "",
+            "notes": existing.notes if existing else "",
+        }
+        fields = []
+        for key, label, secret in (
+            ("title", "Title", False),
+            ("username", "Username", False),
+            ("password", "Password", True),
+            ("url", "URL", False),
+            ("totp_uri", "otpauth:// URI (optional)", False),
+            ("ssh_key", "SSH public key (optional)", False),
+            ("group", "Group", False),
+            ("tags", "Tags (comma-separated)", False),
+            ("notes", "Notes", False),
+        ):
+            w = entry(label, lambda t, k=key: data.__setitem__(k, t), secret=secret)
+            w.set_text(data[key])
+            fields.append(w)
+
+        def save():
+            if not data["title"].strip():
+                return self.say("Title is required")
+            item = core.PassEntry(
+                id=existing.id if existing else core._new_id(),
+                title=data["title"].strip(),
+                username=data["username"].strip(),
+                password=data["password"],
+                url=data["url"].strip(),
+                totp_uri=data["totp_uri"].strip(),
+                ssh_key=data["ssh_key"].strip(),
+                group=data["group"].strip() or "General",
+                tags=[t.strip() for t in data["tags"].split(",") if t.strip()],
+                notes=data["notes"],
+            )
+            self.vault.add_or_update(item)
+            self._persist("Entry saved")
+            dlg.close()
+
+        dlg = ui.sheet("Edit entry" if existing else "New entry", card(*fields), footer=ui.main_button("Save", save))
+        dlg.present(self)
+
+    def _export_csv_sheet(self):
+        if self.vault is None:
+            return
+        text = core.export_csv(self.vault)
+        ui.sheet("Export CSV", card(ui.label("KeePass-compatible CSV", "kaeru-section"), value_text(text)),
+                 footer=ui.main_button("Copy CSV (45s)", lambda: self.copy(text, secret=True))).present(self)
+
+    def _export_xml_sheet(self):
+        if self.vault is None:
+            return
+        text = core.export_keepass_xml(self.vault)
+        ui.sheet("Export KeePass XML", card(ui.label("KeePass 2.x XML", "kaeru-section"), value_text(text)),
+                 footer=ui.main_button("Copy XML (45s)", lambda: self.copy(text, secret=True))).present(self)
+
+    # ------------------------------------------------------------ TOTP tab
+
+    def _render_totp(self):
+        body = self.bodies["totp"]
+        items = [e for e in (self.vault.entries if self.vault else []) if e.totp_uri]
+        if not items:
+            refill(
+                body,
+                ui.hero("TOTP codes", "RFC 6238 live 30-second countdown codes.", ui.Icon("history", 34, tile=64, tint="green")),
+                ui.group("No TOTP entries", [ui.row("Add an otpauth:// URI to any vault entry", icon="info")]),
+            )
+            return
+        now = time.time()
+        cards = []
+        for e in items:
+            try:
+                spec = core.parse_otpauth(e.totp_uri)
+                code, rem = core.totp_code(spec.secret, now, spec.period, spec.digits, spec.algorithm)
+                cards.append(card(
+                    ui.line(
+                        ui.column(
+                            ui.label(e.title, "kaeru-section"),
+                            ui.label(f"{spec.issuer or e.group} · {rem}s remaining", "kaeru-soft"),
+                            hexpand=True,
+                        ),
+                        ui.Ring(rem / spec.period, accent="#F0524F" if rem <= 5 else None),
+                    ),
+                    ui.label(f"{code[:3]} {code[3:]}" if len(code) == 6 else code, "kaeru-big", "monospace"),
+                    ui.main_button("Copy code (45s)", lambda c=code: self.copy(c, secret=True)),
+                ))
+            except Exception as exc:
+                cards.append(card(ui.label(e.title, "kaeru-section"), ui.label(str(exc), "warning", wrap=True)))
+        refill(body, *cards)
+
+    def _tick_totp(self):
+        if self.vault and self.stack.get_visible_child_name() == "totp":
+            self._render_totp()
+        return True
+
+    # ------------------------------------------------------------ Tools tab (Generator + SSH inspector)
+
+    def _render_tools(self):
+        self.gen_out = value_text("")
+        self.gen_meta = ui.label("", "kaeru-soft", wrap=True)
+        self.ssh_out = ui.column(spacing=8)
+
+        def pick_mode(name):
+            self.gen_mode = name
+            self._regen()
+
+        ssh_box, _ = text_box("Paste OpenSSH public key (ssh-ed25519 / ssh-rsa / ecdsa)", self._inspect_ssh)
+        refill(
+            self.bodies["tools"],
+            card(
+                ui.label("Password & Diceware generator", "kaeru-section"),
+                ui.chips(("Password", "No symbols", "Diceware"), self.gen_mode, pick_mode),
+                self.gen_out,
+                self.gen_meta,
+                ui.line(
+                    ui.main_button("Copy (45s)", lambda: self.copy(self.gen_out.get_text(), secret=True)),
+                    ui.main_button("Generate", self._regen),
+                    homogeneous=True,
+                ),
+            ),
+            card(
+                ui.label("SSH key fingerprint inspector", "kaeru-section"),
+                ui.label("Computes OpenSSH SHA-256 fingerprint locally.", "kaeru-soft", wrap=True),
+                ssh_box,
+                self.ssh_out,
+            ),
+        )
+        self._regen()
+
+    def _regen(self):
+        if self.gen_mode == "Diceware":
+            secret, bits = core.generate_diceware(self.gen_words)
+        elif self.gen_mode == "No symbols":
+            secret, bits = core.generate_password(self.gen_length, symbols=False)
+        else:
+            secret, bits = core.generate_password(self.gen_length, symbols=True)
+        est, tier = core.estimate_entropy(secret)
+        self.gen_out.set_text(secret)
+        self.gen_meta.set_text(f"{len(secret)} chars · {bits:.0f} bits pool · {est:.0f} bits est. ({tier})")
+
+    def _inspect_ssh(self, text):
+        if not text.strip():
+            return refill(self.ssh_out)
+        try:
+            info = core.inspect_ssh_key(text)
+            rows = [
+                ui.badge(info.warning, "warn") if info.warning else ui.badge(f"{info.key_type} · {info.bits}b", "good"),
+                value_text(info.fingerprint_sha256),
+            ]
+            if info.comment:
+                rows.append(ui.label(f"Comment: {info.comment}", "kaeru-soft"))
+            if not info.is_private:
+                rows.append(ui.main_button("Copy fingerprint", lambda fp=info.fingerprint_sha256: self.copy(fp)))
+            refill(self.ssh_out, *rows)
+        except Exception as exc:
+            refill(self.ssh_out, ui.label(str(exc), "warning", wrap=True))
+
+
+if __name__ == "__main__":
+    sys.exit(run_app("org.froggerpro.kaerupass", Window))

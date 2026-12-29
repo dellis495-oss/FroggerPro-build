@@ -1,0 +1,324 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Kaeru Net for Linux: visual firewall, live connection map, and offline tracker inspector."""
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import kaeru_net_core as core
+import kaeru_ui as ui
+from kaeru_pages import Pages, card, entry, refill, run_app, value_text
+from kaeru_ui import GLib, Gtk
+
+CLASS_COLORS = {
+    core.CLASS_LOCAL: (0.62, 0.85, 0.75),     # #9FD8BE soft mint
+    core.CLASS_LAN: (0.09, 0.72, 0.44),       # #16B870 emerald
+    core.CLASS_TOR: (0.17, 0.91, 0.59),       # #2CE896 glow
+    core.CLASS_TRACKER: (0.94, 0.32, 0.31),   # #F0524F crimson
+    core.CLASS_WAN: (0.96, 0.62, 0.04),       # #F59E0B amber
+}
+CLASS_BADGE = {
+    core.CLASS_LOCAL: "good",
+    core.CLASS_LAN: "good",
+    core.CLASS_TOR: "good",
+    core.CLASS_TRACKER: "warn",
+    core.CLASS_WAN: "",
+}
+CLASS_ICON = {
+    core.CLASS_LOCAL: "lock",
+    core.CLASS_LAN: "shield-check",
+    core.CLASS_TOR: "shield",
+    core.CLASS_TRACKER: "triangle-alert",
+    core.CLASS_WAN: "activity",
+}
+
+
+class SegmentedCanvas(Gtk.DrawingArea):
+    def __init__(self):
+        super().__init__(hexpand=True, height_request=18)
+        self.counts = {}
+        self.set_draw_func(self._draw)
+
+    def update(self, counts):
+        self.counts = dict(counts)
+        self.queue_draw()
+
+    def _draw(self, _area, ctx, width, height):
+        total = max(1, sum(self.counts.values()))
+        radius = height / 2
+        ctx.set_source_rgba(0.15, 0.15, 0.19, 1.0)
+        ctx.rectangle(0, 0, width, height)
+        ctx.fill()
+        x = 0.0
+        for key in (core.CLASS_LOCAL, core.CLASS_LAN, core.CLASS_TOR, core.CLASS_WAN, core.CLASS_TRACKER):
+            val = self.counts.get(key, 0)
+            if val <= 0:
+                continue
+            seg_w = max(4.0, (val / total) * width)
+            r, g, b = CLASS_COLORS[key]
+            ctx.set_source_rgba(r, g, b, 0.92)
+            ctx.rectangle(x, 0, max(1.0, seg_w - 2.0), height)
+            ctx.fill()
+            ctx.set_source_rgba(1.0, 1.0, 1.0, 0.18)
+            ctx.rectangle(x, 0, max(1.0, seg_w - 2.0), 2.0)
+            ctx.fill()
+            x += seg_w
+        _ = radius
+
+
+class SparklineCanvas(Gtk.DrawingArea):
+    def __init__(self):
+        super().__init__(hexpand=True, height_request=68)
+        self.values = []
+        self.set_draw_func(self._draw)
+
+    def push(self, val):
+        self.values.append(float(val))
+        if len(self.values) > 24:
+            self.values = self.values[-24:]
+        self.queue_draw()
+
+    def _draw(self, _area, ctx, width, height):
+        ctx.set_source_rgba(0.08, 0.08, 0.10, 1.0)
+        ctx.rectangle(0, 0, width, height)
+        ctx.fill()
+        for i in range(1, 4):
+            y = height * i / 4.0
+            ctx.set_source_rgba(0.25, 0.26, 0.32, 0.45)
+            ctx.set_line_width(1.0)
+            ctx.move_to(0, y)
+            ctx.line_to(width, y)
+            ctx.stroke()
+        if not self.values:
+            return
+        max_v = max(4.0, max(self.values) * 1.2)
+        pts = []
+        n = len(self.values)
+        for idx, v in enumerate(self.values):
+            x = width / 2.0 if n == 1 else (idx / (n - 1)) * width
+            y = height - (v / max_v) * (height - 14.0) - 6.0
+            pts.append((x, y))
+        if len(pts) >= 2:
+            ctx.move_to(pts[0][0], height)
+            for px, py in pts:
+                ctx.line_to(px, py)
+            ctx.line_to(pts[-1][0], height)
+            ctx.close_path()
+            ctx.set_source_rgba(0.09, 0.72, 0.44, 0.22)
+            ctx.fill()
+            ctx.move_to(*pts[0])
+            for px, py in pts[1:]:
+                ctx.line_to(px, py)
+            ctx.set_source_rgba(0.17, 0.91, 0.59, 0.95)
+            ctx.set_line_width(2.0)
+            ctx.stroke()
+        lx, ly = pts[-1]
+        ctx.arc(lx, ly, 6.0, 0, 6.28318)
+        ctx.set_source_rgba(0.17, 0.91, 0.59, 0.28)
+        ctx.fill()
+        ctx.arc(lx, ly, 3.0, 0, 6.28318)
+        ctx.set_source_rgba(0.94, 0.95, 0.95, 1.0)
+        ctx.fill()
+
+
+class Window(Pages):
+    TITLE = "Kaeru Net"
+    PAGES = (
+        ("live", "Live", "activity"),
+        ("rules", "Firewall", "shield"),
+        ("export", "Export", "download"),
+    )
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.flows = []
+        self.active_filter = "ALL"
+        self.seg_bar = SegmentedCanvas()
+        self.spark = SparklineCanvas()
+        self.flow_box = ui.column(spacing=8)
+        self.stats_label = ui.label("Scanning sockets…", "kaeru-soft")
+        self.nft_box = ui.column(spacing=8)
+        self.mode_preview_label = value_text("")
+        self.export_status = ui.label("No snapshot exported yet.", "kaeru-soft", wrap=True)
+        self._build_live()
+        self._build_rules()
+        self._build_export()
+        self.refresh()
+        GLib.timeout_add_seconds(5, self._auto_tick)
+
+    def _auto_tick(self):
+        if self.get_visible():
+            self.refresh(quiet=True)
+        return True
+
+    def _build_live(self):
+        filter_bar = ui.chips(
+            ("ALL", core.CLASS_TRACKER, core.CLASS_TOR, core.CLASS_WAN, core.CLASS_LAN, core.CLASS_LOCAL),
+            "ALL",
+            self._set_filter,
+        )
+        summary_card = card(
+            ui.line(ui.label("Connection Map", "kaeru-section", hexpand=True),
+                    ui.icon_button("refresh-cw", "Refresh sockets", lambda: self.refresh())),
+            self.stats_label,
+            self.seg_bar,
+            self.spark,
+        )
+        refill(
+            self.bodies["live"],
+            ui.hero(
+                "Live socket firewall",
+                "Local /proc/net parser and offline tracker classifier. Zero outbound traffic.",
+                ui.Icon("shield-check", 34, tile=64, tint="teal"),
+                "blue",
+            ),
+            summary_card,
+            filter_bar,
+            self.flow_box,
+        )
+
+    def _build_rules(self):
+        self.block_ip = entry("Target IP (e.g. 172.217.16.4)")
+        self.block_port = entry("Port (optional, e.g. 443)")
+        self.block_out = value_text("Enter an IP to preview an nftables drop rule.")
+
+        def make_rule():
+            ip = self.block_ip.get_text().strip()
+            port_s = self.block_port.get_text().strip()
+            try:
+                port = int(port_s) if port_s else None
+                rule = core.generate_nft_block_rule(ip, port=port)
+                self.block_out.set_label(rule)
+            except ValueError as exc:
+                self.fail(exc)
+
+        def pick_mode(mode):
+            cmds = core.generate_kaeru_mode_preview(mode)
+            self.mode_preview_label.set_label("\n".join(cmds))
+
+        pick_mode("hardened")
+        refill(
+            self.bodies["rules"],
+            card(
+                ui.label("Posture Preview", "kaeru-section"),
+                ui.chips(("normal", "hardened", "dark", "rf"), "hardened", pick_mode),
+                self.mode_preview_label,
+                ui.main_button("Copy commands", lambda: self.copy(self.mode_preview_label.get_label())),
+            ),
+            card(
+                ui.label("Block Rule Generator", "kaeru-section"),
+                self.block_ip,
+                self.block_port,
+                ui.main_button("Preview nft rule", make_rule),
+                self.block_out,
+                ui.main_button("Copy rule", lambda: self.copy(self.block_out.get_label())),
+            ),
+            self.nft_box,
+        )
+
+    def _build_export(self):
+        refill(
+            self.bodies["export"],
+            ui.hero(
+                "Export flow snapshot",
+                "Write JSON summary and synthetic libpcap header snapshot into ryu_shared/net/.",
+                ui.Icon("download", 34, tile=64, tint="green"),
+            ),
+            card(
+                ui.label("ryu_shared Export", "kaeru-section"),
+                ui.main_button("Export JSON + PCAP", self.do_export),
+                self.export_status,
+            ),
+        )
+
+    def _set_filter(self, name):
+        self.active_filter = name
+        self._render_flows()
+
+    def refresh(self, quiet=False):
+        def work():
+            flows = core.read_ss_flows()
+            rules = core.read_nft_ruleset()
+            return flows, rules
+
+        def done(data):
+            self.flows, rules = data
+            counts = core.summarize_counts(self.flows)
+            self.seg_bar.update(counts)
+            self.spark.push(len(self.flows))
+            self.stats_label.set_label(
+                f"{len(self.flows)} sockets · {counts[core.CLASS_TRACKER]} tracker · "
+                f"{counts[core.CLASS_TOR]} tor · {counts[core.CLASS_WAN]} wan · "
+                f"{counts[core.CLASS_LAN]} lan · {counts[core.CLASS_LOCAL]} local"
+            )
+            self._render_flows()
+            self._render_nft(rules)
+            if not quiet:
+                self.say(f"Refreshed {len(self.flows)} sockets")
+
+        ui.background(work, done, self.fail)
+
+    def _render_flows(self):
+        shown = [f for f in self.flows if self.active_filter == "ALL" or f.classification == self.active_filter]
+        rows = []
+        for f in shown[:80]:
+            title = f"{core.format_endpoint(f.remote_ip, f.remote_port)} ({f.proto.upper()})"
+            proc = f"{f.process} " if f.process else ""
+            sub = f"{proc}{f.state} · {f.reason}"
+            suffix = ui.badge(f.classification, CLASS_BADGE.get(f.classification, ""))
+            rows.append(
+                ui.row(
+                    title,
+                    sub,
+                    CLASS_ICON.get(f.classification, "activity"),
+                    lambda fl=f: self._preview_block_for(fl),
+                    suffix=suffix,
+                    red=f.classification == core.CLASS_TRACKER,
+                )
+            )
+        refill(
+            self.flow_box,
+            ui.group(
+                f"Endpoints ({len(shown)})",
+                rows or [ui.row("No matching sockets", icon="info")],
+                "Tap any row to preview a block rule on the Firewall tab.",
+            ),
+        )
+
+    def _preview_block_for(self, flow):
+        self.block_ip.set_text(flow.remote_ip)
+        self.block_port.set_text(str(flow.remote_port) if flow.remote_port else "")
+        try:
+            self.block_out.set_label(core.generate_nft_block_rule(flow.remote_ip, flow.remote_port or None, flow.proto))
+        except ValueError:
+            pass
+        self.tabs["rules"].set_active(True)
+
+    def _render_nft(self, rules):
+        rows = [
+            ui.row(f"{r.family} {r.table} / {r.chain}", f"policy {r.policy} · {r.rule_count} rules", "sliders-horizontal")
+            for r in rules
+        ]
+        refill(
+            self.nft_box,
+            ui.group("Active nftables chains", rows or [ui.row("No readable nft ruleset (root or empty)", icon="info")]),
+        )
+
+    def do_export(self):
+        def work():
+            return core.export_snapshot(self.flows)
+
+        def done(paths):
+            msg = f"Saved JSON: {paths['json']}"
+            if "pcap" in paths:
+                msg += f"\nSaved PCAP: {paths['pcap']}"
+            self.export_status.set_label(msg)
+            self.say("Exported to ryu_shared/net")
+
+        ui.background(work, done, self.fail)
+
+
+if __name__ == "__main__":
+    sys.exit(run_app("org.froggerpro.kaerunet", Window))

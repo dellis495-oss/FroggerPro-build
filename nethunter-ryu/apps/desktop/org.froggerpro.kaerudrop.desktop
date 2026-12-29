@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kaeru Drop
+Comment=Offline encrypted P2P file transfer over LAN and USB-NCM
+Keywords=Share;Transfer;P2P;Encrypted;X25519;Local;
+Exec=kaeru-drop
+Icon=/usr/share/ryukaeru/icons/org.froggerpro.kaerudrop.svg
+Terminal=false
+Categories=Utility;Network;Security;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

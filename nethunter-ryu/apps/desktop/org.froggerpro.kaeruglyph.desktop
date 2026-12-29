@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kaeru Glyph
+Comment=AW20144 13x13 Glyph Matrix Studio and posture triggers
+Keywords=Glyph;LED;Matrix;Posture;AW20144;
+Exec=kaeru-glyph
+Icon=/usr/share/ryukaeru/icons/org.froggerpro.kaeruglyph.svg
+Terminal=false
+Categories=Utility;HardwareSettings;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

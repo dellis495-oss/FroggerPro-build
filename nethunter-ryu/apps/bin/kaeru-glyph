@@ -1,0 +1,365 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Kaeru Glyph for Linux: Nothing Phone (4a) Pro AW20144 13x13 Matrix Studio & Posture Trigger Designer."""
+import math
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
+import kaeru_glyph_core as core
+import kaeru_ui as ui
+from kaeru_pages import Pages, card, entry, refill, run_app, text_box, value_text
+from kaeru_ui import GLib, Gtk
+
+ACCENT_RGB = {
+    "emerald": (0.086, 0.722, 0.439),   # #16B870
+    "cyan": (0.180, 0.910, 0.706),      # #2EE8B4
+    "amber": (0.961, 0.620, 0.043),     # #F59E0B
+    "crimson": (0.941, 0.322, 0.310),   # #F0524F
+    "muted": (0.596, 0.627, 0.620),     # #98A09E
+}
+
+
+class MatrixCanvas(Gtk.DrawingArea):
+    """Interactive Cairo 13x13 circular AW20144 LED matrix preview."""
+
+    def __init__(self, on_paint=None, size=286):
+        super().__init__(content_width=size, content_height=size, halign=Gtk.Align.CENTER)
+        self.grid = core.empty_grid()
+        self.color = ACCENT_RGB["cyan"]
+        self.red_led = 0
+        self.on_paint = on_paint
+        self._dragging = False
+        self.set_draw_func(self._draw)
+        if on_paint is not None:
+            drag = Gtk.GestureDrag()
+            drag.connect("drag-begin", self._drag_begin)
+            drag.connect("drag-update", self._drag_update)
+            drag.connect("drag-end", self._drag_end)
+            self.add_controller(drag)
+
+    def set_state(self, grid, accent="cyan", red_led=0):
+        self.grid = list(grid)
+        self.color = ACCENT_RGB.get(accent, ACCENT_RGB["cyan"])
+        self.red_led = core.clamp_byte(red_led)
+        self.queue_draw()
+
+    def _hit(self, x, y):
+        w, h = self.get_width(), self.get_height()
+        side = min(w, h) - 24
+        if side <= 0:
+            return None
+        ox = (w - side) / 2.0
+        oy = (h - side) / 2.0
+        step = side / core.GRID_SIZE
+        col = int((x - ox) // step)
+        row = int((y - oy) // step)
+        if core.is_valid_cell(row, col):
+            return row, col
+        return None
+
+    def _drag_begin(self, _gesture, x, y):
+        self._dragging = True
+        self._anchor = (x, y)
+        hit = self._hit(x, y)
+        if hit and self.on_paint:
+            self.on_paint(hit[0], hit[1], True)
+
+    def _drag_update(self, _gesture, dx, dy):
+        if not self._dragging:
+            return
+        hit = self._hit(self._anchor[0] + dx, self._anchor[1] + dy)
+        if hit and self.on_paint:
+            self.on_paint(hit[0], hit[1], False)
+
+    def _drag_end(self, *_args):
+        self._dragging = False
+
+    def _draw(self, _area, cr, w, h):
+        cx, cy = w / 2.0, h / 2.0
+        outer = min(w, h) / 2.0 - 4.0
+
+        # Obsidian circular housing
+        cr.set_source_rgb(0.020, 0.020, 0.027)  # #050507
+        cr.arc(cx, cy, outer, 0, math.tau)
+        cr.fill()
+        cr.set_source_rgba(0.165, 0.169, 0.212, 1.0)  # #2A2B36
+        cr.set_line_width(1.6)
+        cr.arc(cx, cy, outer - 1.0, 0, math.tau)
+        cr.stroke()
+
+        # Subtle red alert indicator ring near top edge
+        if self.red_led > 0:
+            alpha = 0.25 + 0.75 * (self.red_led / 255.0)
+            cr.set_source_rgba(0.941, 0.322, 0.310, alpha * 0.45)
+            cr.arc(cx, cy - outer + 11.0, 6.0, 0, math.tau)
+            cr.fill()
+            cr.set_source_rgba(0.941, 0.322, 0.310, alpha)
+            cr.arc(cx, cy - outer + 11.0, 3.0, 0, math.tau)
+            cr.fill()
+
+        side = min(w, h) - 24
+        ox = (w - side) / 2.0
+        oy = (h - side) / 2.0
+        step = side / core.GRID_SIZE
+        r_led = max(3.0, step * 0.36)
+        lr, lg, lb = self.color
+
+        for row in range(core.GRID_SIZE):
+            for col in range(core.GRID_SIZE):
+                if not core.is_valid_cell(row, col):
+                    continue
+                px = ox + (col + 0.5) * step
+                py = oy + (row + 0.5) * step
+                val = self.grid[row * core.GRID_SIZE + col]
+                if val > 0:
+                    norm = val / 255.0
+                    # Translucent outer halo
+                    cr.set_source_rgba(lr, lg, lb, 0.16 + 0.24 * norm)
+                    cr.arc(px, py, r_led * 1.48, 0, math.tau)
+                    cr.fill()
+                    # Core LED
+                    cr.set_source_rgba(lr, lg, lb, 0.35 + 0.65 * norm)
+                    cr.arc(px, py, r_led, 0, math.tau)
+                    cr.fill()
+                    # Ice specular center when bright
+                    if norm >= 0.72:
+                        cr.set_source_rgba(0.94, 1.0, 0.96, (norm - 0.5) * 0.85)
+                        cr.arc(px, py, r_led * 0.42, 0, math.tau)
+                        cr.fill()
+                else:
+                    cr.set_source_rgb(0.086, 0.090, 0.122)
+                    cr.arc(px, py, r_led * 0.88, 0, math.tau)
+                    cr.fill()
+
+
+class Window(Pages):
+    TITLE = "Kaeru Glyph"
+    PAGES = (
+        ("studio", "Studio", "layout-grid"),
+        ("triggers", "Postures", "shield-check"),
+        ("device", "Hardware", "cpu"),
+    )
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.header.pack_end(ui.icon_button("refresh-cw", "Probe hardware", self.refresh_hw))
+        self.profile = core.GlyphProfile()
+        self.frame_idx = 0
+        self.paint_level = 255
+        self.erase_mode = False
+        self.selected_posture = "dark"
+        self.posture_tick = 0
+        self.vu_level = 0.72
+        self._build_studio()
+        self._build_triggers()
+        self._build_device()
+        self._timer = GLib.timeout_add(140, self._tick_animation)
+
+    def _current_grid(self):
+        return self.profile.frames[self.frame_idx]
+
+    def _build_studio(self):
+        self.studio_canvas = MatrixCanvas(on_paint=self._paint_cell, size=292)
+        self.studio_stats = ui.label("", "kaeru-soft", halign=Gtk.Align.CENTER)
+        self.paint_toggle = Gtk.ToggleButton(label="Erase mode")
+        self.paint_toggle.connect("toggled", lambda b: setattr(self, "erase_mode", b.get_active()))
+
+        def apply_stamp(name):
+            self.profile.frames[self.frame_idx] = core.render_stamp(name, self.paint_level)
+            self._sync_studio()
+
+        def xform(fn):
+            self.profile.frames[self.frame_idx] = fn(self._current_grid())
+            self._sync_studio()
+
+        def clear():
+            self.profile.frames[self.frame_idx] = core.empty_grid()
+            self._sync_studio()
+
+        self.ascii_out = value_text("")
+        io_box, _ = text_box("Paste # KAERU_GLYPH ASCII or JSON profile", lambda t: setattr(self, "_import_buf", t))
+        self._import_buf = ""
+
+        def do_import():
+            raw = self._import_buf.strip()
+            if not raw:
+                return self.say("Paste ASCII or JSON first")
+            try:
+                if raw.startswith("{"):
+                    self.profile = core.import_profile_json(raw)
+                    self.frame_idx = 0
+                else:
+                    frames, fps = core.import_timeline_ascii(raw)
+                    self.profile.frames = frames
+                    if fps:
+                        self.profile.fps = int(round(fps))
+                    self.frame_idx = 0
+                self._sync_studio()
+                self.say("Pattern imported")
+            except Exception as exc:
+                self.fail(exc)
+
+        refill(
+            self.bodies["studio"],
+            card(
+                ui.label("AW20144 · 13×13 Matrix (137 LEDs)", "kaeru-section", halign=Gtk.Align.CENTER),
+                self.studio_canvas,
+                self.studio_stats,
+                ui.line(
+                    self.paint_toggle,
+                    ui.main_button("Rotate 90°", lambda: xform(core.rotate_90_cw)),
+                    ui.main_button("Flip H", lambda: xform(core.flip_horizontal)),
+                    ui.main_button("Clear", clear),
+                    homogeneous=True,
+                ),
+            ),
+            card(
+                ui.label("Quick Stamps", "kaeru-section"),
+                ui.chips(tuple(s.title() for s in core.STAMPS), "Ring", lambda s: apply_stamp(s.lower())),
+            ),
+            card(
+                ui.label("Import / Export (Android Compatible)", "kaeru-section"),
+                ui.line(
+                    ui.main_button("Copy JSON", lambda: self.copy(core.export_profile_json(self.profile))),
+                    ui.main_button("Copy ASCII", lambda: self.copy(core.export_timeline_ascii(self.profile.frames, self.profile.fps))),
+                    homogeneous=True,
+                ),
+                io_box,
+                ui.main_button("Import Pattern", do_import),
+                self.ascii_out,
+            ),
+        )
+        self._sync_studio()
+
+    def _paint_cell(self, row, col, is_begin):
+        grid = self._current_grid()
+        idx = row * core.GRID_SIZE + col
+        if is_begin:
+            self._stroke_val = 0 if self.erase_mode else (0 if grid[idx] > 0 else self.paint_level)
+        grid[idx] = self._stroke_val
+        self._sync_studio()
+
+    def _sync_studio(self):
+        g = self._current_grid()
+        self.studio_canvas.set_state(g, "cyan", 0)
+        count = core.active_led_count(g)
+        avg = core.avg_brightness(g)
+        self.studio_stats.set_text(f"{count} / {core.PHYSICAL_LEDS} LEDs active · avg {avg}/255")
+        self.ascii_out.set_text(core.export_frame_ascii(g))
+
+    def _build_triggers(self):
+        self.trigger_canvas = MatrixCanvas(size=228)
+        self.trigger_title = ui.label("", "kaeru-section", halign=Gtk.Align.CENTER)
+        self.trigger_sub = ui.label("", "kaeru-soft", halign=Gtk.Align.CENTER)
+        self.trigger_info = ui.label("", "kaeru-muted", halign=Gtk.Align.CENTER)
+
+        def pick(label):
+            for pid, info in core.POSTURE_INFO.items():
+                if info["label"] == label:
+                    self.selected_posture = pid
+                    self._sync_trigger()
+                    return
+
+        rows = [
+            ui.row(
+                info["label"],
+                info["subtitle"],
+                "shield" if pid != "ids_alert" else "triangle-alert",
+                lambda p=pid: (setattr(self, "selected_posture", p), self._sync_trigger()),
+                ui.badge(info["accent"].upper(), "warn" if pid == "ids_alert" else "good" if pid in ("dark", "hardened") else ""),
+            )
+            for pid, info in core.POSTURE_INFO.items()
+        ]
+        refill(
+            self.bodies["triggers"],
+            card(
+                ui.chips(tuple(i["label"] for i in core.POSTURE_INFO.values()), core.POSTURE_INFO[self.selected_posture]["label"], pick),
+                self.trigger_canvas,
+                self.trigger_title,
+                self.trigger_sub,
+                self.trigger_info,
+            ),
+            ui.group("Posture Bindings", rows, "Matches Android KaeruGlyph PostureTriggers presets."),
+        )
+        self._sync_trigger()
+
+    def _sync_trigger(self):
+        pid = self.selected_posture
+        info = core.POSTURE_INFO[pid]
+        cfg = self.profile.triggers[pid]
+        grid, red = core.render_posture_frame(
+            pid,
+            tick=self.posture_tick,
+            brightness=cfg["brightness"],
+            vu_level=self.vu_level,
+        )
+        self.trigger_canvas.set_state(grid, info["accent"], red if cfg.get("red_led") else 0)
+        self.trigger_title.set_text(info["label"])
+        self.trigger_sub.set_text(info["subtitle"])
+        red_txt = " · Red LED" if cfg.get("red_led") else ""
+        self.trigger_info.set_text(f"Brightness {cfg['brightness']}/255{red_txt}")
+
+    def _tick_animation(self):
+        if not self.get_visible():
+            return True
+        self.posture_tick += 1
+        self.vu_level = 0.35 + 0.55 * abs(math.sin(self.posture_tick * 0.27))
+        self._sync_trigger()
+        return True
+
+    def _build_device(self):
+        self.hw_hero = ui.column(spacing=8)
+        self.hw_log = value_text("Ready. Uses /sys/class/leds/matrix-leds or /usr/bin/ryu-glyph.")
+
+        def emit_current():
+            try:
+                res = core.emit_frame_sysfs(self._current_grid())
+                self.hw_log.set_text(f"Emitted avg={res['level']}/255 ({res['active_leds']} active LEDs)")
+                self.say("Sent to AW20144 matrix")
+            except OSError as exc:
+                res = core.emit_frame_sysfs(self._current_grid(), dry_run=True)
+                self.hw_log.set_text(f"Dry-run (no hardware): avg={res['level']}/255 · {exc}")
+                self.say("Previewed (hardware unavailable)")
+
+        def run_action(act, val=None):
+            ok, msg = core.run_cli_action(act, value=val)
+            self.hw_log.set_text(f"{act}: {msg}")
+            self.say("Done" if ok else "Command unavailable")
+
+        refill(
+            self.bodies["device"],
+            self.hw_hero,
+            card(
+                ui.label("Direct Matrix Actions", "kaeru-section"),
+                ui.line(
+                    ui.main_button("Emit Frame", emit_current),
+                    ui.main_button("Matrix Off", lambda: run_action("off")),
+                    homogeneous=True,
+                ),
+                ui.line(
+                    ui.main_button("Pulse", lambda: run_action("pulse", 2)),
+                    ui.main_button("Breathe", lambda: run_action("breathe")),
+                    ui.main_button("Alert", lambda: run_action("alert")),
+                    homogeneous=True,
+                ),
+                self.hw_log,
+            ),
+        )
+        self.refresh_hw()
+
+    def refresh_hw(self):
+        info = core.probe_hardware()
+        title = f"AW20144 ({info['chip']})" if info["present"] else "Simulation Mode"
+        sub = f"Mode {info['mode']} · Level {info['level']}/255" if info["present"] else "Hardware sysfs absent — live preview active"
+        badge = ui.badge("LIVE", "good") if info["present"] else ui.badge("SIM", "")
+        refill(
+            self.hw_hero,
+            ui.hero(title, sub, ui.Icon("cpu", 32, tile=60, tint="teal"), "" if info["present"] else "blue"),
+            ui.line(badge, ui.label(info["sysfs"], "monospace", hexpand=True)),
+        )
+
+
+if __name__ == "__main__":
+    sys.exit(run_app("org.froggerpro.kaeruglyph", Window))

@@ -1,0 +1,166 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Kaeru Dolphy for Linux: Flipper Zero serial CLI & Sub-GHz/IR/NFC/DuckyScript toolkit."""
+from pathlib import Path
+import sys
+
+for _candidate in (
+    Path(__file__).resolve().parents[1] / "lib/ryukaeru",
+    Path(__file__).resolve().parents[1] / "lib",
+):
+    if _candidate.is_dir():
+        sys.path.insert(0, str(_candidate))
+
+import kaeru_dolphy_core as core  # noqa: E402
+import kaeru_ui as ui  # noqa: E402
+from kaeru_pages import Pages, card, entry, refill, run_app, text_box, value_text  # noqa: E402
+from kaeru_ui import GLib, Gtk  # noqa: E402
+
+BAUDS = ("230400", "115200", "57600", "9600")
+
+
+class Window(Pages):
+    TITLE = "Kaeru Dolphy"
+    PAGES = (("device", "Device", "usb"), ("files", "Files", "file-text"), ("presets", "Presets", "terminal"))
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.header.pack_end(ui.icon_button("refresh-cw", "Refresh ports", self.refresh_ports))
+        self.ports = []
+        self.cmd_text = "device_info"
+        self.file_name = "payload.sub"
+        self.file_content = ""
+        self._build_device()
+        self._build_files()
+        self._build_presets()
+        self.refresh_ports()
+
+    def _build_device(self):
+        self.port_drop = Gtk.DropDown.new_from_strings(["No serial device"])
+        self.port_drop.set_hexpand(True)
+        self.baud_drop = Gtk.DropDown.new_from_strings(list(BAUDS))
+        self.baud_drop.set_selected(0)
+        self.cmd_entry = entry("Flipper CLI command (e.g. device_info)", lambda t: setattr(self, "cmd_text", t))
+        self.cmd_entry.set_text(self.cmd_text)
+        self.out_label = value_text("Connect a Flipper Zero over USB (/dev/ttyACM* or /dev/ttyUSB*).")
+        out_box = Gtk.ScrolledWindow(child=self.out_label, min_content_height=160, max_content_height=280,
+                                     hscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
+        out_box.add_css_class("kaeru-code")
+
+        preset_tiles = [
+            ui.press(
+                ui.column(ui.label(label, "heading", wrap=True), ui.label(desc, "kaeru-soft", wrap=True), spacing=2),
+                lambda c=cmd: self.send_cmd(c),
+            )
+            for _k, (label, cmd, desc) in list(core.CLI_PRESETS.items())[:6]
+        ]
+
+        refill(
+            self.bodies["device"],
+            ui.hero("Dolphy Serial CLI", "Safe CRLF framing via pyserial or stdlib termios fallback.",
+                    ui.Icon("usb", 32, tile=62, tint="amber")),
+            card(
+                ui.label("Connection", "kaeru-section"),
+                ui.line(self.port_drop, self.baud_drop, spacing=8),
+                self.cmd_entry,
+                ui.main_button("Send command", lambda: self.send_cmd(self.cmd_text)),
+            ),
+            ui.grid(preset_tiles, columns=2, spacing=8),
+            card(
+                ui.line(ui.label("Console output", "kaeru-section", hexpand=True),
+                        ui.icon_button("copy", "Copy output", lambda: self.copy(self.out_label.get_text()))),
+                out_box,
+            ),
+        )
+
+    def _build_files(self):
+        self.file_out = ui.column(spacing=8)
+        over, buf = text_box("Paste .sub, .ir, .nfc or DuckyScript content here…", self._on_file_text)
+        self.file_buffer = buf
+        refill(
+            self.bodies["files"],
+            card(
+                ui.label("Payload & dump parser", "kaeru-section"),
+                ui.label("Validates Flipper Sub-GHz, Infrared, NFC dumps & BadUSB DuckyScript offline.", "kaeru-soft", wrap=True),
+                ui.main_button("Open file…", self.open_file),
+                over,
+            ),
+            self.file_out,
+        )
+
+    def _build_presets(self):
+        rows = [
+            ui.row(label, f"{cmd}  ·  {desc}", "terminal", suffix=ui.icon_button("copy", "Copy command", lambda c=cmd: self.copy(c)))
+            for label, cmd, desc in core.CLI_PRESETS.values()
+        ]
+        refill(
+            self.bodies["presets"],
+            ui.group("Flipper Zero CLI presets", rows, "Tap copy to paste into any console or run from Device tab."),
+            ui.group("Supported formats", [
+                ui.row(".sub", "Sub-GHz parsed & RAW_Data frequency checks", "activity"),
+                ui.row(".ir", "Infrared parsed (protocol/address/command) & raw", "cpu"),
+                ui.row(".nfc", "NFC device metadata, UID hex & block/page counts", "sliders-horizontal"),
+                ui.row(".txt / .ducky", "DuckyScript syntax, delay total & unknown-op guard", "file-text"),
+            ]),
+        )
+
+    def refresh_ports(self):
+        self.ports = core.discover_serial_ports()
+        labels = [
+            f"{p.path} ({p.product})" if p.product else p.path
+            for p in self.ports
+        ] or ["No serial device"]
+        self.port_drop.set_model(Gtk.StringList.new(labels))
+        self.say(f"Found {len(self.ports)} serial port{'s' if len(self.ports) != 1 else ''}")
+
+    def send_cmd(self, cmd):
+        if not self.ports:
+            self.out_label.set_text("No /dev/ttyACM* or /dev/ttyUSB* port detected.")
+            return
+        idx = self.port_drop.get_selected()
+        port = self.ports[idx].path if 0 <= idx < len(self.ports) else self.ports[0].path
+        baud = int(BAUDS[self.baud_drop.get_selected()])
+        self.cmd_entry.set_text(cmd)
+        self.out_label.set_text(f"Sending '{cmd}' -> {port} @ {baud}…")
+        ui.background(
+            lambda: core.send_serial_command(port, cmd, baud=baud),
+            lambda out: self.out_label.set_text(out or "(empty response)"),
+            lambda exc: self.out_label.set_text(f"Error: {exc}"),
+        )
+
+    def open_file(self):
+        def picked(dialog, result):
+            try:
+                path = dialog.open_finish(result).get_path()
+                if not path:
+                    return
+                p = Path(path)
+                self.file_name = p.name
+                text = p.read_text(encoding="utf-8", errors="replace")
+                self.file_buffer.set_text(text)
+            except (GLib.Error, OSError) as exc:
+                if not (isinstance(exc, GLib.Error) and exc.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED)):
+                    self.fail(exc)
+
+        Gtk.FileDialog(title="Open Flipper / DuckyScript File").open(self, None, picked)
+
+    def _on_file_text(self, text):
+        self.file_content = text
+        if not text.strip():
+            return refill(self.file_out)
+        parsed = core.detect_and_parse(self.file_name, text)
+        badge = ui.badge("Valid", "good") if parsed.valid else ui.badge("Issues", "danger")
+        rows = [ui.row(k, v[:120], "info") for k, v in list(parsed.fields.items())[:12]]
+        issues = [ui.row("Error", e, "triangle-alert", red=True) for e in parsed.errors]
+        warns = [ui.row("Warning", w, "triangle-alert") for w in parsed.warnings]
+        refill(
+            self.file_out,
+            card(ui.line(ui.label(parsed.summary, "kaeru-section", hexpand=True), badge)),
+            ui.group("Fields", rows) if rows else ui.column(),
+            ui.group("Validation", issues + warns) if (issues or warns) else ui.group("Validation", [ui.row("All checks passed", icon="check")]),
+        )
+
+
+if __name__ == "__main__":
+    sys.exit(run_app("org.froggerpro.kaerudolphy", Window))

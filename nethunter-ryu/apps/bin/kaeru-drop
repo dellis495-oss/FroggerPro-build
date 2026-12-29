@@ -1,0 +1,246 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Kaeru Drop for Linux: offline encrypted P2P file share (`KDRP1`) over LAN / USB-NCM."""
+from pathlib import Path
+import secrets
+import sys
+import threading
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import kaeru_drop_core as core
+import kaeru_ui as ui
+from kaeru_pages import Pages, card, entry, refill, run_app, value_text
+from kaeru_ui import GLib, Gtk
+
+
+class Window(Pages):
+    TITLE = "Kaeru Drop"
+    PAGES = (
+        ("send", "Send", "arrow-up"),
+        ("receive", "Receive", "download"),
+        ("history", "History", "history"),
+    )
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.selected_file = None
+        self.recv_stop = None
+        self.history_items = []
+        self._build_send()
+        self._build_receive()
+        self._render_history()
+
+    def _build_send(self):
+        self.file_label = ui.label("No file selected", "kaeru-soft", wrap=True)
+        self.uri_entry = entry("Paste kaerudrop://v1?... URI or leave blank")
+        self.host_entry = entry("Receiver IP (LAN / USB-NCM)")
+        self.port_entry = entry(f"Port ({core.DEFAULT_PORT})")
+        self.port_entry.set_text(str(core.DEFAULT_PORT))
+        self.send_sas = ui.label("SAS: —", "kaeru-title")
+        self.send_progress = Gtk.ProgressBar(show_text=True, text="Idle")
+        self.send_status = ui.label("Ready for encrypted KDRP1 transfer.", "kaeru-soft", wrap=True)
+
+        self.uri_entry.connect("changed", self._on_uri_changed)
+
+        refill(
+            self.bodies["send"],
+            ui.hero(
+                "Encrypted P2P drop",
+                "Zero cloud. X25519 + HKDF-SHA256 + per-chunk AES-256-GCM over LAN or USB-NCM.",
+                ui.Icon("lock", 34, tile=64, tint="teal"),
+                "blue",
+            ),
+            card(
+                ui.label("1. Choose file", "kaeru-section"),
+                self.file_label,
+                ui.main_button("Pick file", self.pick_file),
+            ),
+            card(
+                ui.label("2. Peer target", "kaeru-section"),
+                self.uri_entry,
+                self.host_entry,
+                self.port_entry,
+                ui.main_button("Send encrypted", self.start_send),
+            ),
+            card(
+                ui.label("Transfer Status", "kaeru-section"),
+                self.send_sas,
+                self.send_progress,
+                self.send_status,
+            ),
+        )
+
+    def _build_receive(self):
+        self.recv_dir = Path.home() / "Downloads" / "KaeruDrop"
+        self.recv_dir_label = ui.label(str(self.recv_dir), "kaeru-soft", wrap=True)
+        self.recv_uri_label = value_text("Start listening to generate a kaerudrop:// QR URI.")
+        self.recv_sas = ui.label("SAS: —", "kaeru-title")
+        self.recv_progress = Gtk.ProgressBar(show_text=True, text="Stopped")
+        self.recv_status = ui.label("Idle.", "kaeru-soft", wrap=True)
+
+        refill(
+            self.bodies["receive"],
+            ui.hero(
+                "Receive locally",
+                "Listen on LAN or USB-NCM with an ephemeral X25519 keypair and verify SHA-256.",
+                ui.Icon("shield-check", 34, tile=64, tint="green"),
+            ),
+            card(
+                ui.label("Destination", "kaeru-section"),
+                self.recv_dir_label,
+                ui.line(
+                    ui.main_button("Start receiver", self.start_receive),
+                    ui.main_button("Stop", self.stop_receive, red=True),
+                ),
+            ),
+            card(
+                ui.label("Pair URI (QR-ready)", "kaeru-section"),
+                self.recv_uri_label,
+                ui.main_button("Copy URI", lambda: self.copy(self.recv_uri_label.get_label())),
+            ),
+            card(
+                ui.label("Incoming Transfer", "kaeru-section"),
+                self.recv_sas,
+                self.recv_progress,
+                self.recv_status,
+            ),
+        )
+
+    def _on_uri_changed(self, item):
+        text = item.get_text().strip()
+        if not text.startswith("kaerudrop://"):
+            return
+        try:
+            parsed = core.parse_drop_uri(text)
+            self.host_entry.set_text(parsed.host)
+            self.port_entry.set_text(str(parsed.port))
+            self.send_status.set_label(f"URI parsed: session {parsed.session_id}")
+        except core.DropError:
+            pass
+
+    def pick_file(self):
+        def picked(dialog, result):
+            try:
+                path = Path(dialog.open_finish(result).get_path())
+            except GLib.Error:
+                return
+            self.selected_file = path
+            size = path.stat().st_size
+            self.file_label.set_label(f"{path.name} ({size:,} bytes)")
+
+        Gtk.FileDialog(title="Select file to send").open(self, None, picked)
+
+    def start_send(self):
+        if not self.selected_file or not self.selected_file.is_file():
+            return self.say("Pick a file first")
+        uri_text = self.uri_entry.get_text().strip()
+        expected_pub = None
+        sid = None
+        if uri_text.startswith("kaerudrop://"):
+            try:
+                parsed = core.parse_drop_uri(uri_text)
+                host, port, expected_pub, sid = parsed.host, parsed.port, parsed.pub_raw, parsed.session_id
+            except core.DropError as exc:
+                return self.fail(exc)
+        else:
+            host = self.host_entry.get_text().strip()
+            try:
+                port = int(self.port_entry.get_text().strip() or core.DEFAULT_PORT)
+            except ValueError:
+                return self.say("Invalid port")
+        if not host:
+            return self.say("Enter receiver IP or paste a kaerudrop:// URI")
+
+        self.send_status.set_label("Connecting…")
+        self.send_progress.set_fraction(0.0)
+        self.send_progress.set_text("Handshaking…")
+
+        def work():
+            return core.send_file(
+                host,
+                port,
+                self.selected_file,
+                expected_receiver_pub=expected_pub,
+                session_id=sid,
+                on_sas=lambda sas: GLib.idle_add(lambda s=sas: self.send_sas.set_label(f"SAS: {s}") and False),
+                on_progress=lambda sent, total: GLib.idle_add(
+                    lambda a=sent, b=total: self._set_prog(self.send_progress, a, b) and False
+                ),
+            )
+
+        def done(res):
+            self.send_progress.set_fraction(1.0)
+            self.send_progress.set_text("Verified")
+            self.send_status.set_label(f"Sent {res.name} ({res.size:,} B) · SHA-256 {res.sha256[:12]}…")
+            self.history_items.insert(0, ("Sent", res))
+            self._render_history()
+            self.say("Transfer verified")
+
+        ui.background(work, done, self.fail)
+
+    def start_receive(self):
+        if self.recv_stop and not self.recv_stop.is_set():
+            return self.say("Already listening")
+        stop = threading.Event()
+        self.recv_stop = stop
+        sid = secrets.token_hex(6)
+        self.recv_status.set_label("Starting receiver…")
+        self.recv_progress.set_fraction(0.0)
+        self.recv_progress.set_text("Listening")
+
+        def on_listen(_bind, actual_port, pub_raw):
+            host = core.local_lan_addresses()[0]
+            uri = core.format_drop_uri(host, actual_port, pub_raw, sid)
+            GLib.idle_add(lambda: (self.recv_uri_label.set_label(uri), self.recv_status.set_label(f"Listening on {host}:{actual_port}")) and False)
+
+        def work():
+            return core.receive_one(
+                self.recv_dir,
+                bind_host="0.0.0.0",
+                port=core.DEFAULT_PORT,
+                on_listening=on_listen,
+                on_sas=lambda sas: GLib.idle_add(lambda s=sas: self.recv_sas.set_label(f"SAS: {s}") and False),
+                on_progress=lambda rcv, total: GLib.idle_add(
+                    lambda a=rcv, b=total: self._set_prog(self.recv_progress, a, b) and False
+                ),
+                stop_event=stop,
+            )
+
+        def done(res):
+            self.recv_progress.set_fraction(1.0)
+            self.recv_progress.set_text("Verified")
+            self.recv_status.set_label(f"Saved {res.path.name} ({res.size:,} B) · SHA-256 {res.sha256[:12]}…")
+            self.history_items.insert(0, ("Received", res))
+            self._render_history()
+            self.say(f"Received {res.name}")
+
+        ui.background(work, done, lambda e: self.recv_status.set_label(str(e)))
+
+    def stop_receive(self):
+        if self.recv_stop:
+            self.recv_stop.set()
+            self.recv_status.set_label("Stopped.")
+            self.recv_progress.set_text("Stopped")
+
+    def _set_prog(self, bar, cur, total):
+        frac = 1.0 if total <= 0 else max(0.0, min(1.0, cur / total))
+        bar.set_fraction(frac)
+        bar.set_text(f"{int(frac * 100)}%")
+
+    def _render_history(self):
+        rows = [
+            ui.row(f"{direction}: {res.name}", f"{res.size:,} B · SAS {res.sas_code} · {res.sha256[:12]}…",
+                   "arrow-up" if direction == "Sent" else "download")
+            for direction, res in self.history_items
+        ]
+        refill(
+            self.bodies["history"],
+            ui.group("Session transfers", rows or [ui.row("No transfers yet", icon="history")],
+                     "In-memory only; nothing leaves your local link."),
+        )
+
+
+if __name__ == "__main__":
+    sys.exit(run_app("org.froggerpro.kaerudrop", Window))

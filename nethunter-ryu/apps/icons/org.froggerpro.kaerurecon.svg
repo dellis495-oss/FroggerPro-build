@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#191922"/><stop offset="1" stop-color="#08080B"/></linearGradient>
+<linearGradient id="rim" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2CE896"/><stop offset="1" stop-color="#16B870"/></linearGradient>
+<linearGradient id="wave" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2EE8B4"/><stop offset="1" stop-color="#16B870"/></linearGradient>
+</defs>
+<rect x="6" y="6" width="116" height="116" rx="30" fill="url(#bg)" stroke="#2A2B36" stroke-width="2"/>
+<path d="M36 7.5H92" stroke="rgba(255,255,255,0.22)" stroke-width="1.8" stroke-linecap="round"/>
+<circle cx="64" cy="64" r="40" fill="none" stroke="rgba(46,232,180,0.16)" stroke-width="9"/>
+<circle cx="64" cy="64" r="40" fill="none" stroke="rgba(46,232,180,0.34)" stroke-width="1.8"/>
+<circle cx="64" cy="64" r="25" fill="none" stroke="url(#rim)" stroke-width="2.4" stroke-opacity="0.72"/>
+<line x1="64" y1="22" x2="64" y2="106" stroke="rgba(255,255,255,0.10)" stroke-width="1.4"/>
+<line x1="22" y1="64" x2="106" y2="64" stroke="rgba(255,255,255,0.10)" stroke-width="1.4"/>
+<path d="M64 64 L92 36 A40 40 0 0 0 64 24 Z" fill="url(#wave)" fill-opacity="0.22"/>
+<line x1="64" y1="64" x2="92" y2="36" stroke="#2CE896" stroke-width="3.6" stroke-linecap="round"/>
+<circle cx="80" cy="48" r="7" fill="rgba(44,232,150,0.25)"/>
+<circle cx="80" cy="48" r="3.4" fill="#F0F3F1"/>
+<circle cx="64" cy="64" r="5" fill="#16B870"/>
+<circle cx="64" cy="64" r="2" fill="#F0F3F1"/>
+</svg>

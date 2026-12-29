@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kaeru Voice
+Comment=Offline encrypted voice memos and local Whisper transcription
+Keywords=Voice;Audio;Memo;Whisper;Encrypt;
+Exec=kaeru-voice
+Icon=/usr/share/ryukaeru/icons/org.froggerpro.kaeruvoice.svg
+Terminal=false
+Categories=AudioVideo;Audio;Utility;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

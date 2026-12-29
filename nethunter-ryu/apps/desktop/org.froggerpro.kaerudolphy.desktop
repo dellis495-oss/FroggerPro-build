@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kaeru Dolphy
+Comment=Flipper Zero serial CLI & Sub-GHz/IR/NFC/DuckyScript toolkit
+Keywords=Flipper;Serial;SubGHz;NFC;IR;BadUSB;
+Exec=kaeru-dolphy
+Icon=/usr/share/ryukaeru/icons/org.froggerpro.kaerudolphy.svg
+Terminal=false
+Categories=Utility;Security;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

@@ -1,0 +1,132 @@
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Host unit tests for kaeru_net_core."""
+from pathlib import Path
+import struct
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import kaeru_net_core as net  # noqa: E402
+
+SAMPLE_PROC_TCP = """  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:235A 00000000:0000 0A 00000000:00000000 00:00000000 00000000   110        0 12345 1 0000000000000000 100 0 0 10 0
+   1: 0A01A8C0:C123 0410D9AC:01BB 01 00000000:00000000 02:00000100 00000000  1000        0 23456 2 0000000000000000 20 4 30 10 -1
+   2: 0A01A8C0:C124 0101A8C0:0035 01 00000000:00000000 00:00000000 00000000  1000        0 34567 1 0000000000000000 20 4 30 10 -1
+   3: 0A01A8C0:C125 01010101:01BB 01 00000000:00000000 00:00000000 00000000  1000        0 45678 1 0000000000000000 20 4 30 10 -1
+"""
+
+SAMPLE_PROC_TCP6 = """  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000000000000000000001000000:235A 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 110 0 99999 1 0 100 0 0 10 0
+   1: 0000000000000000FFFF00000A01A8C0:D000 0000000000000000FFFF00000100F09D:01BB 01 00000000:00000000 00:00000000 00000000 1000 0 88888 1 0 100 0 0 10 0
+"""
+
+SAMPLE_SS = """Netid State  Recv-Q Send-Q Local Address:Port  Peer Address:Port Process
+tcp   LISTEN 0      128    127.0.0.1:9050      0.0.0.0:*         users:(("tor",pid=412,fd=6))
+tcp   ESTAB  0      0      192.168.1.10:52344  172.217.16.4:443  users:(("chromium",pid=1999,fd=42))
+udp   UNCONN 0      0      192.168.1.10:49152  9.9.9.9:53        users:(("systemd-resolve",pid=222,fd=12))
+"""
+
+SAMPLE_NFT = """table inet kaeru {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        ct state established,related accept
+        iif lo accept
+    }
+    chain output {
+        type filter hook output priority filter; policy accept;
+        ip daddr 172.217.0.0/16 counter drop
+    }
+}
+"""
+
+
+def test_parse_proc_tcp_and_classify():
+    flows = net.parse_proc_net_text(
+        SAMPLE_PROC_TCP,
+        "tcp",
+        uid_map={110: "tor", 1000: "user"},
+        inode_map={23456: (900, "tracker-probe")},
+    )
+    assert len(flows) == 4
+    # 127.0.0.1:9050 LISTEN -> TOR
+    assert flows[0].local_ip == "127.0.0.1"
+    assert flows[0].local_port == 9050
+    assert flows[0].state == "LISTEN"
+    assert flows[0].classification == net.CLASS_TOR
+    # 172.217.16.4:443 -> TRACKER
+    assert flows[1].remote_ip == "172.217.16.4"
+    assert flows[1].remote_port == 443
+    assert flows[1].pid == 900
+    assert flows[1].classification == net.CLASS_TRACKER
+    # 192.168.1.1:53 -> LAN
+    assert flows[2].remote_ip == "192.168.1.1"
+    assert flows[2].classification == net.CLASS_LAN
+    # 1.1.1.1:443 -> WAN
+    assert flows[3].remote_ip == "1.1.1.1"
+    assert flows[3].classification == net.CLASS_WAN
+
+
+def test_parse_proc_tcp6_mapped_and_loopback():
+    flows = net.parse_proc_net_text(SAMPLE_PROC_TCP6, "tcp6")
+    assert len(flows) == 2
+    assert flows[0].local_ip == "::1"
+    assert flows[0].classification == net.CLASS_TOR
+    assert flows[1].local_ip == "192.168.1.10"
+    assert flows[1].remote_ip == "157.240.0.1"
+    assert flows[1].classification == net.CLASS_TRACKER
+
+
+def test_parse_ss_and_counts():
+    flows = net.parse_ss_tunap(SAMPLE_SS)
+    assert len(flows) == 3
+    counts = net.summarize_counts(flows)
+    assert counts[net.CLASS_TOR] == 1
+    assert counts[net.CLASS_TRACKER] == 1
+    assert counts[net.CLASS_WAN] == 1
+    assert flows[0].process == "tor"
+    assert flows[1].state == "ESTABLISHED"
+    assert flows[2].proto == "udp"
+
+
+def test_parse_nft_ruleset():
+    chains = net.parse_nft_ruleset(SAMPLE_NFT)
+    assert len(chains) == 2
+    assert chains[0].family == "inet"
+    assert chains[0].table == "kaeru"
+    assert chains[0].chain == "input"
+    assert chains[0].policy == "drop"
+    assert chains[0].rule_count == 2
+    assert chains[1].chain == "output"
+    assert chains[1].rule_count == 1
+
+
+def test_block_rule_and_mode_preview():
+    assert "ip daddr 172.217.16.4 tcp dport 443 counter drop" in net.generate_nft_block_rule("172.217.16.4", 443, "tcp")
+    assert "ip6 daddr 2a03:2880::1 counter drop" in net.generate_nft_block_rule("2a03:2880::1")
+    with pytest.raises(ValueError):
+        net.generate_nft_block_rule("not-an-ip")
+    cmds = net.generate_kaeru_mode_preview("dark")
+    assert cmds[0] == "kaeru-mode dark"
+    assert any("policy drop" in c for c in cmds)
+
+
+def test_pcap_header_and_export(tmp_path):
+    flows = net.parse_proc_net_text(SAMPLE_PROC_TCP, "tcp")
+    paths = net.export_snapshot(flows, out_dir=tmp_path, stem="unit")
+    assert paths["json"].is_file()
+    assert paths["pcap"].is_file()
+    pcap = paths["pcap"].read_bytes()
+    magic, major, minor, _tz, _sig, _snap, linktype = struct.unpack("<IHHiIII", pcap[:24])
+    assert magic == 0xA1B2C3D4
+    assert (major, minor) == (2, 4)
+    assert linktype == 101
+    assert len(pcap) > 24
+
+
+def test_classify_process_hint_and_loopback():
+    cls, _ = net.classify_endpoint("8.8.8.8", 443, process="com.facebook.analytics")
+    assert cls == net.CLASS_TRACKER
+    cls2, _ = net.classify_endpoint("127.0.0.1", 8080)
+    assert cls2 == net.CLASS_LOCAL

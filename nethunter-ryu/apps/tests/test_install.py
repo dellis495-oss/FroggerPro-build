@@ -24,14 +24,20 @@ class InstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as top:
             self.assertEqual(self.run_it(top).returncode, 0)
             files = tree(top)
-            for name in ("usr/bin/kaeru-files", "usr/bin/kaeru-assistant", "usr/bin/kaeru-camera", "usr/bin/kaeru-qr",
-                         "usr/bin/kaeru-privacy", "usr/libexec/kaeru-vault"):
-                self.assertTrue(os.access(Path(top, name), os.X_OK), name)
-            for name in ("kaerufiles", "kaeruassistant", "kaerucamera", "kaeruqr", "kaeruprivacy"):
+            expected_apps = (
+                "kaeru-files", "kaeru-assistant", "kaeru-camera", "kaeru-qr", "kaeru-privacy",
+                "kaeru-pass", "kaeru-notes", "kaeru-net", "kaeru-drop",
+                "kaeru-recon", "kaeru-dolphy", "kaeru-voice", "kaeru-sdr", "kaeru-glyph",
+            )
+            for app in expected_apps:
+                self.assertTrue(os.access(Path(top, "usr/bin", app), os.X_OK), app)
+                app_id = app.replace("-", "")
                 # A full path, because the image's icon theme cache is older than these files.
-                icon = f"usr/share/ryukaeru/icons/org.froggerpro.{name}.svg"
+                icon = f"usr/share/ryukaeru/icons/org.froggerpro.{app_id}.svg"
                 self.assertIn(icon, files)
-                self.assertIn(f"Icon=/{icon}\n", Path(top, f"usr/share/applications/org.froggerpro.{name}.desktop").read_text())
+                self.assertIn(f"Icon=/{icon}\n", Path(top, f"usr/share/applications/org.froggerpro.{app_id}.desktop").read_text())
+                self.assertNotIn("<filter", Path(top, icon).read_text().lower(), app)
+            self.assertTrue(os.access(Path(top, "usr/libexec/kaeru-vault"), os.X_OK))
             self.assertFalse([f for f in files if "test" in f or "__pycache__" in f or not f.startswith("usr/")])
 
     def test_plain_gets_the_camera_alone(self):

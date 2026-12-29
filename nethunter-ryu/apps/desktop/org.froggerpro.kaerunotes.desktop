@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kaeru Notes
+Comment=Encrypted Markdown field ops notebook with Burn Notes
+Keywords=Notes;Markdown;Encrypted;Burn;Field;
+Exec=kaeru-notes
+Icon=/usr/share/ryukaeru/icons/org.froggerpro.kaerunotes.svg
+Terminal=false
+Categories=Utility;Security;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

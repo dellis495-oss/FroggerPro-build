@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kaeru Recon
+Comment=Wi-Fi spectrum, BLE scan, monitor mode & site baseline diffs
+Keywords=WiFi;Bluetooth;Recon;Baseline;Monitor;
+Exec=kaeru-recon
+Icon=/usr/share/ryukaeru/icons/org.froggerpro.kaerurecon.svg
+Terminal=false
+Categories=Network;Security;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

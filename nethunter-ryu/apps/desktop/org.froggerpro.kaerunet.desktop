@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kaeru Net
+Comment=Visual firewall, live connection map, and offline tracker inspector
+Keywords=Firewall;Network;Sockets;nftables;Tor;Tracker;
+Exec=kaeru-net
+Icon=/usr/share/ryukaeru/icons/org.froggerpro.kaerunet.svg
+Terminal=false
+Categories=System;Security;Network;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

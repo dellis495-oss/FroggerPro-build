@@ -1,0 +1,262 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Kaeru Notes for Linux: encrypted KNV1 Markdown field notebook with templates & Burn Notes."""
+from pathlib import Path
+import sys
+import time
+
+_BASE = Path(__file__).resolve().parents[1]
+for _cand in (_BASE / "lib/ryukaeru", _BASE / "lib"):
+    if _cand.is_dir():
+        sys.path.insert(0, str(_cand))
+
+import kaeru_notes_core as core
+import kaeru_ui as ui
+from kaeru_pages import Pages, card, entry, refill, run_app, text_box, value_text
+
+
+class Window(Pages):
+    TITLE = "Kaeru Notes"
+    PAGES = (
+        ("notes", "Notes", "file-text"),
+        ("templates", "Templates", "list-checks"),
+        ("burn", "Burn", "eraser"),
+    )
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.vault_path = core.default_notes_path()
+        self.passphrase = ""
+        self.vault = None
+        self.filter_query = ""
+        self.filter_tag = "All"
+        self.header.pack_end(ui.icon_button("lock", "Lock notebook", self.lock_vault))
+        self.header.pack_end(ui.icon_button("file-plus", "New note", lambda: self.new_note("quick")))
+        self._render_notes()
+        self._render_templates()
+        self._render_burn()
+
+    def _render_notes(self):
+        body = self.bodies["notes"]
+        if self.vault is None:
+            exists = self.vault_path.is_file()
+            pw_holder = {"value": ""}
+            pw_field = entry("Notebook passphrase", lambda t: pw_holder.__setitem__("value", t), secret=True)
+            pw_field.connect("activate", lambda *_: self.unlock_or_create(pw_holder["value"]))
+            refill(
+                body,
+                ui.hero("Notebook locked", f"KNV1 AES-256-GCM · {self.vault_path}", ui.Icon("folder-lock", 34, tile=64, tint="teal")),
+                card(
+                    ui.label("Shared with Android KaeruNotes", "kaeru-section"),
+                    ui.label("Encrypted Markdown field ops notebook stored in ryu_shared/notes when mounted.", "kaeru-soft", wrap=True),
+                    pw_field,
+                    ui.main_button("Unlock notebook" if exists else "Create notebook", lambda: self.unlock_or_create(pw_holder["value"])),
+                ),
+            )
+            return
+
+        burned = self.vault.prune_expired()
+        if burned:
+            self._persist(f"Burned {len(burned)} expired note(s)")
+            return
+
+        tags = ["All"] + self.vault.tags()
+        shown = self.vault.search(self.filter_query, self.filter_tag)
+        burn_count = sum(1 for n in self.vault.notes if n.burn_at_epoch > 0)
+        hero = ui.hero(
+            f"{len(self.vault.notes)} note{'s' if len(self.vault.notes) != 1 else ''}",
+            f"{burn_count} burn-timed · {self.vault.name}",
+            ui.Icon("file-text", 34, tile=64, tint="green"),
+        )
+        search_field = entry("Search title, Markdown, tag or attachment", self._set_search)
+        search_field.set_text(self.filter_query)
+        rows = [
+            ui.row(
+                n.title,
+                f"{n.template} · {', '.join(n.tags) or 'untagged'}",
+                "eraser" if n.burn_at_epoch > 0 else "file-text",
+                lambda n=n: self.edit_note(n),
+                ui.badge(core.format_remaining(n.remaining_seconds()), "warn") if n.burn_at_epoch > 0 else None,
+            )
+            for n in shown
+        ]
+        refill(
+            body,
+            hero,
+            search_field,
+            ui.chips(tags, self.filter_tag if self.filter_tag in tags else "All", self._set_tag),
+            ui.group("Notes", rows or [ui.row("No matching notes", "Pick a template or tap New note.", "search")]),
+        )
+
+    def _set_search(self, text):
+        self.filter_query = text
+        self._render_notes()
+
+    def _set_tag(self, tag):
+        self.filter_tag = tag
+        self._render_notes()
+
+    def unlock_or_create(self, passphrase):
+        if not passphrase:
+            return self.say("Enter a passphrase")
+        if self.vault_path.is_file():
+            ui.background(
+                lambda: core.load_notes_file(self.vault_path, passphrase),
+                lambda v: self._on_unlocked(v, passphrase, "Notebook unlocked"),
+                self.fail,
+            )
+        else:
+            vault = core.NotesVault(name="Field Notebook")
+            ui.background(
+                lambda: core.save_notes_file(self.vault_path, vault, passphrase),
+                lambda _p: self._on_unlocked(vault, passphrase, "New notebook created"),
+                self.fail,
+            )
+
+    def _on_unlocked(self, vault, passphrase, msg):
+        self.vault = vault
+        self.passphrase = passphrase
+        burned = self.vault.prune_expired()
+        self.say(f"{msg} ({len(burned)} burned)" if burned else msg)
+        if burned:
+            self._persist("Expired notes shredded")
+        else:
+            self._render_notes()
+            self._render_burn()
+
+    def lock_vault(self):
+        self.vault = None
+        self.passphrase = ""
+        self.say("Notebook locked")
+        self._render_notes()
+        self._render_burn()
+
+    def _persist(self, message="Notebook saved"):
+        if self.vault is None or not self.passphrase:
+            return
+        vault = self.vault
+        pw = self.passphrase
+        ui.background(
+            lambda: core.save_notes_file(self.vault_path, vault, pw),
+            lambda _p: (self.say(message), self._render_notes(), self._render_burn()),
+            self.fail,
+        )
+
+    def new_note(self, template_key="quick", burn_seconds=0):
+        if self.vault is None:
+            return self.say("Unlock the notebook first")
+        note = core.new_from_template(template_key, burn_seconds=burn_seconds)
+        self.edit_note(note, is_new=True)
+
+    def edit_note(self, note, is_new=False):
+        if self.vault is None:
+            return self.say("Unlock the notebook first")
+        state = {
+            "title": note.title,
+            "body": note.body,
+            "tags": ", ".join(note.tags),
+            "burn": note.burn_at_epoch,
+        }
+        title_entry = entry("Title", lambda t: state.__setitem__("title", t))
+        title_entry.set_text(state["title"])
+        tags_entry = entry("Tags (comma-separated)", lambda t: state.__setitem__("tags", t))
+        tags_entry.set_text(state["tags"])
+        body_box, body_buf = text_box("Markdown body", lambda t: state.__setitem__("body", t))
+        body_buf.set_text(state["body"])
+
+        preset_names = [label for label, _secs in core.BURN_PRESETS]
+        preset_map = dict(core.BURN_PRESETS)
+
+        def pick_burn(name):
+            secs = preset_map[name]
+            state["burn"] = (int(time.time()) + secs) if secs > 0 else 0
+
+        def save():
+            note.title = state["title"].strip() or "Untitled Note"
+            note.body = state["body"]
+            note.tags = [t.strip() for t in state["tags"].split(",") if t.strip()]
+            note.burn_at_epoch = state["burn"]
+            self.vault.add_or_update(note)
+            self._persist("Note saved")
+            dlg.close()
+
+        def burn_now():
+            if not is_new:
+                self.vault.delete(note.id)
+                self._persist("Note burned and wiped")
+            dlg.close()
+
+        groups = [
+            card(
+                title_entry,
+                tags_entry,
+                ui.label("Burn timer", "kaeru-soft"),
+                ui.chips(preset_names, "Never" if state["burn"] == 0 else preset_names[1], pick_burn),
+                body_box,
+            )
+        ]
+        if note.attachments:
+            groups.append(ui.group(
+                "Attachments",
+                [ui.row(a.name, f"{a.kind} · {a.bytes} B · sha256:{a.sha256[:12]}", "paperclip") for a in note.attachments],
+            ))
+        footer = ui.line(
+            ui.main_button("Save", save),
+            ui.main_button("Burn", burn_now, red=True),
+            homogeneous=True,
+        )
+        dlg = ui.sheet("New note" if is_new else "Edit note", *groups, footer=footer)
+        dlg.present(self)
+
+    def _render_templates(self):
+        rows = [
+            ui.row(
+                label,
+                f"Tags: {', '.join(tags)}",
+                "list-checks",
+                lambda k=key: self.new_note(k),
+                ui.badge("Use", "good"),
+            )
+            for key, (label, _body, tags) in core.TEMPLATES.items()
+        ]
+        refill(
+            self.bodies["templates"],
+            ui.hero("Field templates", "Start structured ops notes in one tap.", ui.Icon("clipboard", 34, tile=64, tint="violet")),
+            ui.group("Markdown templates", rows),
+        )
+
+    def _render_burn(self):
+        items = [n for n in (self.vault.notes if self.vault else []) if n.burn_at_epoch > 0]
+        rows = [
+            ui.row(
+                n.title,
+                f"Self-destructs in {core.format_remaining(n.remaining_seconds())}",
+                "eraser",
+                lambda n=n: self.edit_note(n),
+                ui.badge(core.format_remaining(n.remaining_seconds()), "warn"),
+                red=n.remaining_seconds() < 300,
+            )
+            for n in items
+        ]
+
+        def purge_now():
+            if not self.vault:
+                return
+            burned = self.vault.prune_expired()
+            if burned:
+                self._persist(f"Burned {len(burned)} expired note(s)")
+            else:
+                self.say("No expired notes to burn")
+
+        refill(
+            self.bodies["burn"],
+            ui.hero("Burn Notes", "Timed notes wipe cleanly on expiry or on demand.", ui.Icon("eraser", 34, tile=64, tint="red")),
+            ui.main_button("New 1-hour Burn Note", lambda: self.new_note("quick", burn_seconds=3600), red=True),
+            ui.main_button("Purge expired now", purge_now),
+            ui.group("Scheduled to burn", rows or [ui.row("No burn timers active", icon="check")]),
+        )
+
+
+if __name__ == "__main__":
+    sys.exit(run_app("org.froggerpro.kaerunotes", Window))

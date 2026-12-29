@@ -1,0 +1,241 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Kaeru SDR for Linux: tactical RF spectrum analyzer and waterfall viewer."""
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
+import kaeru_sdr_core as core
+import kaeru_ui as ui
+from kaeru_pages import Pages, card, entry, refill, run_app
+from kaeru_ui import GLib, Gtk
+
+BOOKMARKS_FILE = Path.home() / ".local/share/kaeru-sdr/bookmarks.json"
+
+
+def _wf_color(norm):
+    """Map normalized power [0..1] to Obsidian -> Deep Emerald -> Emerald Glow -> Mint -> Amber."""
+    t = max(0.0, min(1.0, norm))
+    if t < 0.25:
+        u = t / 0.25
+        return (0.03 + 0.02 * u, 0.03 + 0.14 * u, 0.04 + 0.09 * u)
+    if t < 0.55:
+        u = (t - 0.25) / 0.30
+        return (0.05 + 0.04 * u, 0.17 + 0.55 * u, 0.13 + 0.31 * u)
+    if t < 0.82:
+        u = (t - 0.55) / 0.27
+        return (0.09 + 0.09 * u, 0.72 + 0.20 * u, 0.44 + 0.16 * u)
+    u = (t - 0.82) / 0.18
+    return (0.18 + 0.78 * u, 0.92 - 0.30 * u, 0.60 - 0.55 * u)
+
+
+class SpectrumWaterfallView(Gtk.DrawingArea):
+    def __init__(self):
+        super().__init__(content_width=340, content_height=280, hexpand=True)
+        self.bins_db = []
+        self.waterfall = []
+        self.peaks = []
+        self.set_draw_func(self._draw)
+
+    def update(self, bins_db, waterfall, peaks):
+        self.bins_db = bins_db
+        self.waterfall = waterfall
+        self.peaks = peaks
+        self.queue_draw()
+
+    def _draw(self, _area, cr, width, height):
+        spec_h = height * 0.46
+        wf_y = spec_h + 6
+        wf_h = height - wf_y
+        cr.set_source_rgb(0.031, 0.031, 0.043)  # #08080B
+        cr.paint()
+
+        # Subtle grid
+        cr.set_source_rgba(0.165, 0.169, 0.212, 0.6)
+        cr.set_line_width(1.0)
+        for frac in (0.25, 0.5, 0.75):
+            y = spec_h * frac
+            cr.move_to(0, y)
+            cr.line_to(width, y)
+            cr.stroke()
+            x = width * frac
+            cr.move_to(x, 0)
+            cr.line_to(x, spec_h)
+            cr.stroke()
+
+        # Spectrum curve
+        if len(self.bins_db) > 1:
+            n = len(self.bins_db)
+            def to_y(db):
+                return spec_h - max(0.0, min(1.0, (float(db) + 95.0) / 95.0)) * (spec_h - 10) - 4
+
+            cr.move_to(0, spec_h)
+            for i, db in enumerate(self.bins_db):
+                cr.line_to(i * width / (n - 1), to_y(db))
+            cr.line_to(width, spec_h)
+            cr.close_path()
+            cr.set_source_rgba(0.086, 0.722, 0.439, 0.18)
+            cr.fill()
+
+            cr.move_to(0, to_y(self.bins_db[0]))
+            for i, db in enumerate(self.bins_db):
+                cr.line_to(i * width / (n - 1), to_y(db))
+            cr.set_source_rgb(0.173, 0.910, 0.588)  # #2CE896
+            cr.set_line_width(1.8)
+            cr.stroke()
+
+            for pk in self.peaks[:5]:
+                px = pk.bin_index * width / max(1, n - 1)
+                py = to_y(pk.power_db)
+                cr.set_source_rgb(0.961, 0.620, 0.043)  # #F59E0B
+                cr.arc(px, py, 3.5, 0, 6.28318)
+                cr.fill()
+
+        # Waterfall (downsampled for snappy 120 Hz/CPU rendering)
+        if self.waterfall:
+            rows = len(self.waterfall)
+            row_h = max(2.0, wf_h / max(rows, 24))
+            cols = min(128, len(self.waterfall[0]))
+            col_w = width / cols
+            for r, line in enumerate(self.waterfall):
+                y = wf_y + r * row_h
+                if y > height:
+                    break
+                step = max(1, len(line) // cols)
+                for c in range(cols):
+                    val = float(max(line[c * step : (c + 1) * step]))
+                    norm = (val + 85.0) / 70.0
+                    cr.set_source_rgb(*_wf_color(norm))
+                    cr.rectangle(c * col_w, y, col_w + 0.5, row_h + 0.5)
+                    cr.fill()
+
+
+class Window(Pages):
+    TITLE = "Kaeru SDR"
+    PAGES = (
+        ("spectrum", "Spectrum", "activity"),
+        ("bands", "Bands", "sliders-horizontal"),
+        ("bookmarks", "Bookmarks", "save"),
+    )
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.preset = core.PRESETS[0]
+        self.wf = core.WaterfallBuffer(512, rows=64)
+        self.frame_idx = 0
+        self.running = True
+        self.bookmarks = core.load_bookmarks(BOOKMARKS_FILE)
+        self.last_bins = []
+        self.last_peaks = []
+        self._build_spectrum()
+        self._build_bands()
+        self._build_bookmarks()
+        self._step()
+        GLib.timeout_add(160, self._tick)
+
+    def _build_spectrum(self):
+        self.view = SpectrumWaterfallView()
+        self.freq_label = ui.label(self._freq_title(), "kaeru-section")
+        self.peak_list = ui.column(spacing=6)
+        refill(
+            self.bodies["spectrum"],
+            card(
+                self.freq_label,
+                ui.label(f"{self.preset.modulation}  |  Synthetic Offline IQ", "kaeru-soft"),
+                self.view,
+                ui.line(
+                    ui.main_button("Pause / Run", self._toggle_run),
+                    ui.main_button("Export CSV", self._export_csv),
+                    homogeneous=True,
+                ),
+            ),
+            self.peak_list,
+        )
+
+    def _build_bands(self):
+        rows = [
+            ui.row(
+                p.name,
+                f"{core.format_freq_mhz(p.center_hz)}  |  {p.modulation}  |  {p.description}",
+                "activity",
+                lambda preset=p: self._select_preset(preset),
+                ui.badge("Band", "good"),
+            )
+            for p in core.PRESETS
+        ]
+        refill(self.bodies["bands"], ui.group("Tactical Presets", rows))
+
+    def _build_bookmarks(self):
+        self.bm_label = ""
+        self.bm_list = ui.column(spacing=6)
+        self._refresh_bookmarks()
+        refill(
+            self.bodies["bookmarks"],
+            card(
+                ui.label("Save Bookmark", "kaeru-section"),
+                entry("Bookmark label", self._on_bm_label),
+                ui.main_button("Bookmark Current Center", self._add_bookmark),
+            ),
+            self.bm_list,
+        )
+
+    def _freq_title(self):
+        return f"{self.preset.name}  ({core.format_freq_mhz(self.preset.center_hz)})"
+
+    def _select_preset(self, preset):
+        self.preset = preset
+        self.wf = core.WaterfallBuffer(512, rows=64)
+        self.freq_label.set_text(self._freq_title())
+        self._step()
+        self.tabs["spectrum"].set_active(True)
+        self.say(f"Tuned to {preset.name}")
+
+    def _toggle_run(self):
+        self.running = not self.running
+        self.say("Live sweep resumed" if self.running else "Sweep paused")
+
+    def _step(self):
+        iq = core.generate_synthetic_iq(512, self.preset.center_hz, self.preset.sample_rate_hz, self.frame_idx)
+        psd = core.compute_psd_db(iq, 512)
+        self.wf.push(psd)
+        peaks = core.detect_peaks(psd, self.preset.center_hz, self.preset.sample_rate_hz, threshold_above_floor_db=10.0)
+        self.last_bins = psd
+        self.last_peaks = peaks
+        self.view.update(psd, self.wf.matrix(), peaks)
+        rows = [
+            ui.row(core.format_freq_mhz(pk.freq_hz), f"{pk.power_db:.1f} dBFS  |  SNR +{pk.snr_db:.1f} dB", "activity")
+            for pk in peaks[:5]
+        ]
+        refill(self.peak_list, ui.group("Detected Peaks", rows or [ui.row("No peaks above threshold")]))
+        self.frame_idx += 1
+
+    def _tick(self):
+        if self.running:
+            self._step()
+        return True
+
+    def _export_csv(self):
+        out_dir = Path.home() / ".local/share/kaeru-sdr"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / f"spectrum-{self.preset.id}.csv"
+        out.write_text(core.export_spectrum_csv(self.last_bins, self.preset.center_hz, self.preset.sample_rate_hz), encoding="utf-8")
+        self.say(f"Saved {out.name}")
+
+    def _on_bm_label(self, text):
+        self.bm_label = text.strip()
+
+    def _add_bookmark(self):
+        self.bookmarks.append(core.Bookmark(self.bm_label or self.preset.name, self.preset.center_hz, self.preset.modulation))
+        BOOKMARKS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        core.save_bookmarks(BOOKMARKS_FILE, self.bookmarks)
+        self._refresh_bookmarks()
+        self.say("Bookmark saved")
+
+    def _refresh_bookmarks(self):
+        rows = [ui.row(b.label, f"{core.format_freq_mhz(b.freq_hz)}  |  {b.modulation}", "save") for b in self.bookmarks]
+        refill(self.bm_list, ui.group("Saved Frequencies", rows or [ui.row("No bookmarks yet")]))
+
+
+if __name__ == "__main__":
+    sys.exit(run_app("org.froggerpro.kaerusdr", Window))

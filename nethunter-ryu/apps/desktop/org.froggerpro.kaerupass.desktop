@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kaeru Pass
+Comment=Encrypted password vault, TOTP codes and SSH key inspector
+Keywords=Password;Vault;TOTP;OTP;SSH;KeePass;
+Exec=kaeru-pass
+Icon=/usr/share/ryukaeru/icons/org.froggerpro.kaerupass.svg
+Terminal=false
+Categories=Utility;Security;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;
