@@ -633,7 +633,7 @@ KS_PARTIAL = "PARTIAL"
 KS_INACTIVE = "INACTIVE"
 KS_NOT_REQUIRED = "NOT_REQUIRED"
 
-_IFACE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
+_IFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$")
 _B64_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
 _LURE_SSID_HINTS = ("free", "airport", "guest", "public", "starbucks", "xfinity", "wifi", "hotspot", "hotel")
 _PUBLIC_DNS_IPS = frozenset({"8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9", "208.67.222.222", "208.67.220.220"})
@@ -1687,13 +1687,23 @@ def inspect_pcap_leaks(
 
 def inspect_pcap_file(path: str | Path, *, allowlist_ips: Sequence[str] = ()) -> PcapLeakReport:
     """Safely read and inspect a non-symlink PCAP/PCAPNG file (capped at 16 MiB)."""
+    import stat as _stat
+
     src = Path(path)
-    if src.is_symlink() or not src.is_file():
-        raise PcapParseError(f"Not a regular file: {src}")
-    size = src.stat().st_size
-    if size > MAX_PCAP_BYTES:
+    try:
+        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise PcapParseError(f"Not a regular file: {src}") from exc
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not _stat.S_ISREG(st.st_mode):
+            raise PcapParseError(f"Not a regular file: {src}")
+        if st.st_size > MAX_PCAP_BYTES:
+            raise PcapParseError(f"Capture exceeds maximum {MAX_PCAP_BYTES} bytes")
+        data = fh.read(MAX_PCAP_BYTES + 1)
+    if len(data) > MAX_PCAP_BYTES:
         raise PcapParseError(f"Capture exceeds maximum {MAX_PCAP_BYTES} bytes")
-    return inspect_pcap_leaks(src.read_bytes(), allowlist_ips=allowlist_ips)
+    return inspect_pcap_leaks(data, allowlist_ips=allowlist_ips)
 
 
 def export_leak_report_kcase(
@@ -1707,7 +1717,7 @@ def export_leak_report_kcase(
     import kaeru_casebook as cb
 
     out = Path(out_path)
-    if out.exists() and out.is_symlink():
+    if out.is_symlink():
         raise PcapParseError("Output path must not be a symlink")
     payload = json.dumps(report.to_dict(), indent=2, sort_keys=True).encode("utf-8")
     blob = cb.pack_casebook_bytes(

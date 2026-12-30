@@ -1,0 +1,117 @@
+<!--
+SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+SPDX-License-Identifier: GPL-3.0-only
+-->
+# RyuKaeruOS Wave 3 & Wave 4 Add-ons Reference
+
+Operator reference for the cross-OS security, air-gap, tactical field, recovery, and UI features landed in Wave 3 (`FB bf06d6d`, `FP 0b9a02d`) and Wave 4 (`FB 9b3448f`, `FP 0d935a5`).
+
+## 1. Linux Kaeru App Suite (16 Apps)
+
+`nethunter-ryu/apps/install.sh` stages **16 GTK 4 / libadwaita apps** for NetHunter Pro and Ryu Arch (plain NetHunter still receives `kaeru-camera` only via `--camera`). `arch-ryu/customize.sh` rewrites `Icon=org.froggerpro.<app>` for all 16 apps to pick up the Arch cyan-mint scalable icons under `arch-ryu/look/icons/ryu/scalable/apps/`.
+
+| Binary | Desktop ID | Highlights |
+| --- | --- | --- |
+| `kaeru-files` | `org.froggerpro.kaerufiles` | Encrypted `.kaeru` files, LUKS2 vaults, `ryu-shared` handoff |
+| `kaeru-assistant` | `org.froggerpro.kaeruassistant` | Local GGUF / OpenAI-compatible chat + offline tools (`ryu_health`, `recon_diff`, `net_explain`, `voice_to_notes`, `ir_runbook`) |
+| `kaeru-camera` | `org.froggerpro.kaerucamera` | Multi-lens capture, Forensic Mode receipt, GPS/metadata privacy audit diff, `.kcase` export |
+| `kaeru-qr` | `org.froggerpro.kaeruqr` | Offline QR scanner/maker, `ryu-luks-recovery://v1` redaction + no-history retention, `KQR1` |
+| `kaeru-privacy` | `org.froggerpro.kaeruprivacy` | Host exposure checks and mitigations |
+| `kaeru-pass` | `org.froggerpro.kaerupass` | `KPV1`/`KPV2` vault, YubiKey bind/unlock, `ryu_shared` sync, duress decoy slot, TOTP/SSH tools |
+| `kaeru-notes` | `org.froggerpro.kaerunotes` | `KNV1`/`KNV2` Markdown notebook, Burn Notes, YubiKey bind/unlock, sync, duress decoy slot, clipboard bridge |
+| `kaeru-net` | `org.froggerpro.kaerunet` | Profiles (`Normal`/`Stealth`/`Tor-Strict`/`Airgap-Hardened`), WireGuard validator, killswitch generator, offline PCAP/PCAPNG leak inspector |
+| `kaeru-drop` | `org.froggerpro.kaerudrop` | LAN/encrypted transfer + air-gapped `KQR1` / `KQA1` tab |
+| `kaeru-recon` | `org.froggerpro.kaerurecon` | Wi-Fi/BLE baseline diff, anomaly watch, correlated UTC incident timeline, `.kcase` export |
+| `kaeru-dolphy` | `org.froggerpro.kaerudolphy` | Field companion utility |
+| `kaeru-voice` | `org.froggerpro.kaeruvoice` | Voice capture/transcription bridge |
+| `kaeru-sdr` | `org.froggerpro.kaerusdr` | ISM/sub-GHz/aviation/emergency presets, RF burst anomaly detector, `.kcase` export |
+| `kaeru-glyph` | `org.froggerpro.kaeruglyph` | Glyph LED controls and tactical cue preview |
+| `kaeru-osint` | `org.froggerpro.kaeruosint` | Offline dorks/composer, IOC/hash/IP/domain/JWT/JPEG EXIF analyzers, AES-256-GCM casebook, `.kcase` import/export |
+| `kaeru-control` | `org.froggerpro.kaerucontrol` | Services, `kaeru-doctor` audit, USB gadget switcher, YubiKey/Slot B recovery QR wizard, `ryu_shared` handoff & clipboard bridge, Switch to Android |
+
+## 2. Cross-OS Duress / Decoy Vaults & Panic Handler
+
+- **Dual-slot `KPV2` / `KNV2` wire format** (`lib/kaeru_duress.py`, `KaeruPass/.../DuressEnvelope.kt`, `KaeruNotes/.../NotesDuressEnvelope.kt`):
+  - `magic(4) | header_len(4 BE) | sorted_compact_json({"iterations":N,"slots":[{"len":L,"salt":"<b64 16B>"},{"len":L,"salt":"<b64 16B>"}],"version":2,[yubikey]}) | slot0 | slot1`
+  - Each slot: `nonce(12) | AES-256-GCM(role(1) | payload_len(4 BE) | utf8_json | 0x00_pad)` with `role` `0x01` (primary) or `0x02` (decoy), and `AAD = header_bytes || u8(slot_idx) || nonce(12)`.
+  - Equal padded slot sizes (min 4096 B, 512 B block), randomized placement, chaff slot mode, constant-flow auth over all slots, zero plaintext duress indicators, uniform failure errors.
+  - Backwards-compatible with single-slot `KPV1`/`KPV2` and `KNV1`/`KNV2`.
+  - Both Linux and Android UIs silently open the decoy vault, suppress duress setup UI during decoy sessions, check symlinks before reading, and warn with confirmation before binding a single-slot YubiKey envelope over a dual-slot file.
+- **Panic & dead-man's lock** (`FP/security-modes/kaeru-panic.sh`, registered in `Android.bp` as `kaeru_panic`):
+  - Usage: `kaeru-panic [--trigger|--status|--heartbeat|--deadman-status|--deadman-check --timeout-sec <N>] [--dry-run] [--covert|--quiet] [--root <dir>] [--glyph-cue <cue>]`
+  - `--heartbeat` writes `state/deadman.ts` atomically (`0600`, symlink-refused).
+  - `--deadman-check --timeout-sec <N>` fails closed on expiry, corrupted/non-numeric state, symlink, or future-timestamp tamper (`> now + 60`).
+  - `--dry-run` verifies actions without destructive changes; `--root <dir>` enables host testing.
+
+## 3. Cross-OS GF(256) Shamir Recovery Split (`KSS1`)
+
+- **Implementations**: `FB/nethunter-ryu/apps/lib/kaeru_shamir.py`, `FP/apps/KaeruPass/core/.../ShamirSplit.kt`, `FP/apps/KaeruPass/src/.../ShamirDialog.kt`.
+- **Share format** (AES irreducible polynomial `0x11B`):
+  - `KSS1|<set_id_8hex>|<threshold>-<total>|<share_idx>|<sha256_prefix_8hex>|<b64url_share_bytes>`
+  - Unpadded canonical base64url; bounds `2 <= threshold <= total <= 16`, secret `1..4096` bytes.
+  - Rejects duplicate indices, mixed `set_id`/threshold/total, malformed padding, inconsistent extra shares, and SHA-256 prefix mismatches.
+  - Android `ShamirDialog` masks input, wipes buffers on dismiss/`onDispose`, and copies with `EXTRA_IS_SENSITIVE=true` (45s auto-clear).
+
+## 4. Air-Gapped Animated QR (`KQR1`) & Multi-File Archive (`KQA1`)
+
+- **Implementations**: `FB/nethunter-ryu/apps/lib/kaeru_qr_stream.py`, `kaeru_drop_core.py`, `bin/kaeru-drop`, `FP/apps/KaeruQR/`, `FP/apps/KaeruDrop/`.
+- **Frame format**: `KQR1|<transfer_id>|<index>/<total>|<crc32_hex>|<sha256_prefix>|<b64url_chunk>` (IEEE CRC-32, 16-hex SHA-256 prefix of envelope, `MAX_PAYLOAD_BYTES = 256 KiB`, `MAX_CHUNKS = 2048`).
+- **Envelopes**:
+  - `KQE0` (plain): `KQE0 | u16be(name_len) | name_utf8 | u32be(len) | sha256(payload) | payload`
+  - `KQE1` (encrypted): `KQE1 | u32be(iter) | salt(16) | nonce(12) | u32be(ct_len) | AES-256-GCM(KQE0)` (PBKDF2-HMAC-SHA256, 200k default, header bound in AAD)
+- **`KQA1` multi-file archive** (carried inside `KQE0`/`KQE1` payload):
+  - `KQA1 | u16be(file_count) | repeated(u16be(name_len) | name_utf8 | u32be(data_len) | sha256(data) | data)`
+  - Max 64 files, max 256 KiB total, strict safe-filename checks, per-file SHA-256 verification, `O_EXCL|O_NOFOLLOW` `0600` extraction.
+- `KQR1|` frames and `ryu-luks-recovery://v1` URIs are excluded from QR history and copied as sensitive.
+
+## 5. Network OpSec, Killswitch & Offline PCAP Leak Inspector
+
+- **Implementations**: `FB/nethunter-ryu/apps/lib/kaeru_net_core.py`, `bin/kaeru-net`, `FP/apps/KaeruNet/core/.../{NetOpSec,PcapLeakInspector}.kt`, `MainActivity.kt`.
+- **Profiles**: `Normal`, `Stealth` (MAC randomization + DoT + plaintext DNS drop), `Tor-Strict` (drop non-Tor egress), `Airgap-Hardened` (loopback-only egress/radios audit).
+- **WireGuard validator**: checks key format, `Address`, `AllowedIPs`, IPv6 leak risk, `Endpoint`, `DNS`, and missing `PostUp` killswitch rules without logging `PrivateKey`/`PresharedKey`.
+- **Killswitch generator**: pure `nftables`/`iptables` rule generator with strict interface/UID validation plus rogue-AP / captive-portal risk scoring (0–100).
+- **Offline PCAP / PCAPNG leak inspector**: pure binary parser (no root, no external tools; `MAX_PCAP_BYTES = 16 MiB`, `MAX_PCAP_PACKETS = 50_000`) covering classic PCAP (LE/BE, µs/ns) and PCAPNG (SHB/IDB/EPB) for Ethernet/802.1Q, Raw IP, and Linux SLL v1/v2. Flags plaintext DNS (port 53), cleartext HTTP (never emitting `Authorization`/`Cookie`), legacy cleartext ports (FTP/Telnet/SMTP/POP3/IMAP), and non-allowlisted public IPs; outputs risk score (0–100) and optional `.kcase` export.
+
+## 6. Tactical Field, Forensics, `.kcase`, Glyph & Assistant
+
+- **`.kcase` bundle format** (`kaeru_casebook.py`, `FieldCaseBundle.kt`, `KcaseExporter.kt`, `SdrKcaseBundle.kt`, `ForensicCustody.kt`):
+  - `KCASE1\x00\x00` (8 B) + salt (16 B) + nonce (12 B) + AES-256-GCM(ZIP with `manifest.json` and items), `AAD` = 36-byte header, PBKDF2-HMAC-SHA256 210,000 iterations.
+  - Allowlisted kinds: `camera_receipt`, `recon_baseline`, `sdr_capture`, `osint`, `voice_note`, `mbtiles_ref`.
+  - Both string and numeric epoch `created_at` values are accepted cross-OS.
+- **Recon / SDR anomaly watch & correlated UTC timeline**: Evil Twin (same SSID / new BSSID / security downgrade), hidden/rogue APs, persistent BLE trackers across distinct windows, RF burst/power-spike detection, scanner profiles (`ism`, `subghz`, `aviation`, `emergency`), and 120s correlation scoring (`LOW`/`MEDIUM`/`HIGH`/`CRITICAL`) recommending Glyph alert states.
+- **Camera forensic chain-of-custody**: canonical sorted JSON receipt (UTC timestamp, SHA-256, `exif_scrubbed`, optional constant-time HMAC-SHA256 seal; no GPS/IMEI/device IDs), fail-closed APP1/APP13/COM scrubbing, and pre/post GPS/XMP/ICC/COM/SOF privacy diff (boolean GPS presence only — never extracts/logs raw coordinates).
+- **Glyph tactical alerts** (`FP/apps/KaeruGlyph/.../GlyphTelemetryHud.kt`): `EVIL_TWIN`, `BLE_TRACKER`, `RF_ANOMALY`, `DURESS_COVERT`, `KILLSWITCH_TRIP`. `DURESS_COVERT` is highest priority and strictly covert (no red LED, brightness ≤ 28, ≤ 4 rim LEDs, `"HUD: Normal"` status).
+- **Assistant offline tools & IR runbooks** (`kaeru_assistant_core.py`, `KaeruAssistant/.../OfflineTools.kt`): zero API key / zero network read-only tools (`ryu_health`, `recon_diff`, `net_explain`, `voice_to_notes`, `ir_runbook`) with runbooks `evil_twin`, `ble_tracker`, `duress_recovery`, `usb_rogue`, and `killswitch_trip`.
+
+## 7. `ryu-shared.sh` Clipboard Bridge, Encrypted Vault Backups & RyuHeart Hub
+
+In `FP/chroots/ryu-shared.sh` (surfaced in `FP/apps/RyuHeart/` and Linux `kaeru-control` / `kaeru-notes`):
+
+- **Ephemeral HMAC clipboard bridge** (`$MNT/handoff/clip-<slot>.json`, key `.clip.key` mode `0600`, stdin-only, max 65536 B, TTL `1..3600` s):
+  - `ryu-shared.sh clip-put [--slot <name>] [--ttl <sec>] [--once] [--origin <android|linux>] [--label <label>]`
+  - `ryu-shared.sh clip-get [--slot <name>] [--once] [--raw]`
+  - `ryu-shared.sh clip-clear [--slot <name>]`
+- **Encrypted vault backup & snapshot manager** (`$MNT/backups/<app>/<id>.bak` + `.manifest.json`, key `.backup.key` mode `0600`, max 64 MiB, allowlisted apps `kaeru-pass`, `kaeru-notes`, `kaeru-osint`, `kaeru-camera`, `kaeru-recon`, `kaeru-sdr`, `vault`):
+  - `ryu-shared.sh backup-put --app <app> [--origin <android|linux>] [--id <id>] [--file <path>]`
+  - `ryu-shared.sh backup-list [--app <app>]`
+  - `ryu-shared.sh backup-verify [--app <app>] [--id <id>]`
+  - `ryu-shared.sh backup-prune --app <app> --keep <N>` (`N` in `1..1000`)
+- **RyuHeart Control Hub** (`FP/apps/RyuHeart/.../AddonPanels.kt`): unifies `kaeru-doctor` audit badge, USB ConfigFS gadget switcher, YubiKey status/enrollment, `kaeru-panic` status/`--dry-run`, handoff + ephemeral clipboard bridge (`IS_SENSITIVE=true`), and Vault Backups card.
+
+## 8. Ryu Recovery Stage 1 Polish & Stage 2 / 2.5
+
+Under `FP/recovery/ryu/` (strictly never mounting/reading `/data` or starting KeyMint; `bootable/recovery/` and `kaeru-burn-wipe.sh` untouched):
+
+- **Stage 1 polish**: failed-update slot confirmation before `ActivateSlot`, unsigned-package warning mentions Linux, live sideload completion/status updates, and atomic `PowerRebootGuard` resetting the 7-power-press counter on touch / suppressing during wipes.
+- **Single-image flash policy**: allowlists `boot`, `init_boot`, `vendor_boot`, `dtbo`, `recovery` only; validates bounds, magic (`ANDROID!`, `VNDRBOOT`, DTBO/FDT), and `AVBf` footer; hard-refuses `persist`, `modem`, `firmware`, `ryu_linux`; requires explicit target slot confirmation.
+- **In-place Android update guard**: confirms Android slot (refuses Linux slot), enforces ≥50% battery when known, requires `recovery` and `vbmeta` last, shows no-rollback warning.
+- **Rescue safe-mode**: KernelSU/module safe-mode guidance alongside symlink-safe crash-log collection.
+- **USB / `/tmp` SHA-256 browser**: mounts USB `nosuid,nodev,noexec,noatime` (+ `MS_RDONLY` when RO), rejects traversal/symlinks/forbidden data paths, computes OpenSSL `EVP_sha256`.
+- **Verified raw boot-partition backup** (`boot_backup.{h,cpp}`): streams allowlisted partitions (`boot`, `init_boot`, `vendor_boot`, `dtbo`, `recovery` + `_a`/`_b`) atomically (`0600`) with canonical `manifest.json` (`format: "ryu-boot-backup-v1"`) and fail-closed `VerifyBackupManifest`.
+- **Appearance & accessibility settings** (`settings.{h,cpp}`): `font_scale` (`NORMAL`/`LARGE`/`XL`), `brightness_pct` (`15..100`), and `high_contrast` palette, persisted safely at `/tmp/ryu-recovery-settings.conf` (`O_NOFOLLOW`).
+
+## 9. Known Notes / Next Steps
+
+- Run a Soong build of `KaeruDrop` to refresh its `classpath.rsp` with the newly added `Aperture_com.google.zxing_core` dependency (verified compiling cleanly when supplied from `KaeruQR`'s `classpath.rsp`).
+- On-device validation is still pending for Ryu Recovery Stage 2/2.5 target screens and the new Wave 3–4 Android/Linux UI flows (all host unit tests, ASan/UBSan C++ suites, sequential `typecheck-app.sh`, `offline-tests.sh`, and cross-OS vector tests pass).
+- Firewall tests in `FP/security-modes/tests/run-host-tests.sh` skip on hosts without `iptables`/`ip6tables`/`ip`/`ping`/`unshare`.

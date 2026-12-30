@@ -429,7 +429,7 @@ def clip_get(
     if rc != 0:
         detail = (err or f"exit {rc}").strip().splitlines()[-1][:160]
         raise ControlError(f"clip-get failed: {detail}")
-    return {"slot": clean_slot, "content": out.rstrip("\n"), "sensitive": True}
+    return {"slot": clean_slot, "content": out.removesuffix("\n"), "sensitive": True}
 
 
 def clip_clear(

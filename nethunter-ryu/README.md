@@ -96,8 +96,10 @@ opens GNOME Software with Flathub. The Android launcher requires confirmation.
 
 ### The Kaeru apps
 
-`apps/` holds the Linux versions of the Kaeru apps (Python, GTK 4, libadwaita), shared by RyuHeart NetHunter and Ryu
+`apps/` holds the Linux versions of the **16 Kaeru apps** (Python, GTK 4, libadwaita), shared by RyuHeart NetHunter and Ryu
 Arch. `customize.sh` stages them with `apps/install.sh`. Plain NetHunter gets Kaeru Camera only (`--camera`).
+See [`WAVE3_WAVE4_ADDONS.md`](WAVE3_WAVE4_ADDONS.md) for the full Wave 3 & Wave 4 reference (duress vaults,
+Shamir `KSS1`, air-gapped `KQR1`/`KQA1`, PCAP leak audit, `.kcase`, clipboard/backup bridges, and Ryu Recovery 2/2.5).
 
 * **KaeruFiles**: home page with storage, kinds and recent files; browse as a list or grid, search, archives, trash,
   duplicates, storage, photo metadata removal. `.kaeru` encrypted files use the Android app's format (KAERUENC1 to 3).

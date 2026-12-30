@@ -638,6 +638,25 @@ def encode_airgap_bytes(
         raise DropError(str(exc)) from exc
 
 
+def _read_regular_file_bounded(src: Path, max_bytes: int) -> bytes:
+    import stat as _stat
+
+    try:
+        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise DropError(f"Not a regular file: {src}") from exc
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not _stat.S_ISREG(st.st_mode):
+            raise DropError(f"Not a regular file: {src}")
+        if st.st_size > max_bytes:
+            raise DropError(f"File exceeds {max_bytes // 1024} KiB air-gap QR limit")
+        data = fh.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise DropError(f"File exceeds {max_bytes // 1024} KiB air-gap QR limit")
+    return data
+
+
 def encode_airgap_file(
     file_path: str | Path,
     passphrase: str | None = None,
@@ -647,12 +666,7 @@ def encode_airgap_file(
     """Read a small file (<= 256 KiB, non-symlink) and encode it as KQR1 QR frames."""
     qs = _qr_stream_mod()
     src = Path(file_path)
-    if src.is_symlink() or not src.is_file():
-        raise DropError(f"Not a regular file: {src}")
-    size = src.stat().st_size
-    if size > qs.MAX_PAYLOAD_BYTES:
-        raise DropError(f"File exceeds {qs.MAX_PAYLOAD_BYTES // 1024} KiB air-gap QR limit")
-    data = src.read_bytes()
+    data = _read_regular_file_bounded(src, qs.MAX_PAYLOAD_BYTES)
     return encode_airgap_bytes(
         data,
         filename=src.name,
@@ -696,13 +710,12 @@ def encode_airgap_archive(
     total = 0
     for fp in file_paths:
         src = Path(fp)
-        if src.is_symlink() or not src.is_file():
-            raise DropError(f"Not a regular file: {src}")
-        size = src.stat().st_size
-        total += size
-        if total > qs.MAX_PAYLOAD_BYTES:
+        remaining = qs.MAX_PAYLOAD_BYTES - total
+        if remaining < 0:
             raise DropError(f"Archive exceeds {qs.MAX_PAYLOAD_BYTES // 1024} KiB air-gap limit")
-        entries.append((qs.sanitize_filename(src.name), src.read_bytes()))
+        raw = _read_regular_file_bounded(src, remaining)
+        total += len(raw)
+        entries.append((qs.sanitize_filename(src.name), raw))
     try:
         return qs.encode_archive_stream(
             entries,

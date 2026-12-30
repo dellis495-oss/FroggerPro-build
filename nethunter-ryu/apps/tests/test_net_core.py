@@ -228,6 +228,8 @@ def test_killswitch_rule_generator_and_status():
         net.generate_killswitch_rules("unknown")
     with pytest.raises(ValueError):
         net.generate_killswitch_rules(net.PROFILE_STEALTH, wg_interface="wg0; rm -rf /")
+    with pytest.raises(ValueError):
+        net.generate_killswitch_rules(net.PROFILE_STEALTH, wg_interface="-j")
 
     assert net.evaluate_killswitch_status(net.PROFILE_NORMAL, []).state == net.KS_NOT_REQUIRED
     assert net.evaluate_killswitch_status(net.PROFILE_TOR_STRICT, []).state == net.KS_INACTIVE

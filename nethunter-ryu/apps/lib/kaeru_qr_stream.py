@@ -497,7 +497,7 @@ def decode_stream(frames: list[str] | tuple[str, ...], passphrase: str | None = 
 def write_received_payload(payload: QrStreamPayload, dest_dir: str | Path) -> Path:
     """Safely write a verified KQR1 payload to `dest_dir` without traversal, symlink, or overwrite."""
     out_dir = Path(dest_dir)
-    if out_dir.exists() and out_dir.is_symlink():
+    if out_dir.is_symlink():
         raise QrStreamError("Destination directory must not be a symlink")
     out_dir.mkdir(parents=True, exist_ok=True)
     resolved_dir = out_dir.resolve()
@@ -689,7 +689,7 @@ def decode_archive_stream(
 def write_archive_entries(entries: list[ArchiveEntry], dest_dir: str | Path) -> list[Path]:
     """Safely extract verified KQA1 entries into `dest_dir` (no traversal, symlink, or overwrite)."""
     out_dir = Path(dest_dir)
-    if out_dir.exists() and out_dir.is_symlink():
+    if out_dir.is_symlink():
         raise QrStreamError("Destination directory must not be a symlink")
     out_dir.mkdir(parents=True, exist_ok=True)
     resolved_dir = out_dir.resolve()
