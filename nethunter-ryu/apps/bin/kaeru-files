@@ -873,12 +873,36 @@ class Window(Adw.ApplicationWindow):
         names = list(core.POLICIES)
         choice = Gtk.DropDown.new_from_strings(names)
         choice.set_selected(1)
+
+        def done(result):
+            receipt, receipt_json = result
+            def copy_rcpt():
+                self.get_clipboard().set(receipt_json)
+                self.say("Copied wipe receipt JSON")
+            ui.sheet(
+                "Secure-wipe receipt",
+                ui.group(
+                    "Verification",
+                    [
+                        ui.row("File", receipt["sanitized_name"]),
+                        ui.row("Original size", f"{core.size_text(receipt['original_bytes'])} ({receipt['original_bytes']:,} bytes)"),
+                        ui.row("Passes", str(receipt["passes"])),
+                        ui.row("Verified removed", "Yes" if receipt["verified"] else "No",
+                               "shield-check" if receipt["verified"] else "triangle-alert"),
+                        ui.row("Timestamp (UTC)", receipt["timestamp_utc"]),
+                        self.copy_row("Pre-wipe SHA-256", receipt["pre_wipe_sha256"]),
+                    ],
+                ),
+                ui.group("Canonical JSON", [self.copy_row("Receipt", receipt_json)]),
+                footer=ui.main_button("Copy receipt JSON", copy_rcpt),
+            ).present(self)
+
         ui.ask(self, f"Securely delete {core.display_name(entry.name)}?",
                "The file is overwritten and then removed. Phone storage can keep old copies of the blocks, so for "
                "files that must never be recovered, keep them in a vault from the start.", "Delete",
-               lambda: self.run_job("Overwriting", lambda tick: core.shred(
+               lambda: self.run_job("Overwriting", lambda tick: core.shred_with_receipt(
                    entry.path, core.POLICIES[names[choice.get_selected()]], tick),
-                   lambda _: self.say("Securely deleted")), red=True, extra=choice)
+                   done), red=True, extra=choice)
 
     # ------------------------------------------------------------ encryption
 
@@ -935,10 +959,16 @@ class Window(Adw.ApplicationWindow):
         def work(tick):
             with core.open_regular(entry.path) as handle:
                 head = handle.read(2**21)
-            return head, core.hashes(entry.path, tick)
+            triage = None
+            triage_err = ""
+            try:
+                triage = core.triage_file(entry.path)
+            except core.FilesError as exc:
+                triage_err = str(exc)
+            return head, core.hashes(entry.path, tick), triage, triage_err
 
         def show(result):
-            head, sums = result
+            head, sums, triage, triage_err = result
             kind = core.detect(head, entry.name)
             bits = core.entropy(head)
             facts = [ui.row("Type", kind.label), ui.row("Size", f"{core.size_text(entry.size)} ({entry.size:,} bytes)"),
@@ -946,6 +976,44 @@ class Window(Adw.ApplicationWindow):
             if kind.mismatch:
                 facts.insert(1, ui.row("The name doesn't match", f"The contents are not a .{core.extension(entry.name)} file",
                                        "triangle-alert", red=True))
+            extra_groups = []
+            if triage:
+                ent = triage["entropy"]
+                triage_rows = [
+                    ui.row("Magic ID", f"{triage['magic']['id']} · {triage['magic']['label']}"),
+                    ui.row("Whole entropy", f"{ent['whole']:.4f} / 8.0 bits/byte"),
+                    ui.row("4 KiB windows", f"peak {ent['peak_window']:.4f} · min {ent['min_window']:.4f} ({ent['window_count']} windows)"),
+                ]
+                tr = triage["trailing"]
+                if tr["container_type"] != "NONE":
+                    if tr["truncated"]:
+                        triage_rows.append(ui.row("Container end", f"{tr['container_type']} marker missing (truncated)", "triangle-alert", red=True))
+                    elif tr["polyglot_warning"]:
+                        tmag = f" · magic {tr['trailing_magic']}" if tr["trailing_magic"] else ""
+                        triage_rows.append(ui.row(
+                            "Trailing payload",
+                            f"{tr['trailing_bytes']:,} bytes after {tr['container_type']} end (entropy {tr['trailing_entropy']:.4f}{tmag})",
+                            "triangle-alert",
+                            red=True,
+                        ))
+                    else:
+                        triage_rows.append(ui.row("Trailing payload", f"None after {tr['container_type']} end ({tr['marker_offset']:,} B)"))
+                elf = triage["elf"]
+                if elf and elf.get("valid"):
+                    triage_rows.append(ui.row(
+                        "ELF hardening",
+                        f"ELF{elf['elf_class']} {elf['endian'].upper()} {elf['elf_type']} · "
+                        f"PIE={'yes' if elf['is_pie'] else 'no'} · NX={'yes' if elf['nx_enabled'] else 'no'} · "
+                        f"RELRO={'yes' if elf['has_relro'] else 'no'} · {'stripped' if elf['stripped'] else 'symbols'}",
+                    ))
+                extra_groups.append(ui.group("Binary triage", triage_rows))
+                if triage["warnings"]:
+                    extra_groups.append(ui.group(
+                        "Triage warnings",
+                        [ui.row(w, icon="triangle-alert", red=True) for w in triage["warnings"]],
+                    ))
+            elif triage_err:
+                extra_groups.append(ui.group("Binary triage", [ui.row("Skipped", triage_err)]))
             check = Adw.EntryRow(title="Paste a checksum to compare")
 
             def compare(*_):
@@ -969,7 +1037,7 @@ class Window(Adw.ApplicationWindow):
                 expander = Gtk.Expander(label=title, child=Gtk.ScrolledWindow(
                     child=label, min_content_height=260, vexpand=True))
                 dump.append(expander)
-            ui.sheet(core.display_name(entry.name), ui.group(rows=facts), digests, dump).present(self)
+            ui.sheet(core.display_name(entry.name), ui.group(rows=facts), *extra_groups, digests, dump).present(self)
         self.run_job("Inspecting", work, show)
 
     def open_terminal(self):

@@ -498,3 +498,378 @@ def connections():
         name = re.search(r'\(\("([^"]+)"', line)
         found.setdefault(name[1] if name else "System", set()).add(address)
     return sorted((k, sorted(v)) for k, v in found.items())
+
+
+# ---------------------------------------------------------------- Wave 7: Posture Baseline, Drift & .kcase (KPA1)
+
+import json as _json  # noqa: E402
+import stat as _stat  # noqa: E402
+import tempfile as _tempfile  # noqa: E402
+
+BASELINE_FORMAT = "KPA1"
+BASELINE_MAX_BYTES = 4 * 1024 * 1024
+DEFAULT_BASELINE_FILE = Path.home() / ".local/share/ryukaeru/privacy/posture_baseline.kpa1.json"
+
+HARDENING_SYSCTLS = {
+    "kernel.kptr_restrict": 1,
+    "kernel.dmesg_restrict": 1,
+    "kernel.yama.ptrace_scope": 1,
+    "kernel.unprivileged_bpf_disabled": 1,
+    "kernel.randomize_va_space": 2,
+}
+
+DEFAULT_SUID_ALLOWLIST = frozenset({
+    "/usr/bin/sudo",
+    "/usr/bin/passwd",
+    "/usr/bin/su",
+    "/usr/bin/chsh",
+    "/usr/bin/chfn",
+    "/usr/bin/gpasswd",
+    "/usr/bin/newgrp",
+    "/usr/bin/mount",
+    "/usr/bin/umount",
+    "/usr/bin/pkexec",
+    "/usr/bin/fusermount3",
+    "/usr/bin/fusermount",
+    "/bin/su",
+    "/bin/mount",
+    "/bin/umount",
+})
+
+
+@dataclass(frozen=True)
+class DriftAlert:
+    kind: str
+    severity: str  # LOW | MEDIUM | HIGH | CRITICAL
+    target: str
+    detail: str
+
+    def to_dict(self) -> dict:
+        return {
+            "detail": self.detail,
+            "kind": self.kind,
+            "severity": self.severity,
+            "target": self.target,
+        }
+
+
+def _utc_iso_now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def compute_linux_score(
+    listening_sockets: list[str],
+    firewall_active: bool,
+    ssh_root_login: bool | None,
+    ssh_password_auth: bool | None,
+    suid_binaries: list[str],
+    sysctls: dict[str, int | None],
+    suid_allowlist: frozenset[str] = DEFAULT_SUID_ALLOWLIST,
+) -> int:
+    score = 100
+    score -= min(len(listening_sockets) * 4, 20)
+    if not firewall_active:
+        score -= 20
+    if ssh_root_login is True:
+        score -= 20
+    if ssh_password_auth is True:
+        score -= 12
+    unexpected_suid = [p for p in suid_binaries if p not in suid_allowlist]
+    score -= min(len(unexpected_suid) * 6, 18)
+    weak_sysctls = 0
+    for key, min_val in HARDENING_SYSCTLS.items():
+        val = sysctls.get(key)
+        if val is None or val < min_val:
+            weak_sysctls += 1
+    score -= min(weak_sysctls * 5, 25)
+    return max(0, min(100, score))
+
+
+def parse_sshd_config_text(text: str) -> tuple[bool | None, bool | None]:
+    """Return ``(permit_root_login_bool, password_auth_bool)`` from sshd_config text."""
+    root_login: bool | None = None
+    pw_auth: bool | None = None
+    for raw in (text or "").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        key, val = parts[0].lower(), parts[1].strip().lower()
+        if key == "permitrootlogin" and root_login is None:
+            root_login = val in ("yes", "true")
+        elif key == "passwordauthentication" and pw_auth is None:
+            pw_auth = val in ("yes", "true")
+    return root_login, pw_auth
+
+
+def read_linux_sysctls(proc_root: Path = Path("/proc/sys")) -> dict[str, int | None]:
+    out: dict[str, int | None] = {}
+    for key in sorted(HARDENING_SYSCTLS):
+        rel = key.replace(".", "/")
+        p = proc_root / rel
+        val: int | None = None
+        try:
+            if not p.is_symlink() and p.is_file():
+                raw = p.read_text(encoding="utf-8", errors="ignore").strip()
+                if raw.lstrip("-").isdigit():
+                    val = int(raw)
+        except OSError:
+            val = None
+        out[key] = val
+    return out
+
+
+def collect_linux_suid(search_dirs: tuple[str, ...] = ("/usr/bin", "/usr/sbin", "/bin", "/sbin")) -> list[str]:
+    found: set[str] = set()
+    for d in search_dirs:
+        dp = Path(d)
+        if dp.is_symlink() or not dp.is_dir():
+            continue
+        try:
+            for entry in dp.iterdir():
+                try:
+                    st = entry.lstat()
+                    if _stat.S_ISREG(st.st_mode) and (st.st_mode & _stat.S_ISUID):
+                        found.add(str(entry))
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return sorted(found)
+
+
+def capture_linux_posture_snapshot(
+    *,
+    timestamp_utc: str | None = None,
+    ss_output: str | None = None,
+    sshd_config_text: str | None = None,
+    suid_binaries: list[str] | None = None,
+    firewall_active: bool | None = None,
+    sysctls: dict[str, int | None] | None = None,
+) -> dict:
+    """Capture a canonical KPA1 Linux posture baseline snapshot (read-only)."""
+    raw_ss = ss_output if ss_output is not None else (run("ss", "-Htulnp") or "")
+    sock_map = listeners(raw_ss)
+    sock_list = sorted(f"{proto}:{port}:{who or 'unknown'}" for (port, proto), who in sock_map.items() if port not in (68, 546))
+
+    if sshd_config_text is None:
+        cfg_text = ""
+        for p in (Path("/etc/ssh/sshd_config"),):
+            try:
+                if not p.is_symlink() and p.is_file():
+                    cfg_text = p.read_text(encoding="utf-8", errors="ignore")
+                    break
+            except OSError:
+                continue
+        sshd_config_text = cfg_text
+    ssh_root, ssh_pw = parse_sshd_config_text(sshd_config_text)
+
+    if firewall_active is None:
+        fw_check = check_firewall()
+        firewall_active = fw_check.state == GOOD
+
+    suids = sorted(set(suid_binaries if suid_binaries is not None else collect_linux_suid()))
+    sc = dict(sysctls) if sysctls is not None else read_linux_sysctls()
+    norm_sc = {k: sc.get(k) for k in sorted(HARDENING_SYSCTLS)}
+
+    score = compute_linux_score(sock_list, bool(firewall_active), ssh_root, ssh_pw, suids, norm_sc)
+    return {
+        "firewall_active": bool(firewall_active),
+        "format": BASELINE_FORMAT,
+        "listening_sockets": sock_list,
+        "platform": "linux",
+        "score": score,
+        "ssh_password_auth": ssh_pw,
+        "ssh_root_login": ssh_root,
+        "suid_binaries": suids,
+        "sysctls": norm_sc,
+        "timestamp_utc": timestamp_utc or _utc_iso_now(),
+    }
+
+
+def serialize_posture_snapshot(snapshot: dict) -> str:
+    """Canonical sorted-key compact JSON representation for KPA1."""
+    if not isinstance(snapshot, dict) or snapshot.get("format") != BASELINE_FORMAT:
+        raise ValueError("Not a valid KPA1 posture snapshot")
+    return _json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def parse_posture_snapshot(text: str) -> dict:
+    if not isinstance(text, str) or len(text.encode("utf-8")) > BASELINE_MAX_BYTES:
+        raise ValueError("Posture snapshot exceeds size limit")
+    data = _json.loads(text)
+    if not isinstance(data, dict) or data.get("format") != BASELINE_FORMAT:
+        raise ValueError("Invalid KPA1 posture snapshot format")
+    if data.get("platform") not in ("linux", "android"):
+        raise ValueError("Unsupported KPA1 platform")
+    score = data.get("score")
+    if not isinstance(score, int) or isinstance(score, bool) or not (0 <= score <= 100):
+        raise ValueError("Invalid KPA1 score")
+    return data
+
+
+def diff_linux_posture(baseline: dict, current: dict) -> dict:
+    """Compare two Linux KPA1 snapshots and emit typed drift alerts."""
+    if baseline.get("format") != BASELINE_FORMAT or current.get("format") != BASELINE_FORMAT:
+        raise ValueError("Invalid KPA1 snapshot format")
+    if baseline.get("platform") != "linux" or current.get("platform") != "linux":
+        raise ValueError("Expected linux KPA1 snapshots")
+
+    alerts: list[DriftAlert] = []
+
+    base_socks = set(baseline.get("listening_sockets") or ())
+    cur_socks = sorted(set(current.get("listening_sockets") or ()))
+    for s in cur_socks:
+        if s not in base_socks:
+            alerts.append(DriftAlert("NEW_LISTENING_SOCKET", "MEDIUM", s, f"New non-loopback listener: {s}"))
+
+    if baseline.get("firewall_active") and not current.get("firewall_active"):
+        alerts.append(DriftAlert("FIREWALL_DISABLED", "CRITICAL", "firewall", "Firewall transitioned from active to inactive"))
+
+    if baseline.get("ssh_root_login") is not True and current.get("ssh_root_login") is True:
+        alerts.append(DriftAlert("SSH_HARDENING_REGRESSION", "CRITICAL", "PermitRootLogin", "SSH PermitRootLogin became enabled"))
+    if baseline.get("ssh_password_auth") is not True and current.get("ssh_password_auth") is True:
+        alerts.append(DriftAlert("SSH_HARDENING_REGRESSION", "HIGH", "PasswordAuthentication", "SSH PasswordAuthentication became enabled"))
+
+    base_suid = set(baseline.get("suid_binaries") or ())
+    for path in sorted(set(current.get("suid_binaries") or ())):
+        if path not in base_suid:
+            sev = "HIGH" if path not in DEFAULT_SUID_ALLOWLIST else "MEDIUM"
+            alerts.append(DriftAlert("NEW_SUID_BINARY", sev, path, f"New SUID binary detected: {path}"))
+
+    base_sc = baseline.get("sysctls") or {}
+    cur_sc = current.get("sysctls") or {}
+    for key, min_val in sorted(HARDENING_SYSCTLS.items()):
+        old_v = base_sc.get(key)
+        new_v = cur_sc.get(key)
+        if old_v is not None and old_v >= min_val and (new_v is None or new_v < min_val):
+            alerts.append(DriftAlert("SYSCTL_REGRESSION", "HIGH", key, f"{key} regressed from {old_v} to {new_v}"))
+
+    old_score = int(baseline.get("score") or 0)
+    new_score = int(current.get("score") or 0)
+    if new_score < old_score:
+        drop = old_score - new_score
+        sev = "HIGH" if drop >= 15 else ("MEDIUM" if drop >= 5 else "LOW")
+        alerts.append(DriftAlert("SCORE_DROP", sev, "score", f"Hardening score dropped from {old_score} to {new_score} (-{drop})"))
+
+    return {
+        "alerts": [a.to_dict() for a in alerts],
+        "baseline_score": old_score,
+        "baseline_timestamp": str(baseline.get("timestamp_utc") or ""),
+        "current_score": new_score,
+        "current_timestamp": str(current.get("timestamp_utc") or ""),
+        "format": BASELINE_FORMAT,
+        "platform": "linux",
+        "score_delta": new_score - old_score,
+    }
+
+
+def save_posture_baseline(path: Path | str, snapshot: dict) -> Path:
+    """Atomically write KPA1 baseline JSON with mode 0600, refusing symlinks."""
+    dest = Path(path)
+    if dest.is_symlink():
+        raise ValueError(f"Refusing symlink baseline path: {dest}")
+    payload = serialize_posture_snapshot(snapshot).encode("utf-8")
+    if len(payload) > BASELINE_MAX_BYTES:
+        raise ValueError("Baseline payload exceeds maximum allowed size")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.parent.is_symlink():
+        raise ValueError(f"Refusing symlink baseline directory: {dest.parent}")
+    fd, tmp_name = _tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    os.replace(tmp, dest)
+    return dest
+
+
+def load_posture_baseline(path: Path | str) -> dict:
+    """Read KPA1 baseline JSON safely using O_NOFOLLOW + regular file + size cap."""
+    p = Path(path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(p, flags)
+    except OSError as exc:
+        raise ValueError(f"Refusing unsafe or unreadable baseline path: {p}") from exc
+    try:
+        st = os.fstat(fd)
+        if not _stat.S_ISREG(st.st_mode):
+            raise ValueError("Baseline path is not a regular file")
+        if st.st_size > BASELINE_MAX_BYTES:
+            raise ValueError("Baseline file exceeds maximum allowed size")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(BASELINE_MAX_BYTES + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(raw) > BASELINE_MAX_BYTES:
+        raise ValueError("Baseline file exceeds maximum allowed size")
+    return parse_posture_snapshot(raw.decode("utf-8"))
+
+
+def export_privacy_kcase_bytes(
+    case_id: str,
+    snapshot: dict,
+    passphrase: str,
+    drift_report: dict | None = None,
+    *,
+    iterations: int = 210_000,
+) -> bytes:
+    """Pack KPA1 posture snapshot (+ optional drift report) into an encrypted `.kcase` bundle."""
+    import kaeru_casebook as casebook
+
+    items = [
+        {
+            "kind": "recon_baseline",
+            "path": "privacy/posture.json",
+            "data": serialize_posture_snapshot(snapshot).encode("utf-8"),
+        }
+    ]
+    if drift_report is not None:
+        items.append({
+            "kind": "recon_baseline",
+            "path": "privacy/drift.json",
+            "data": _json.dumps(drift_report, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8"),
+        })
+    return casebook.pack_casebook_bytes(case_id, items, passphrase, iterations=iterations)
+
+
+def export_privacy_kcase_file(
+    dest_path: Path | str,
+    case_id: str,
+    snapshot: dict,
+    passphrase: str,
+    drift_report: dict | None = None,
+    *,
+    iterations: int = 210_000,
+) -> Path:
+    dest = Path(dest_path)
+    if dest.is_symlink():
+        raise ValueError(f"Refusing symlink export path: {dest}")
+    blob = export_privacy_kcase_bytes(case_id, snapshot, passphrase, drift_report=drift_report, iterations=iterations)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.parent.is_symlink():
+        raise ValueError(f"Refusing symlink export directory: {dest.parent}")
+    fd, tmp_name = _tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(blob)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    os.replace(tmp, dest)
+    return dest

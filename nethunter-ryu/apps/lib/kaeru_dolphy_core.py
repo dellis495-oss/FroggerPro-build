@@ -1,11 +1,14 @@
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
 """Pure-Python core for Kaeru Dolphy: serial discovery, Flipper CLI framing, and .sub/.ir/.nfc/Ducky parsers."""
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import select
+import stat
 import time
 
 try:
@@ -369,3 +372,408 @@ def detect_and_parse(filename: str, text: str) -> ParsedFile:
     if parser:
         return parser(text)
     return parse_ducky_script(text)
+
+
+# ------------------------------------------------------------------ Wave 7: Signal Auditor, Diff & DuckyScript Risk
+
+MAX_AUDIT_BYTES = 4 * 1024 * 1024
+CASEBOOK_KIND = "sdr_capture"  # existing allowlisted kind in kaeru_casebook.ALLOWED_KINDS
+
+CLASS_FIXED_CLONEABLE = "FIXED_CLONEABLE"
+CLASS_ROLLING_AUTH = "ROLLING_AUTHENTICATED"
+CLASS_RAW_REVIEW = "RAW_UNCLASSIFIED"
+CLASS_UNKNOWN = "UNKNOWN"
+
+WEAK_MIFARE_KEYS: frozenset[str] = frozenset({
+    "FFFFFFFFFFFF",
+    "A0A1A2A3A4A5",
+    "D3F7D3F7D3F7",
+    "000000000000",
+    "B0B1B2B3B4B5",
+})
+
+_FIXED_PROTOS = (
+    "princeton", "pt2262", "em4100", "hidprox", "hid", "indala", "awid",
+    "mifare classic", "came", "nice flo", "linear",
+)
+_ROLLING_PROTOS = (
+    "keeloq", "secplus", "security+", "desfire", "ntag424", "mifare plus", "aes",
+)
+_BIDI_CHARS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+_HEX12_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}[ ]?){6}\b")
+_B64_BLOB_RE = re.compile(r"[A-Za-z0-9+/]{32,}={0,2}")
+_DUCKY_RULES: tuple[tuple[str, str, int, re.Pattern[str]], ...] = (
+    ("PIPE_TO_SHELL", "Remote script piped directly to shell", 40,
+     re.compile(r"\b(?:curl|wget)\b[^\n|]*\|\s*(?:sh|bash|zsh|ash|dash|python3?|perl|iex)\b", re.I)),
+    ("POWERSHELL_ENCODED", "Obfuscated/hidden PowerShell execution", 35,
+     re.compile(r"\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*(?:-enc(?:odedcommand)?|-w(?:indowstyle)?\s+hidden|-nop(?:rofile)?|iex\b|invoke-expression)", re.I)),
+    ("DESTRUCTIVE_CMD", "Destructive filesystem/disk command", 35,
+     re.compile(r"(?:\brm\s+-[a-z]*r[a-z]*f\b|\brm\s+-[a-z]*f[a-z]*r\b|\bmkfs\b|\bdd\s+if=|\bshred\b|\bformat\s+[a-z]:)", re.I)),
+    ("PERSISTENCE", "Startup/persistence modification", 25,
+     re.compile(r"(?:\breg\s+add\b|\bschtasks\b|\bcrontab\b|\bsystemctl\s+enable\b|\bhklm\\|\bhkcu\\|/etc/cron|~/.bashrc)", re.I)),
+    ("PRIV_ESC", "Privilege escalation command", 20,
+     re.compile(r"(?:\bsudo\b|\bsu\s+-?\s*root\b|\bchmod\s+[+0-7]*[467s][0-7]{0,3}\b|\bsetuid\b)", re.I)),
+    ("EXFIL_CHANNEL", "External URL or reverse-shell/exfil channel", 20,
+     re.compile(r"(?:https?://|ftp://|/dev/tcp/|\bncat\b|\bsocat\b|\bnc\s+-[a-z]*[ec]\b|\bnc\s+\d+\.\d+\.\d+\.\d+)", re.I)),
+    ("BASE64_OBFUSCATION", "Base64 decoding or long encoded blob", 20,
+     re.compile(r"(?:\bbase64\s+(?:-d|--decode)\b|frombase64string)", re.I)),
+)
+
+
+def sanitize_display_text(text: str, max_len: int = 240) -> str:
+    """Strip ANSI escapes, control chars, and bidi overrides for safe display/audit output."""
+    clean = ANSI_RE.sub("", text or "")
+    out = "".join(ch for ch in clean if (ch == " " or (ord(ch) >= 0x20 and ord(ch) != 0x7F)) and ch not in _BIDI_CHARS)
+    return out.strip()[:max_len]
+
+
+def read_audit_file_safe(path: str | Path, max_bytes: int = MAX_AUDIT_BYTES) -> bytes:
+    """Read a regular non-symlink file safely via O_RDONLY | O_NOFOLLOW with strict size cap."""
+    src = Path(path)
+    try:
+        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise ValueError(f"Refusing non-regular or unreadable file: {src.name}") from exc
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Not a regular file: {src.name}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"File exceeds {max_bytes // (1024 * 1024)} MiB audit limit")
+        data = fh.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"File exceeds {max_bytes // (1024 * 1024)} MiB audit limit")
+    return data
+
+
+def _norm_hex(val: str) -> str:
+    return re.sub(r"[^0-9A-Fa-f]", "", val or "").upper()
+
+
+def parse_rfid_file(text: str) -> ParsedFile:
+    """Parse and validate a Flipper 125 kHz RFID (.rfid) capture."""
+    fields = _parse_kv_lines(text)
+    errors: list[str] = []
+    warnings: list[str] = []
+    if "RFID" not in fields.get("Filetype", ""):
+        errors.append("Missing or invalid Filetype (expected Flipper RFID key)")
+    if "Version" not in fields:
+        errors.append("Missing Version field")
+    key_type = fields.get("Key type", "")
+    data_hex = fields.get("Data", "")
+    if not key_type:
+        errors.append("Missing Key type field")
+    if not data_hex or not re.fullmatch(r"(?:[0-9A-Fa-f]{2}\s+)*[0-9A-Fa-f]{2}", data_hex):
+        errors.append("Missing or malformed RFID Data hex bytes")
+    summary = f"RFID · {key_type or '?'}"
+    return ParsedFile(kind="rfid", valid=not errors, summary=summary, fields=fields, errors=errors, warnings=warnings)
+
+
+def classify_protocol(kind: str, protocol: str, dev_type: str = "") -> str:
+    """Classify a hardware signal protocol as fixed/cloneable vs rolling/authenticated."""
+    combo = f"{protocol} {dev_type}".strip().lower()
+    if not combo:
+        return CLASS_UNKNOWN
+    if any(tok in combo for tok in _ROLLING_PROTOS):
+        return CLASS_ROLLING_AUTH
+    if any(tok in combo for tok in _FIXED_PROTOS):
+        return CLASS_FIXED_CLONEABLE
+    if kind == "sub" and protocol.strip().upper() == "RAW":
+        return CLASS_RAW_REVIEW
+    return CLASS_UNKNOWN
+
+
+def find_weak_mifare_keys(text: str) -> list[str]:
+    """Detect default/well-known MIFARE Classic 6-byte keys inside an NFC dump."""
+    found: list[str] = []
+    seen: set[str] = set()
+    for raw_line in (text or "").splitlines():
+        tokens = re.findall(r"[0-9A-Fa-f]{2}", raw_line.split(":", 1)[-1] if ":" in raw_line else raw_line)
+        # Check sliding 6-byte windows (catches keys inside 16-byte sector trailers as well as standalone).
+        for i in range(0, max(0, len(tokens) - 5)):
+            cand = "".join(tokens[i : i + 6]).upper()
+            if cand in WEAK_MIFARE_KEYS and cand not in seen:
+                seen.add(cand)
+                found.append(cand)
+        # Also handle contiguous 12-hex keys without spaces.
+        for compact in re.findall(r"\b[0-9A-Fa-f]{12}\b", raw_line):
+            cand = compact.upper()
+            if cand in WEAK_MIFARE_KEYS and cand not in seen:
+                seen.add(cand)
+                found.append(cand)
+    return sorted(found)
+
+
+def compute_signal_fingerprint(
+    kind: str,
+    protocol: str,
+    frequency_hz: int,
+    uid_hex: str,
+    key_hex: str,
+    raw_sample_count: int,
+) -> str:
+    """Deterministic canonical SHA-256 signal fingerprint shared with Kotlin DolphySignalAudit.kt."""
+    canon = f"DOLPHY1|{kind.lower()}|{protocol.strip().lower()}|{int(frequency_hz)}|{uid_hex.upper()}|{key_hex.upper()}|{int(raw_sample_count)}"
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class SignalAudit:
+    kind: str                       # sub | ir | nfc | rfid
+    valid: bool
+    protocol: str
+    security_class: str             # FIXED_CLONEABLE | ROLLING_AUTHENTICATED | RAW_UNCLASSIFIED | UNKNOWN
+    frequency_hz: int
+    uid_hex: str
+    key_fingerprint: str            # first 8 hex chars of SHA-256(normalized key), or ""
+    raw_sample_count: int
+    weak_keys: tuple[str, ...]
+    signal_fingerprint: str
+    findings: tuple[str, ...]
+    summary: str
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def audit_signal_capture(filename: str, text: str) -> SignalAudit:
+    """Offline security auditor for Flipper .sub, .ir, .nfc, and .rfid captures."""
+    if not isinstance(text, str):
+        raise ValueError("Capture input must be text")
+    if len(text.encode("utf-8", errors="replace")) > MAX_AUDIT_BYTES:
+        raise ValueError("Capture exceeds 4 MiB audit limit")
+
+    head = text[:120]
+    if "Flipper RFID" in head or Path(filename or "").suffix.lower() == ".rfid":
+        parsed = parse_rfid_file(text)
+    else:
+        parsed = detect_and_parse(filename, text)
+
+    kind = parsed.kind
+    fields = parsed.fields
+    proto = ""
+    dev_type = ""
+    freq_hz = 0
+    uid_hex = ""
+    key_hex = ""
+    raw_samples = 0
+    weak_keys: list[str] = []
+    findings: list[str] = []
+
+    if kind == "sub":
+        proto = sanitize_display_text(fields.get("Protocol", ""), 64)
+        try:
+            freq_hz = int(fields.get("Frequency", "0") or 0)
+        except ValueError:
+            freq_hz = 0
+        key_hex = _norm_hex(fields.get("Key", ""))
+        if proto.upper() == "RAW":
+            raw_samples = len(re.findall(r"-?\d+", fields.get("RAW_Data", "")))
+    elif kind == "ir":
+        blocks = re.split(r"(?m)^#\s*$", text)
+        protos: list[str] = []
+        cmds: list[str] = []
+        for blk in blocks:
+            kv = _parse_kv_lines(blk)
+            if "name" not in kv:
+                continue
+            if kv.get("type") == "parsed":
+                p = sanitize_display_text(kv.get("protocol", ""), 32)
+                if p and p not in protos:
+                    protos.append(p)
+                cmds.append(_norm_hex(kv.get("address", "")) + _norm_hex(kv.get("command", "")))
+            elif kv.get("type") == "raw":
+                raw_samples += len(re.findall(r"\d+", kv.get("data", "")))
+                try:
+                    freq_hz = freq_hz or int(kv.get("frequency", "0") or 0)
+                except ValueError:
+                    pass
+        proto = ",".join(sorted(protos)) if protos else ("RAW" if raw_samples else "")
+        key_hex = "".join(sorted(cmds))
+    elif kind == "nfc":
+        dev_type = sanitize_display_text(fields.get("Device type", ""), 64)
+        proto = dev_type
+        uid_hex = _norm_hex(fields.get("UID", ""))
+        weak_keys = find_weak_mifare_keys(text)
+        block_keys = sorted(k for k in fields if k.startswith("Block ") or k.startswith("Page "))
+        raw_samples = len(block_keys)
+        if weak_keys:
+            findings.append(f"Default/weak MIFARE Classic key(s) detected: {', '.join(weak_keys)}")
+    elif kind == "rfid":
+        proto = sanitize_display_text(fields.get("Key type", ""), 64)
+        key_hex = _norm_hex(fields.get("Data", ""))
+        uid_hex = key_hex
+
+    sec_class = classify_protocol(kind, proto, dev_type)
+    if sec_class == CLASS_FIXED_CLONEABLE:
+        findings.append(f"Fixed-code/static-cloneable protocol ({proto or dev_type}) — replay/cloning risk.")
+    elif sec_class == CLASS_ROLLING_AUTH:
+        findings.append(f"Rolling-code/authenticated protocol ({proto or dev_type}).")
+    elif sec_class == CLASS_RAW_REVIEW:
+        findings.append("RAW capture requires manual review to determine fixed vs rolling coding.")
+
+    for err in parsed.errors:
+        findings.append(f"Parse error: {sanitize_display_text(err, 120)}")
+    for warn in parsed.warnings:
+        findings.append(f"Warning: {sanitize_display_text(warn, 120)}")
+
+    key_fp = hashlib.sha256(key_hex.encode("ascii")).hexdigest()[:8] if key_hex else ""
+    sig_fp = compute_signal_fingerprint(kind, proto, freq_hz, uid_hex, key_hex, raw_samples)
+    summary = f"{kind.upper()} · {proto or '?'} · {sec_class} · fp:{sig_fp[:12]}"
+    return SignalAudit(
+        kind=kind,
+        valid=parsed.valid,
+        protocol=proto,
+        security_class=sec_class,
+        frequency_hz=freq_hz,
+        uid_hex=uid_hex,
+        key_fingerprint=key_fp,
+        raw_sample_count=raw_samples,
+        weak_keys=tuple(weak_keys),
+        signal_fingerprint=sig_fp,
+        findings=tuple(findings),
+        summary=summary,
+    )
+
+
+@dataclass(frozen=True)
+class SignalDiffItem:
+    category: str   # KIND_CHANGE | PROTOCOL_CHANGE | FREQUENCY_DRIFT | KEY_CHANGE | UID_CHANGE | TIMING_DRIFT | SECURITY_DOWNGRADE | WEAK_KEY_ADDED
+    detail: str
+
+
+@dataclass(frozen=True)
+class SignalDiffReport:
+    identical: bool
+    baseline_fingerprint: str
+    current_fingerprint: str
+    items: tuple[SignalDiffItem, ...]
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def diff_signals(baseline: SignalAudit, current: SignalAudit) -> SignalDiffReport:
+    """Compare two SignalAudit records and report protocol/frequency/key/timing drift."""
+    items: list[SignalDiffItem] = []
+    if baseline.kind != current.kind:
+        items.append(SignalDiffItem("KIND_CHANGE", f"{baseline.kind} -> {current.kind}"))
+    if baseline.protocol.lower() != current.protocol.lower():
+        items.append(SignalDiffItem("PROTOCOL_CHANGE", f"{baseline.protocol or 'none'} -> {current.protocol or 'none'}"))
+    if baseline.frequency_hz != current.frequency_hz:
+        delta = current.frequency_hz - baseline.frequency_hz
+        items.append(SignalDiffItem("FREQUENCY_DRIFT", f"{baseline.frequency_hz} Hz -> {current.frequency_hz} Hz (delta {delta:+d} Hz)"))
+    if baseline.uid_hex != current.uid_hex:
+        items.append(SignalDiffItem("UID_CHANGE", f"{baseline.uid_hex or 'none'} -> {current.uid_hex or 'none'}"))
+    if baseline.key_fingerprint != current.key_fingerprint:
+        items.append(SignalDiffItem("KEY_CHANGE", f"key_fp {baseline.key_fingerprint or 'none'} -> {current.key_fingerprint or 'none'}"))
+    if baseline.raw_sample_count != current.raw_sample_count:
+        items.append(SignalDiffItem("TIMING_DRIFT", f"samples {baseline.raw_sample_count} -> {current.raw_sample_count}"))
+    if baseline.security_class == CLASS_ROLLING_AUTH and current.security_class == CLASS_FIXED_CLONEABLE:
+        items.append(SignalDiffItem("SECURITY_DOWNGRADE", f"{baseline.security_class} -> {current.security_class}"))
+    new_weak = sorted(set(current.weak_keys) - set(baseline.weak_keys))
+    if new_weak:
+        items.append(SignalDiffItem("WEAK_KEY_ADDED", f"Added weak MIFARE key(s): {', '.join(new_weak)}"))
+
+    return SignalDiffReport(
+        identical=(baseline.signal_fingerprint == current.signal_fingerprint and not items),
+        baseline_fingerprint=baseline.signal_fingerprint,
+        current_fingerprint=current.signal_fingerprint,
+        items=tuple(items),
+    )
+
+
+@dataclass(frozen=True)
+class DuckyFinding:
+    rule: str
+    line: int
+    weight: int
+    detail: str
+
+
+@dataclass(frozen=True)
+class DuckyAuditReport:
+    score: int              # 0..100
+    level: str              # LOW | MEDIUM | HIGH | CRITICAL
+    command_count: int
+    findings: tuple[DuckyFinding, ...]
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def audit_ducky_script(text: str) -> DuckyAuditReport:
+    """Static BadUSB / DuckyScript risk auditor. NEVER executes any command."""
+    if not isinstance(text, str):
+        raise ValueError("DuckyScript input must be text")
+    if len(text.encode("utf-8", errors="replace")) > MAX_AUDIT_BYTES:
+        raise ValueError("DuckyScript exceeds 4 MiB audit limit")
+
+    findings: list[DuckyFinding] = []
+    seen_rules: set[str] = set()
+    cmd_count = 0
+    score = 0
+
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        line = raw.strip()
+        if not line:
+            continue
+        first = line.split(None, 1)[0].upper()
+        if first == "REM":
+            continue
+        cmd_count += 1
+        for rule_id, detail, weight, pattern in _DUCKY_RULES:
+            if pattern.search(line):
+                if rule_id not in seen_rules:
+                    seen_rules.add(rule_id)
+                    score += weight
+                findings.append(DuckyFinding(rule_id, lineno, weight, detail))
+        if "BASE64_OBFUSCATION" not in seen_rules and _B64_BLOB_RE.search(line):
+            seen_rules.add("BASE64_OBFUSCATION")
+            score += 20
+            findings.append(DuckyFinding("BASE64_OBFUSCATION", lineno, 20, "Long base64-like encoded blob"))
+
+    clamped = min(100, score)
+    level = (
+        "CRITICAL" if clamped >= 75
+        else "HIGH" if clamped >= 45
+        else "MEDIUM" if clamped >= 20
+        else "LOW"
+    )
+    return DuckyAuditReport(score=clamped, level=level, command_count=cmd_count, findings=tuple(findings))
+
+
+def export_dolphy_audit_kcase(
+    filename: str,
+    raw_bytes: bytes,
+    audit_dict: dict,
+    out_path: str | Path,
+    passphrase: str,
+    *,
+    case_id: str = "kaerudolphy-audit",
+) -> Path:
+    """Pack hardware capture + audit JSON into an encrypted `.kcase` bundle (kind=sdr_capture)."""
+    import kaeru_casebook as cb
+
+    if len(raw_bytes) > MAX_AUDIT_BYTES:
+        raise ValueError("Capture exceeds 4 MiB audit limit")
+    out = Path(out_path)
+    if out.is_symlink():
+        raise ValueError("Output path must not be a symlink")
+    ext = re.sub(r"[^a-z0-9]", "", Path(filename or "capture.txt").suffix.lower())[:8] or "txt"
+    audit_json = json.dumps(audit_dict, indent=2, sort_keys=True).encode("utf-8")
+    blob = cb.pack_casebook_bytes(
+        case_id,
+        [
+            {"kind": CASEBOOK_KIND, "path": "dolphy/audit.json", "data": audit_json},
+            {"kind": CASEBOOK_KIND, "path": f"dolphy/capture.{ext}", "data": bytes(raw_bytes)},
+        ],
+        passphrase,
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(blob)
+        fh.flush()
+        os.fsync(fh.fileno())
+    return out

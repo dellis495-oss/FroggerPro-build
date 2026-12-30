@@ -11,6 +11,7 @@ import datetime
 import hashlib
 import heapq
 import io
+import json
 import math
 import os
 from pathlib import Path
@@ -1259,3 +1260,401 @@ def when_text(mtime):
     if then.date() == now.date():
         return then.strftime("%H:%M")
     return then.strftime("%d %b" if then.year == now.year else "%d %b %Y")
+
+
+# ---------------------------------------------------------------- binary triage, polyglot & wipe receipts
+
+TRIAGE_MAX_BYTES = 16 * 1024 * 1024  # 16 MiB
+ENTROPY_WINDOW_BYTES = 4096
+WIPE_RECEIPT_FORMAT = "ryu-wipe-receipt-v1"
+
+TRIAGE_SIGNATURES = (
+    ("ELF", b"\x7fELF", 0, "ELF Executable / Library", ("elf", "so", "bin", "out", "o", "axf", "ko")),
+    ("PE", b"MZ", 0, "PE / Windows Executable", ("exe", "dll", "sys", "scr", "ocx")),
+    ("MACHO", b"\xfe\xed\xfa\xce", 0, "Mach-O 32-bit Binary", ("macho", "dylib", "o", "bin")),
+    ("MACHO", b"\xce\xfa\xed\xfe", 0, "Mach-O 32-bit Binary (LE)", ("macho", "dylib", "o", "bin")),
+    ("MACHO", b"\xfe\xed\xfa\xcf", 0, "Mach-O 64-bit Binary", ("macho", "dylib", "o", "bin")),
+    ("MACHO", b"\xcf\xfa\xed\xfe", 0, "Mach-O 64-bit Binary (LE)", ("macho", "dylib", "o", "bin")),
+    ("MACHO", b"\xca\xfe\xba\xbe", 0, "Mach-O Universal / Java Class", ("macho", "dylib", "class", "bin")),
+    ("ZIP", b"PK\x03\x04", 0, "ZIP / APK / JAR Archive", ("zip", "apk", "jar", "aar", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "xapk", "apks", "whl")),
+    ("ZIP", b"PK\x05\x06", 0, "ZIP / APK / JAR Archive", ("zip", "apk", "jar", "aar")),
+    ("ZIP", b"PK\x07\x08", 0, "ZIP / APK / JAR Archive", ("zip", "apk", "jar", "aar")),
+    ("PNG", b"\x89PNG\r\n\x1a\n", 0, "PNG Image", ("png",)),
+    ("JPEG", b"\xff\xd8\xff", 0, "JPEG Image", ("jpg", "jpeg", "jpe", "jfif")),
+    ("PDF", b"%PDF-", 0, "PDF Document", ("pdf",)),
+    ("SQLITE", b"SQLite format 3\x00", 0, "SQLite 3 Database", ("db", "sqlite", "sqlite3", "db3", "s3db")),
+    ("GZIP", b"\x1f\x8b", 0, "GZIP Compressed Stream", ("gz", "tgz", "gzip")),
+    ("TAR", b"ustar", 257, "POSIX TAR Archive", ("tar",)),
+    ("SCRIPT", b"#!", 0, "Script (Shebang)", ("sh", "bash", "zsh", "py", "pl", "rb", "lua", "awk", "js", "php")),
+)
+
+_SAFE_RECEIPT_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _triage_ext(filename: str) -> str:
+    base = (filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    if "." not in base.lstrip("."):
+        return ""
+    return base.rsplit(".", 1)[1].lower()
+
+
+def triage_magic(data: bytes, filename: str = "") -> dict:
+    """Identify binary type from magic bytes and flag extension mismatch."""
+    ext = _triage_ext(filename)
+    if not data:
+        return {"id": "EMPTY", "label": "Empty File", "expected_exts": [], "extension_mismatch": False}
+    for sig_id, magic, offset, label, expected in TRIAGE_SIGNATURES:
+        if len(data) >= offset + len(magic) and data[offset : offset + len(magic)] == magic:
+            mismatch = bool(ext and ext not in expected)
+            return {
+                "id": sig_id,
+                "label": label,
+                "expected_exts": list(expected),
+                "extension_mismatch": mismatch,
+            }
+    return {"id": "UNKNOWN", "label": "Unknown / Raw Data", "expected_exts": [], "extension_mismatch": False}
+
+
+def entropy_profile(data: bytes, window_bytes: int = ENTROPY_WINDOW_BYTES) -> dict:
+    """Compute whole-file Shannon entropy and 4 KiB aligned window peak/min."""
+    if not data:
+        return {"whole": 0.0, "peak_window": 0.0, "min_window": 0.0, "window_count": 0, "window_bytes": window_bytes}
+    if window_bytes <= 0:
+        raise FilesError("Entropy window size must be positive")
+    whole = entropy(data)
+    windows = []
+    for off in range(0, len(data), window_bytes):
+        windows.append(entropy(data[off : off + window_bytes]))
+    return {
+        "whole": round(whole, 4),
+        "peak_window": round(max(windows), 4),
+        "min_window": round(min(windows), 4),
+        "window_count": len(windows),
+        "window_bytes": window_bytes,
+    }
+
+
+def _find_jpeg_end(data: bytes) -> int | None:
+    """Return byte offset immediately after JPEG EOI (FF D9), or None if truncated."""
+    if len(data) < 4 or data[:2] != b"\xff\xd8":
+        return None
+    i = 2
+    n = len(data)
+    in_scan = False
+    while i < n:
+        if in_scan:
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            while i < n and data[i] == 0xFF:
+                i += 1
+            if i >= n:
+                return None
+            marker = data[i]
+            i += 1
+            if marker == 0x00 or (0xD0 <= marker <= 0xD7):
+                continue
+            if marker == 0xD9:
+                return i
+            in_scan = False
+            if i + 2 > n:
+                return None
+            seg_len = struct.unpack_from(">H", data, i)[0]
+            if seg_len < 2 or i + seg_len > n:
+                return None
+            i += seg_len
+            continue
+        if data[i] != 0xFF:
+            return None
+        while i < n and data[i] == 0xFF:
+            i += 1
+        if i >= n:
+            return None
+        marker = data[i]
+        i += 1
+        if marker == 0xD9:
+            return i
+        if marker == 0x01 or (0xD0 <= marker <= 0xD7):
+            continue
+        if i + 2 > n:
+            return None
+        seg_len = struct.unpack_from(">H", data, i)[0]
+        if seg_len < 2 or i + seg_len > n:
+            return None
+        i += seg_len
+        if marker == 0xDA:
+            in_scan = True
+    return None
+
+
+def _find_png_end(data: bytes) -> int | None:
+    """Return byte offset immediately after PNG IEND chunk, or None if truncated."""
+    if len(data) < 20 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    i = 8
+    n = len(data)
+    while i + 12 <= n:
+        length = struct.unpack_from(">I", data, i)[0]
+        ctype = data[i + 4 : i + 8]
+        end = i + 12 + length
+        if end > n:
+            return None
+        if ctype == b"IEND":
+            return end
+        i = end
+    return None
+
+
+def _find_pdf_end(data: bytes) -> int | None:
+    """Return byte offset immediately after last PDF %%EOF (+ trailing CR/LF/space)."""
+    if not data.startswith(b"%PDF-"):
+        return None
+    pos = data.rfind(b"%%EOF")
+    if pos < 0:
+        return None
+    end = pos + 5
+    while end < len(data) and data[end] in (0x0D, 0x0A, 0x20, 0x09):
+        end += 1
+    return end
+
+
+def detect_trailing_payload(data: bytes) -> dict:
+    """Detect appended trailing bytes (polyglot/stego) after JPEG EOI, PNG IEND, or PDF %%EOF."""
+    if data.startswith(b"\xff\xd8"):
+        ctype = "JPEG"
+        end_off = _find_jpeg_end(data)
+    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+        ctype = "PNG"
+        end_off = _find_png_end(data)
+    elif data.startswith(b"%PDF-"):
+        ctype = "PDF"
+        end_off = _find_pdf_end(data)
+    else:
+        return {
+            "container_type": "NONE",
+            "marker_offset": None,
+            "trailing_bytes": 0,
+            "trailing_entropy": 0.0,
+            "trailing_magic": None,
+            "polyglot_warning": False,
+            "truncated": False,
+        }
+    if end_off is None:
+        return {
+            "container_type": ctype,
+            "marker_offset": None,
+            "trailing_bytes": 0,
+            "trailing_entropy": 0.0,
+            "trailing_magic": None,
+            "polyglot_warning": False,
+            "truncated": True,
+        }
+    tail = data[end_off:]
+    tail_len = len(tail)
+    tail_ent = round(entropy(tail), 4) if tail_len else 0.0
+    tail_magic = None
+    if tail_len:
+        m = triage_magic(tail)
+        if m["id"] != "UNKNOWN":
+            tail_magic = m["id"]
+    return {
+        "container_type": ctype,
+        "marker_offset": end_off,
+        "trailing_bytes": tail_len,
+        "trailing_entropy": tail_ent,
+        "trailing_magic": tail_magic,
+        "polyglot_warning": tail_len > 0,
+        "truncated": False,
+    }
+
+
+def inspect_elf_hardening(data: bytes) -> dict | None:
+    """Pure-binary ELF32/ELF64 hardening inspector (PIE, NX stack, RELRO, stripped)."""
+    if len(data) < 52 or data[:4] != b"\x7fELF":
+        return None
+    ei_class = data[4]
+    ei_data = data[5]
+    if ei_class not in (1, 2) or ei_data not in (1, 2):
+        return {"valid": False, "error": "Unsupported ELF class or endianness"}
+    endian = "<" if ei_data == 1 else ">"
+    is_64 = ei_class == 2
+    if is_64 and len(data) < 64:
+        return {"valid": False, "error": "Truncated ELF64 header"}
+
+    if is_64:
+        e_type, _e_machine, _e_version, _e_entry, e_phoff, e_shoff, _e_flags, _e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum = struct.unpack_from(
+            endian + "HHIQQQIHHHHH", data, 16
+        )
+        min_ph = 56
+        min_sh = 64
+    else:
+        e_type, _e_machine, _e_version, _e_entry, e_phoff, e_shoff, _e_flags, _e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum = struct.unpack_from(
+            endian + "HHIIIIIHHHHH", data, 16
+        )
+        min_ph = 32
+        min_sh = 40
+
+    type_names = {1: "ET_REL", 2: "ET_EXEC", 3: "ET_DYN", 4: "ET_CORE"}
+    elf_type = type_names.get(e_type, f"0x{e_type:04x}")
+    is_pie = e_type == 3
+
+    has_gnu_stack = False
+    stack_exec = False
+    has_relro = False
+    if e_phnum > 0 and e_phentsize >= min_ph:
+        if e_phoff + e_phnum * e_phentsize <= len(data) and e_phnum <= 1024:
+            for idx in range(e_phnum):
+                off = e_phoff + idx * e_phentsize
+                if is_64:
+                    p_type, p_flags = struct.unpack_from(endian + "II", data, off)
+                else:
+                    p_type = struct.unpack_from(endian + "I", data, off)[0]
+                    p_flags = struct.unpack_from(endian + "I", data, off + 24)[0]
+                if p_type == 0x6474E551:  # PT_GNU_STACK
+                    has_gnu_stack = True
+                    stack_exec = bool(p_flags & 0x1)
+                elif p_type == 0x6474E552:  # PT_GNU_RELRO
+                    has_relro = True
+
+    nx_enabled = has_gnu_stack and not stack_exec
+    has_symtab = False
+    has_sections = False
+    if e_shnum > 0 and e_shentsize >= min_sh:
+        if e_shoff + e_shnum * e_shentsize <= len(data) and e_shnum <= 4096:
+            has_sections = True
+            for idx in range(e_shnum):
+                off = e_shoff + idx * e_shentsize
+                sh_type = struct.unpack_from(endian + "I", data, off + 4)[0]
+                if sh_type == 2:  # SHT_SYMTAB
+                    has_symtab = True
+                    break
+
+    return {
+        "valid": True,
+        "elf_class": 64 if is_64 else 32,
+        "endian": "le" if ei_data == 1 else "be",
+        "elf_type": elf_type,
+        "is_pie": is_pie,
+        "has_gnu_stack": has_gnu_stack,
+        "nx_enabled": nx_enabled,
+        "has_relro": has_relro,
+        "has_sections": has_sections,
+        "stripped": not has_symtab,
+    }
+
+
+def triage_bytes(data: bytes, filename: str = "") -> dict:
+    """Run full offline binary triage on in-memory bytes (capped at TRIAGE_MAX_BYTES)."""
+    if len(data) > TRIAGE_MAX_BYTES:
+        raise FilesError(f"File exceeds {TRIAGE_MAX_BYTES // (1024 * 1024)} MiB triage limit")
+    magic = triage_magic(data, filename)
+    ent = entropy_profile(data)
+    trailing = detect_trailing_payload(data)
+    elf = inspect_elf_hardening(data)
+    warnings = []
+    if magic["extension_mismatch"]:
+        warnings.append(f"Extension mismatch: contents look like {magic['id']} ({magic['label']})")
+    if trailing["polyglot_warning"]:
+        suffix = f" (trailing magic: {trailing['trailing_magic']})" if trailing["trailing_magic"] else ""
+        warnings.append(
+            f"Polyglot/trailing payload: {trailing['trailing_bytes']} bytes after {trailing['container_type']} end{suffix}"
+        )
+    if trailing["truncated"]:
+        warnings.append(f"Truncated {trailing['container_type']} container (end marker missing)")
+    if elf and elf.get("valid"):
+        if not elf["is_pie"]:
+            warnings.append("ELF is not PIE (ET_DYN)")
+        if not elf["nx_enabled"]:
+            warnings.append("ELF stack is executable or missing PT_GNU_STACK")
+        if not elf["has_relro"]:
+            warnings.append("ELF is missing PT_GNU_RELRO")
+    return {
+        "size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "magic": magic,
+        "entropy": ent,
+        "trailing": trailing,
+        "elf": elf,
+        "warnings": warnings,
+    }
+
+
+def triage_file(path: Path | str) -> dict:
+    """Safely open regular non-symlink file (O_RDONLY|O_NOFOLLOW) and run binary triage."""
+    p = Path(path)
+    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as fh:
+        info = os.fstat(fh.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise FilesError("Only regular files can be triaged")
+        if info.st_size > TRIAGE_MAX_BYTES:
+            raise FilesError(f"File exceeds {TRIAGE_MAX_BYTES // (1024 * 1024)} MiB triage limit")
+        data = fh.read(TRIAGE_MAX_BYTES + 1)
+    if len(data) > TRIAGE_MAX_BYTES:
+        raise FilesError(f"File exceeds {TRIAGE_MAX_BYTES // (1024 * 1024)} MiB triage limit")
+    report = triage_bytes(data, p.name)
+    report["name"] = _printable(p.name)
+    return report
+
+
+def sanitize_receipt_name(name: str) -> str:
+    base = (name or "unknown").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    cleaned = _SAFE_RECEIPT_NAME_RE.sub("_", base).strip("._")
+    if not cleaned:
+        cleaned = "file"
+    return cleaned[:128]
+
+
+def build_wipe_receipt(
+    filename: str,
+    original_bytes: int,
+    pre_wipe_sha256: str,
+    passes: int,
+    verified: bool,
+    timestamp_utc: str | None = None,
+) -> dict:
+    """Build a verifiable, content-free canonical secure-wipe receipt."""
+    if not isinstance(original_bytes, int) or original_bytes < 0:
+        raise FilesError("original_bytes must be a non-negative integer")
+    if not isinstance(passes, int) or passes < 1 or passes > 35:
+        raise FilesError("passes must be between 1 and 35")
+    digest = (pre_wipe_sha256 or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise FilesError("pre_wipe_sha256 must be 64 lowercase hex characters")
+    ts = timestamp_utc or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    receipt = {
+        "format": WIPE_RECEIPT_FORMAT,
+        "original_bytes": original_bytes,
+        "passes": passes,
+        "pre_wipe_sha256": digest,
+        "sanitized_name": sanitize_receipt_name(filename),
+        "timestamp_utc": ts,
+        "verified": bool(verified),
+    }
+    return receipt
+
+
+def wipe_receipt_json(receipt: dict) -> str:
+    """Serialize a wipe receipt to canonical sorted-key compact JSON."""
+    return json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def shred_with_receipt(path: Path | str, passes=(None, b"\0"), progress=_nothing) -> tuple[dict, str]:
+    """Hash a regular non-symlink file, shred it, verify removal, and return ``(receipt, json)``."""
+    p = Path(path)
+    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    hasher = hashlib.sha256()
+    with os.fdopen(fd, "rb") as fh:
+        info = os.fstat(fh.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise FilesError("Only regular files can be securely deleted")
+        if info.st_nlink > 1:
+            raise FilesError("This file has another name elsewhere (a hard link). Delete it normally instead")
+        original_size = info.st_size
+        while chunk := fh.read(CHUNK):
+            hasher.update(chunk)
+    digest = hasher.hexdigest()
+    shred(p, passes=passes, progress=progress)
+    verified = not os.path.lexists(p)
+    receipt = build_wipe_receipt(p.name, original_size, digest, len(passes), verified)
+    return receipt, wipe_receipt_json(receipt)

@@ -106,3 +106,144 @@ def test_save_is_atomic_and_private(tmp_path):
     core.save_kvoc(target, b"two")
     assert target.read_bytes() == b"two" and target.stat().st_mode & 0o077 == 0
     assert [p.name for p in target.parent.iterdir()] == ["a.kvoc"]
+
+
+def test_wav_redaction_strict_bounds_and_shared_vector():
+    import hashlib
+
+    # Deterministic 160-sample mono 16 kHz ramp PCM16 WAV (exact shared vector with Kotlin VoiceForensicTest)
+    samples = [i * 100 for i in range(160)]  # 10 ms @ 16 kHz
+    wav = core.encode_wav_pcm16(samples, sample_rate=16000, channels=1)
+    assert len(wav) == 44 + 320
+
+    # Silence [2, 5) ms and beep [6, 9) ms
+    redacted, applied = core.redact_wav_spans(
+        wav,
+        [core.RedactSpan(2, 5, "silence"), core.RedactSpan(6, 9, "beep")],
+    )
+    assert len(redacted) == len(wav)
+    assert redacted[:44] == wav[:44]  # Header preserved verbatim
+    assert len(applied) == 2
+
+    # Unredacted leading samples intact; silence region strictly zeroed
+    assert redacted[44:46] == b"\x00\x00"
+    assert redacted[46:48] == (100).to_bytes(2, "little", signed=True)
+    sil_start = 44 + 32 * 2
+    sil_end = 44 + 80 * 2
+    assert redacted[sil_start:sil_end] == bytes(sil_end - sil_start)
+
+    # Beep region non-zero and deterministic 1 kHz integer triangle wave
+    beep_start = 44 + 96 * 2
+    beep_end = 44 + 144 * 2
+    assert any(redacted[beep_start:beep_end])
+
+    receipt = core.build_voice_receipt(
+        redacted,
+        redacted_spans=applied,
+        timestamp_utc="2026-12-30T21:00:00Z",
+        hmac_key=b"voice-hmac-key",
+    )
+    assert hashlib.sha256(redacted).hexdigest() == "2b64186ca9e0c31a483d5c0edf13a3cfb56e99789f4d7ebadc4a40dd2b26e664"
+    expected_json = (
+        '{"byte_length":364,'
+        '"capture_sha256":"2b64186ca9e0c31a483d5c0edf13a3cfb56e99789f4d7ebadc4a40dd2b26e664",'
+        '"channels":1,"duration_ms":10,'
+        '"hmac_sha256":"c0ef8c57f6cc319b18c095b7310700893e39a800a716e1bb738474f230960825",'
+        '"redacted_spans":[{"end_ms":5,"mode":"silence","start_ms":2},{"end_ms":9,"mode":"beep","start_ms":6}],'
+        '"sample_rate":16000,"timestamp_utc":"2026-12-30T21:00:00Z"}'
+    )
+    assert core.canonical_json_bytes(receipt).decode() == expected_json
+    ok, errs = core.verify_voice_receipt(receipt, redacted, hmac_key=b"voice-hmac-key", require_hmac=True)
+    assert ok is True and errs == []
+
+    # Fail-closed verification checks
+    ok_bad_key, _ = core.verify_voice_receipt(receipt, redacted, hmac_key=b"wrong")
+    assert ok_bad_key is False
+    ok_no_key, _ = core.verify_voice_receipt(receipt, redacted)
+    assert ok_no_key is False
+    ok_tampered, _ = core.verify_voice_receipt(receipt, wav, hmac_key=b"voice-hmac-key")
+    assert ok_tampered is False
+
+    # Reject malformed/truncated/non-PCM16 WAVs
+    with pytest.raises(ValueError):
+        core.parse_wav_pcm16(b"NOT_A_WAV" * 10)
+    with pytest.raises(ValueError):
+        core.parse_wav_pcm16(wav[:30])
+    bad_fmt = bytearray(wav)
+    bad_fmt[20:22] = (3).to_bytes(2, "little")  # IEEE float instead of PCM
+    with pytest.raises(ValueError):
+        core.parse_wav_pcm16(bytes(bad_fmt))
+    bad_bits = bytearray(wav)
+    bad_bits[34:36] = (24).to_bytes(2, "little")
+    with pytest.raises(ValueError):
+        core.parse_wav_pcm16(bytes(bad_bits))
+    with pytest.raises(ValueError):
+        core.redact_wav_spans(wav, [core.RedactSpan(5, 2, "silence")])
+    with pytest.raises(ValueError):
+        core.redact_wav_spans(wav, [core.RedactSpan(0, 2, "laser")])
+
+
+def test_voice_kcase_roundtrip_and_tamper(tmp_path):
+    import kaeru_casebook as cb
+
+    wav = core.make_test_tone_wav(0.2, 440.0)
+    redacted, spans = core.redact_wav_spans(wav, [core.RedactSpan(50, 100, "beep")])
+    out = tmp_path / "voice.kcase"
+    path, receipt = core.pack_voice_kcase(
+        out,
+        redacted,
+        "voice-passphrase",
+        redacted_spans=spans,
+        hmac_key="seal-key",
+        timestamp_utc="2026-12-30T21:05:00Z",
+        iterations=1000,
+    )
+    assert path == out and (out.stat().st_mode & 0o777) == 0o600
+    res = core.verify_voice_kcase(out, "voice-passphrase", hmac_key="seal-key", require_hmac=True, iterations=1000)
+    assert res["valid"] is True and res["errors"] == []
+    assert res["receipt"]["capture_sha256"] == receipt["capture_sha256"]
+
+    manifest, files = cb.unpack_casebook_bytes(out.read_bytes(), "voice-passphrase", iterations=1000)
+    assert all(it["kind"] == "voice_note" for it in manifest["items"])
+    assert "voice/audio.wav" in files and "voice/receipt.json" in files
+
+    with pytest.raises(cb.CasebookError):
+        core.verify_voice_kcase(out, "wrong-pw", iterations=1000)
+    sym = tmp_path / "sym.kcase"
+    sym.symlink_to(out)
+    with pytest.raises(cb.CasebookError):
+        core.pack_voice_kcase(sym, redacted, "voice-passphrase", iterations=1000)
+
+
+def test_voice_index_lww_sync_and_symlink_refusal(tmp_path):
+    local = tmp_path / "local/index.json"
+    shared = tmp_path / "shared/index.json"
+    a_old = core.VoiceIndexEntry("m1", "Old Title", "2026-12-30T10:00:00Z", "2026-12-30T10:00:00Z", 1000)
+    a_new = core.VoiceIndexEntry("m1", "New Title", "2026-12-30T10:00:00Z", "2026-12-30T12:00:00Z", 1000)
+    b = core.VoiceIndexEntry("m2", "Remote", "2026-12-30T11:00:00Z", "2026-12-30T11:00:00Z", 2000)
+    local.parent.mkdir()
+    shared.parent.mkdir()
+    local.write_bytes(core.encode_voice_index([a_old]))
+    shared.write_bytes(core.encode_voice_index([a_new, b]))
+
+    merged, bak = core.sync_voice_index(local, shared)
+    assert bak is not None and bak.is_file() and (bak.stat().st_mode & 0o777) == 0o600
+    assert (local.stat().st_mode & 0o777) == 0o600
+    assert (shared.stat().st_mode & 0o777) == 0o600
+    assert [e.id for e in merged] == ["m1", "m2"]
+    assert merged[0].title == "New Title"
+    assert core.decode_voice_index(bak.read_bytes())[0].title == "Old Title"
+
+    # Tie-breaker: deleted=True wins deterministically
+    t_live = core.VoiceIndexEntry("m3", "Live", "2026-12-30T10:00:00Z", "2026-12-30T10:00:00Z", 500, deleted=False)
+    t_del = core.VoiceIndexEntry("m3", "Live", "2026-12-30T10:00:00Z", "2026-12-30T10:00:00Z", 500, deleted=True)
+    assert core.merge_voice_indexes([t_live], [t_del])[0].deleted is True
+    assert core.merge_voice_indexes([t_del], [t_live])[0].deleted is True
+
+    # Symlink refusal
+    sym = tmp_path / "sym.json"
+    sym.symlink_to(local)
+    with pytest.raises(ValueError):
+        core.sync_voice_index(sym, shared)
+    with pytest.raises(ValueError):
+        core.sync_voice_index(local, sym)

@@ -3,13 +3,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Kaeru Privacy for Linux: checks this phone, cleans links and text, makes and tests passwords. Never goes online."""
 from pathlib import Path
+import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
 import kaeru_privacy_core as core
 import kaeru_ui as ui
 from kaeru_pages import Pages, card, entry, refill, run_app, text_box, value_text
-from kaeru_ui import Gtk
+from kaeru_ui import Adw, Gtk
 
 BADGES = {core.GOOD: ("Good", "good"), core.FIX: ("Fix", "warn"), core.NOTE: ("Note", "")}
 
@@ -22,6 +23,8 @@ class Window(Pages):
         super().__init__(app)
         self.header.pack_end(ui.icon_button("refresh-cw", "Check again", self.check))
         self.mode, self.kind, self.link = "Normal", "Passphrase", ""
+        self.last_snapshot = None
+        self.last_drift = None
         self._clean()
         self._passwords()
         self.check()
@@ -31,21 +34,127 @@ class Window(Pages):
     def check(self):
         body = self.bodies["phone"]
         refill(body, ui.hero("Checking this phone", "This takes a few seconds.", ui.Icon("shield", 34, tile=64, tint="teal")))
-        ui.background(lambda: (core.posture(), core.connections()), self.show_checks, self.fail)
+
+        def _collect():
+            checks = core.posture()
+            online = core.connections()
+            snap = core.capture_linux_posture_snapshot()
+            drift = None
+            base_err = ""
+            if core.DEFAULT_BASELINE_FILE.exists() or core.DEFAULT_BASELINE_FILE.is_symlink():
+                try:
+                    base = core.load_posture_baseline(core.DEFAULT_BASELINE_FILE)
+                    drift = core.diff_linux_posture(base, snap)
+                except ValueError as exc:
+                    base_err = str(exc)
+            return checks, online, snap, drift, base_err
+
+        ui.background(_collect, self.show_checks, self.fail)
 
     def show_checks(self, result):
-        checks, online = result
+        checks, online, snap, drift, base_err = result
+        self.last_snapshot = snap
+        self.last_drift = drift
         fixes = sum(c.state == core.FIX for c in checks)
         good = sum(c.state == core.GOOD for c in checks)
+        score = int(snap.get("score", 0))
         top = ui.hero(f"{fixes} thing{'s' * (fixes != 1)} to fix" if fixes else "Nothing to fix",
-                      f"{good} of {len(checks)} checks are good. Nothing leaves this phone.",
-                      ui.Ring(good / len(checks)), "" if not fixes else "blue")
+                      f"Hardening score {score}/100 · {good} of {len(checks)} checks are good. Nothing leaves this phone.",
+                      ui.Ring(score / 100.0), "" if score >= 80 else "blue")
+
+        baseline_items = []
+        if base_err:
+            baseline_items.append(ui.row("Baseline refused", base_err, "shield", suffix=ui.badge("Error", "warn")))
+        elif drift is None:
+            baseline_items.append(ui.row("No saved baseline", "Save a posture snapshot to detect future drift.", "shield"))
+        else:
+            alerts = drift.get("alerts") or []
+            delta = int(drift.get("score_delta") or 0)
+            delta_str = f"{delta:+d}" if delta else "0"
+            baseline_items.append(ui.row(
+                f"Drift: {len(alerts)} alert{'s' * (len(alerts) != 1)}",
+                f"Baseline {drift['baseline_score']} -> Current {drift['current_score']} ({delta_str})",
+                "shield-check" if not alerts else "shield",
+                suffix=ui.badge("Clean" if not alerts else "Drift", "good" if not alerts else "warn"),
+            ))
+            for a in alerts[:20]:
+                sev = a.get("severity", "LOW")
+                baseline_items.append(ui.row(
+                    f"[{a.get('kind', 'DRIFT')}] {a.get('target', '')}",
+                    a.get("detail", ""),
+                    "activity",
+                    suffix=ui.badge(sev, "warn" if sev in ("HIGH", "CRITICAL") else ""),
+                ))
+
+        baseline_actions = ui.line(
+            ui.main_button("Save Baseline", self.save_baseline),
+            ui.main_button("Export .kcase", self.prompt_export_kcase),
+            homogeneous=True,
+        )
         rows = [ui.row(c.title, c.detail, c.icon, (lambda c=c: self.explain(c)) if c.help else None, ui.badge(*BADGES[c.state])) for c in checks]
         apps = [ui.row(name, f"{len(where)} connection{'s' * (len(where) != 1)}", "activity",
                        lambda n=name, w=where: self.explain(core.Check("activity", n, core.NOTE, "Connected to these addresses now", "\n".join(w))))
                 for name, where in online]
-        refill(self.bodies["phone"], top, ui.group("This phone", rows),
+        refill(self.bodies["phone"], top,
+               ui.group("Posture Baseline & Drift (KPA1)", baseline_items),
+               baseline_actions,
+               ui.group("This phone", rows),
                ui.group("Online now", apps or [ui.row("Nothing is connected", icon="check")], "Programs with an open connection."))
+
+    def save_baseline(self):
+        snap = self.last_snapshot
+        if not snap:
+            return
+        try:
+            core.save_posture_baseline(core.DEFAULT_BASELINE_FILE, snap)
+            self.check()
+        except ValueError as exc:
+            self.fail(str(exc))
+
+    def prompt_export_kcase(self):
+        snap = self.last_snapshot
+        if not snap:
+            return
+        case_row = Adw.EntryRow(title="Case ID")
+        case_row.set_text("privacy-audit")
+        pw_row = Adw.PasswordEntryRow(title="Passphrase")
+        status_lbl = ui.label("", "kaeru-soft", wrap=True)
+        group = Adw.PreferencesGroup()
+        group.add(case_row)
+        group.add(pw_row)
+        dlg = None
+
+        def _do_export():
+            pw = pw_row.get_text()
+            cid = case_row.get_text().strip() or "privacy-audit"
+            pw_row.set_text("")
+            if not pw:
+                status_lbl.set_text("Passphrase required.")
+                return
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", cid) or ".." in cid:
+                status_lbl.set_text("Invalid Case ID (use letters, digits, ., _, - only).")
+                return
+            base_dir = core.DEFAULT_BASELINE_FILE.parent.resolve()
+            out_path = (base_dir / f"{cid}.kcase").resolve()
+            if not out_path.is_relative_to(base_dir):
+                status_lbl.set_text("Refusing unsafe export path.")
+                return
+            drift = self.last_drift
+            status_lbl.set_text("Encrypting .kcase bundle…")
+
+            def _work():
+                return core.export_privacy_kcase_file(out_path, cid, snap, pw, drift_report=drift)
+
+            def _done(saved):
+                status_lbl.set_text(f"Saved: {saved.name} (0600)")
+                if dlg is not None:
+                    dlg.close()
+
+            ui.background(_work, _done, lambda err: status_lbl.set_text(str(err)))
+
+        dlg = ui.sheet("Export .kcase Audit Bundle", card(group, status_lbl),
+                       ui.main_button("Encrypt & Save", _do_export))
+        dlg.present(self)
 
     def explain(self, check):
         ui.sheet(check.title, card(ui.label(check.detail, wrap=True), value_text(check.help)),

@@ -413,5 +413,125 @@ class SharedVault(unittest.TestCase):
         self.assertEqual(core.from_android(), self.vault / "inbox/linux")
 
 
+def _build_minimal_elf64(e_type=3, stack_flags=6, with_relro=True, with_symtab=False):
+    # Minimal valid ELF64 LE binary with PT_GNU_STACK, optional PT_GNU_RELRO, optional SHT_SYMTAB.
+    import struct
+    ph_count = 2 if with_relro else 1
+    sh_count = 2 if with_symtab else 0
+    ph_off = 64
+    sh_off = ph_off + ph_count * 56
+    hdr = bytearray(64)
+    hdr[0:4] = b"\x7fELF"
+    hdr[4] = 2  # ELFCLASS64
+    hdr[5] = 1  # ELFDATA2LSB
+    hdr[6] = 1  # EV_CURRENT
+    struct.pack_into("<HHIQQQIHHHHHH", hdr, 16,
+                     e_type, 183, 1, 0, ph_off, sh_off if sh_count else 0,
+                     0, 64, 56, ph_count, 64, sh_count, 0)
+    ph = bytearray()
+    ph += struct.pack("<IIQQQQQQ", 0x6474E551, stack_flags, 0, 0, 0, 0, 0, 16)
+    if with_relro:
+        ph += struct.pack("<IIQQQQQQ", 0x6474E552, 4, 0, 0, 0, 0, 0, 16)
+    sh = bytearray()
+    if with_symtab:
+        sh += bytearray(64)  # SHT_NULL
+        s = bytearray(64)
+        struct.pack_into("<I", s, 4, 2)  # SHT_SYMTAB
+        sh += s
+    return bytes(hdr + ph + sh)
+
+
+class BinaryTriageTests(unittest.TestCase):
+    def test_magic_mismatch_and_shared_vectors(self):
+        pe = b"MZ" + b"\x00" * 16
+        m = core.triage_magic(pe, "notes.pdf")
+        self.assertEqual(m["id"], "PE")
+        self.assertTrue(m["extension_mismatch"])
+        self.assertEqual(core.triage_magic(b"#!/bin/sh\necho hi\n", "run.sh")["id"], "SCRIPT")
+        self.assertEqual(core.triage_magic(b"\xfe\xed\xfa\xcf" + b"\x00" * 12, "app.txt")["id"], "MACHO")
+
+    def test_polyglot_jpeg_png_pdf(self):
+        import struct
+        # Minimal JPEG with SOS + EOI + appended ZIP payload
+        jpeg = b"\xff\xd8\xff\xe0\x00\x04\x00\x00\xff\xda\x00\x04\x00\x00\x11\x22\xff\xd9"
+        tail_zip = b"PK\x03\x04" + b"hidden!" * 4
+        poly_j = core.detect_trailing_payload(jpeg + tail_zip)
+        self.assertEqual(poly_j["container_type"], "JPEG")
+        self.assertTrue(poly_j["polyglot_warning"])
+        self.assertEqual(poly_j["trailing_bytes"], len(tail_zip))
+        self.assertEqual(poly_j["trailing_magic"], "ZIP")
+        self.assertFalse(core.detect_trailing_payload(jpeg)["polyglot_warning"])
+        self.assertTrue(core.detect_trailing_payload(jpeg[:-2])["truncated"])
+
+        # Minimal PNG with IEND + trailing bytes
+        png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 0) + b"IEND" + b"\xae\x42\x60\x82"
+        poly_p = core.detect_trailing_payload(png + b"secret")
+        self.assertEqual(poly_p["container_type"], "PNG")
+        self.assertEqual(poly_p["trailing_bytes"], 6)
+        self.assertTrue(poly_p["polyglot_warning"])
+
+        # Minimal PDF with %%EOF + trailing bytes
+        pdf = b"%PDF-1.7\n%%EOF\n"
+        poly_d = core.detect_trailing_payload(pdf + b"\x7fELFextra")
+        self.assertEqual(poly_d["container_type"], "PDF")
+        self.assertEqual(poly_d["trailing_bytes"], 9)
+        self.assertEqual(poly_d["trailing_magic"], "ELF")
+
+    def test_entropy_profile(self):
+        data = b"\x00" * 4096 + bytes(range(256)) * 16
+        prof = core.entropy_profile(data)
+        self.assertEqual(prof["window_count"], 2)
+        self.assertEqual(prof["min_window"], 0.0)
+        self.assertEqual(prof["peak_window"], 8.0)
+
+    def test_elf_hardening(self):
+        hard = _build_minimal_elf64(e_type=3, stack_flags=6, with_relro=True, with_symtab=False)
+        info = core.inspect_elf_hardening(hard)
+        self.assertTrue(info["valid"])
+        self.assertTrue(info["is_pie"])
+        self.assertTrue(info["nx_enabled"])
+        self.assertTrue(info["has_relro"])
+        self.assertTrue(info["stripped"])
+
+        weak = _build_minimal_elf64(e_type=2, stack_flags=7, with_relro=False, with_symtab=True)
+        w = core.inspect_elf_hardening(weak)
+        self.assertFalse(w["is_pie"])
+        self.assertFalse(w["nx_enabled"])
+        self.assertFalse(w["has_relro"])
+        self.assertFalse(w["stripped"])
+
+    def test_triage_file_refuses_symlink_and_oversized(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "real.bin"
+            p.write_bytes(b"#!/bin/sh\necho ok\n")
+            link = Path(tmp) / "link.bin"
+            link.symlink_to(p)
+            with self.assertRaises(OSError):
+                core.triage_file(link)
+            rep = core.triage_file(p)
+            self.assertEqual(rep["magic"]["id"], "SCRIPT")
+
+    def test_shared_wipe_receipt_vector_and_shred(self):
+        sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        receipt = core.build_wipe_receipt(
+            "../evil/my secret?.txt", 1024, sha, 2, True, timestamp_utc="2026-12-30T21:00:00Z"
+        )
+        canonical = core.wipe_receipt_json(receipt)
+        expected = (
+            '{"format":"ryu-wipe-receipt-v1","original_bytes":1024,"passes":2,'
+            '"pre_wipe_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",'
+            '"sanitized_name":"my_secret_.txt","timestamp_utc":"2026-12-30T21:00:00Z","verified":true}'
+        )
+        self.assertEqual(canonical, expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "sensitive.txt"
+            target.write_bytes(b"classified-payload")
+            rcpt, js = core.shred_with_receipt(target)
+            self.assertFalse(target.exists())
+            self.assertTrue(rcpt["verified"])
+            self.assertEqual(rcpt["original_bytes"], 18)
+            self.assertNotIn("classified-payload", js)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -67,6 +67,35 @@ class RyuPerfTest(unittest.TestCase):
             self.assertEqual(reg.returncode, 1)
             self.assertIn("REGRESSIONS:", reg.stdout)
 
+    def test_compare_and_report_md(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            base = d / "base.json"
+            ok_cur = d / "ok.json"
+            bad_cur = d / "bad.json"
+            md_out = d / "report.md"
+            base.write_text(json.dumps({"packages": {"com.android.systemui": {"total_frames": 1000, "janky_frames": 50, "janky_pct": 5.0, "p50_ms": 8, "p95_ms": 18, "p99_ms": 28}}}))
+            ok_cur.write_text(json.dumps({"packages": {"com.android.systemui": {"total_frames": 1000, "janky_frames": 55, "janky_pct": 5.5, "p50_ms": 8, "p95_ms": 19, "p99_ms": 30}}}))
+            bad_cur.write_text(json.dumps({"packages": {"com.android.systemui": {"total_frames": 1000, "janky_frames": 120, "janky_pct": 12.0, "p50_ms": 12, "p95_ms": 30, "p99_ms": 50}}}))
+
+            r_ok = subprocess.run(
+                [sys.executable, str(FB / "ryu-perf.py"), "--compare", str(base), str(ok_cur), "--report-md"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn("# Ryu Performance Report", r_ok.stdout)
+            self.assertIn("**Verdict:** PASS", r_ok.stdout)
+
+            r_bad = subprocess.run(
+                [sys.executable, str(FB / "ryu-perf.py"), "--compare", str(base), str(bad_cur), "--report-md", str(md_out)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r_bad.returncode, 1)
+            md_text = md_out.read_text()
+            self.assertIn("## Regressions", md_text)
+            self.assertIn("janky_pct", md_text)
+            self.assertIn("p95_ms", md_text)
+            self.assertIn("p99_ms", md_text)
+
 
 if __name__ == "__main__":
     unittest.main()

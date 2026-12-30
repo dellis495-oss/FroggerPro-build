@@ -173,13 +173,60 @@ def format_table(results: dict[str, dict]) -> str:
     return "\n".join(lines)
 
 
+def format_markdown(
+    results: dict[str, dict],
+    baseline: dict[str, dict] | None = None,
+    regressions: list[dict] | None = None,
+) -> str:
+    """Format frame-timing results (and optional baseline deltas) as a Markdown report."""
+    regs = regressions or []
+    lines = ["# Ryu Performance Report", ""]
+    if baseline is not None:
+        lines.append("| Package | Frames | Jank% (Δ) | p50 | p95 (Δ) | p99 (Δ) |")
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: |")
+    else:
+        lines.append("| Package | Frames | Janky | Jank% | p50 | p95 | p99 |")
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for pkg, m in sorted(results.items()):
+        p50 = f"{m['p50_ms']}ms" if m.get("p50_ms") is not None else "-"
+        p95 = f"{m['p95_ms']}ms" if m.get("p95_ms") is not None else "-"
+        p99 = f"{m['p99_ms']}ms" if m.get("p99_ms") is not None else "-"
+        if baseline is not None:
+            b = baseline.get(pkg) or {}
+            jd = ""
+            if "janky_pct" in b:
+                d = round(float(m.get("janky_pct", 0.0)) - float(b["janky_pct"]), 2)
+                jd = f" ({d:+.2f}%)"
+            p95d = f" ({m['p95_ms'] - b['p95_ms']:+d}ms)" if m.get("p95_ms") is not None and b.get("p95_ms") is not None else ""
+            p99d = f" ({m['p99_ms'] - b['p99_ms']:+d}ms)" if m.get("p99_ms") is not None and b.get("p99_ms") is not None else ""
+            lines.append(f"| `{pkg}` | {m.get('total_frames', 0)} | {m.get('janky_pct', 0.0):.2f}%{jd} | {p50} | {p95}{p95d} | {p99}{p99d} |")
+        else:
+            lines.append(
+                f"| `{pkg}` | {m.get('total_frames', 0)} | {m.get('janky_frames', 0)} | "
+                f"{m.get('janky_pct', 0.0):.2f}% | {p50} | {p95} | {p99} |"
+            )
+    lines.append("")
+    if regs:
+        lines.append("## Regressions")
+        lines.append("")
+        for r in regs:
+            lines.append(f"- `{r['package']}` **{r['metric']}**: `{r['baseline']}` -> `{r['current']}` (delta `+{r['delta']}`)")
+    elif baseline is not None:
+        lines.append("**Verdict:** PASS (no regressions above thresholds)")
+    return "\n".join(lines) + "\n"
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--packages", default=",".join(DEFAULT_PACKAGES))
     parser.add_argument("--serial", default=None)
     parser.add_argument("--offline-parse", type=Path, help="Parse saved dumpsys gfxinfo file or directory")
+    parser.add_argument("--compare", nargs=2, type=Path, metavar=("BASELINE_JSON", "CURRENT_JSON"),
+                        help="Compare two saved baseline JSON files for regressions")
     parser.add_argument("--baseline", type=Path, help="Compare results against baseline JSON")
     parser.add_argument("--save-baseline", type=Path, help="Write parsed results as baseline JSON")
+    parser.add_argument("--report-md", nargs="?", const="-", default=None, metavar="OUT_MD",
+                        help="Emit Markdown report (stdout when '-' or omitted path)")
     parser.add_argument("--json", action="store_true", help="Print JSON output")
     parser.add_argument("--perfetto", type=int, metavar="SECS", help="Capture Perfetto trace over adb")
     parser.add_argument("--perfetto-out", type=Path, default=Path("ryu-perf.perfetto-trace"))
@@ -190,7 +237,13 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     packages = tuple(p.strip() for p in args.packages.split(",") if p.strip())
-    if args.offline_parse is not None:
+    base_pkgs: dict[str, dict] | None = None
+    if args.compare is not None:
+        base_loaded = json.loads(args.compare[0].read_text(encoding="utf-8"))
+        cur_loaded = json.loads(args.compare[1].read_text(encoding="utf-8"))
+        base_pkgs = base_loaded.get("packages", base_loaded)
+        results = cur_loaded.get("packages", cur_loaded)
+    elif args.offline_parse is not None:
         results = collect_offline(args.offline_parse, packages)
     else:
         results = collect_adb(packages, args.serial)
@@ -201,9 +254,10 @@ def main(argv=None) -> int:
         write_json_atomic(args.save_baseline, {"packages": results})
 
     regressions: list[dict] = []
-    if args.baseline is not None:
+    if base_pkgs is None and args.baseline is not None:
         loaded = json.loads(args.baseline.read_text(encoding="utf-8"))
         base_pkgs = loaded.get("packages", loaded)
+    if base_pkgs is not None:
         regressions = compare_baselines(
             results, base_pkgs,
             max_jank_delta_pct=args.max_jank_delta,
@@ -211,7 +265,15 @@ def main(argv=None) -> int:
             max_p99_delta_ms=args.max_p99_delta,
         )
 
-    if args.json:
+    if args.report_md is not None:
+        md = format_markdown(results, base_pkgs, regressions)
+        if args.report_md == "-":
+            print(md, end="")
+        else:
+            out_md = Path(args.report_md)
+            out_md.parent.mkdir(parents=True, exist_ok=True)
+            out_md.write_text(md, encoding="utf-8")
+    elif args.json:
         print(json.dumps({"packages": results, "regressions": regressions}, indent=2, sort_keys=True))
     else:
         print(format_table(results))
@@ -220,7 +282,7 @@ def main(argv=None) -> int:
             for r in regressions:
                 print(f"  {r['package']} {r['metric']}: {r['baseline']} -> {r['current']} (delta +{r['delta']})")
 
-    if args.fail_on_regression and regressions:
+    if (args.fail_on_regression or args.compare is not None) and regressions:
         return 1
     return 0
 

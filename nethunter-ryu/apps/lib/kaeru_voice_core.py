@@ -20,6 +20,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as _dt
 import hashlib
+import hmac
 import io
 import json
 import math
@@ -29,6 +30,7 @@ import shutil
 import struct
 import select
 import subprocess
+import sys
 import tempfile
 import uuid
 import wave
@@ -476,3 +478,494 @@ def play_wav(data: bytes, stop, command=("pacat", "--playback")) -> None:
         player.wait()
     if player.returncode and not stop.is_set():
         raise RuntimeError("Playback failed")
+
+
+# ------------------------------------------------------------ Forensic WAV Redaction, Custody & Sync
+
+MAX_WAV_BYTES = 64 * 1024 * 1024
+BEEP_FREQ_HZ = 1000
+BEEP_AMPLITUDE = 12000
+VOICE_INDEX_FORMAT = "kaeru-voice-index-v1"
+_SAFE_SPAN_MODES = frozenset({"silence", "beep"})
+
+
+@dataclasses.dataclass(frozen=True)
+class WavLayout:
+    sample_rate: int
+    channels: int
+    bits_per_sample: int
+    block_align: int
+    data_offset: int
+    data_size: int
+    frame_count: int
+    duration_ms: int
+
+
+@dataclasses.dataclass(frozen=True)
+class RedactSpan:
+    start_ms: int
+    end_ms: int
+    mode: str = "silence"
+
+    def to_dict(self) -> dict:
+        return {"end_ms": int(self.end_ms), "mode": str(self.mode), "start_ms": int(self.start_ms)}
+
+
+@dataclasses.dataclass(frozen=True)
+class VoiceIndexEntry:
+    id: str
+    title: str
+    created_utc: str
+    updated_utc: str
+    duration_ms: int
+    sample_rate: int = 16000
+    channels: int = 1
+    deleted: bool = False
+    sha256: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "channels": int(self.channels),
+            "created_utc": str(self.created_utc),
+            "deleted": bool(self.deleted),
+            "duration_ms": int(self.duration_ms),
+            "id": str(self.id),
+            "sample_rate": int(self.sample_rate),
+            "sha256": str(self.sha256).lower(),
+            "title": str(self.title),
+            "updated_utc": str(self.updated_utc),
+        }
+
+
+def parse_wav_pcm16(data: bytes) -> WavLayout:
+    """Strictly parse a 16-bit PCM RIFF/WAVE buffer (64 MiB cap, fail-closed on malformed chunks)."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise ValueError("WAV input must be bytes")
+    n = len(data)
+    if n < 44:
+        raise ValueError("WAV data too short")
+    if n > MAX_WAV_BYTES:
+        raise ValueError("WAV data exceeds 64 MiB limit")
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        raise ValueError("Invalid RIFF/WAVE header")
+    (riff_size,) = struct.unpack_from("<I", data, 4)
+    riff_end = 8 + riff_size
+    if riff_size < 4 or riff_end > n:
+        raise ValueError("Truncated or invalid RIFF size")
+
+    pos = 12
+    fmt: tuple[int, int, int, int] | None = None
+    data_chunk: tuple[int, int] | None = None
+    while pos + 8 <= riff_end:
+        cid = bytes(data[pos : pos + 4])
+        (csize,) = struct.unpack_from("<I", data, pos + 4)
+        body_start = pos + 8
+        body_end = body_start + csize
+        if body_end > riff_end:
+            raise ValueError(f"Truncated WAV chunk: {cid!r}")
+        if cid == b"fmt ":
+            if fmt is not None:
+                raise ValueError("Duplicate WAV fmt chunk")
+            if csize < 16:
+                raise ValueError("WAV fmt chunk too short")
+            audio_fmt, channels, sample_rate, byte_rate, block_align, bits = struct.unpack_from("<HHIIHH", data, body_start)
+            if audio_fmt != 1:
+                raise ValueError(f"Only uncompressed PCM WAV supported (got format {audio_fmt})")
+            if bits != 16:
+                raise ValueError(f"Only 16-bit PCM WAV supported (got {bits}-bit)")
+            if not (1 <= channels <= 8):
+                raise ValueError(f"Unsupported channel count: {channels}")
+            if not (1 <= sample_rate <= 384_000):
+                raise ValueError(f"Unsupported sample rate: {sample_rate}")
+            expected_align = channels * 2
+            if block_align != expected_align or byte_rate != sample_rate * expected_align:
+                raise ValueError("Inconsistent WAV block_align / byte_rate")
+            fmt = (sample_rate, channels, bits, block_align)
+        elif cid == b"data":
+            if data_chunk is not None:
+                raise ValueError("Duplicate WAV data chunk")
+            data_chunk = (body_start, csize)
+        pos = body_end + (csize & 1)
+
+    if fmt is None:
+        raise ValueError("Missing WAV fmt chunk")
+    if data_chunk is None:
+        raise ValueError("Missing WAV data chunk")
+    sample_rate, channels, bits, block_align = fmt
+    data_offset, data_size = data_chunk
+    if data_size % block_align != 0:
+        raise ValueError("WAV data size is not aligned to sample frame size")
+    frame_count = data_size // block_align
+    duration_ms = (frame_count * 1000) // sample_rate
+    return WavLayout(
+        sample_rate=sample_rate,
+        channels=channels,
+        bits_per_sample=bits,
+        block_align=block_align,
+        data_offset=data_offset,
+        data_size=data_size,
+        frame_count=frame_count,
+        duration_ms=duration_ms,
+    )
+
+
+def _deterministic_beep_sample(frame_offset: int, sample_rate: int) -> int:
+    """Exact integer 1 kHz triangle wave in [-12000, +12000], identical across Python & Kotlin."""
+    p = (frame_offset * BEEP_FREQ_HZ) % sample_rate
+    q = (p * 4) // sample_rate
+    rem = (p * 4) % sample_rate
+    step = (BEEP_AMPLITUDE * rem) // sample_rate
+    if q == 0:
+        return step
+    if q == 1:
+        return BEEP_AMPLITUDE - step
+    if q == 2:
+        return -step
+    return -BEEP_AMPLITUDE + step
+
+
+def redact_wav_spans(
+    wav_bytes: bytes,
+    spans: list[RedactSpan | dict | tuple],
+) -> tuple[bytes, list[RedactSpan]]:
+    """Losslessly redact [start_ms, end_ms] spans in-place with silence or deterministic 1 kHz beep."""
+    layout = parse_wav_pcm16(wav_bytes)
+    normalized: list[RedactSpan] = []
+    for sp in spans:
+        if isinstance(sp, RedactSpan):
+            s_ms, e_ms, mode = sp.start_ms, sp.end_ms, sp.mode
+        elif isinstance(sp, dict):
+            s_ms = int(sp["start_ms"])
+            e_ms = int(sp["end_ms"])
+            mode = str(sp.get("mode") or "silence")
+        else:
+            s_ms, e_ms = int(sp[0]), int(sp[1])
+            mode = str(sp[2]) if len(sp) > 2 else "silence"
+        mode = mode.strip().lower()
+        if mode not in _SAFE_SPAN_MODES:
+            raise ValueError(f"Unsupported redaction mode: {mode}")
+        if s_ms < 0 or e_ms <= s_ms:
+            raise ValueError(f"Invalid redaction span [{s_ms}, {e_ms})")
+        normalized.append(RedactSpan(s_ms, e_ms, mode))
+
+    normalized.sort(key=lambda r: (r.start_ms, r.end_ms, r.mode))
+    out = bytearray(wav_bytes)
+    applied: list[RedactSpan] = []
+    for sp in normalized:
+        start_frame = min(layout.frame_count, (sp.start_ms * layout.sample_rate) // 1000)
+        end_frame = min(layout.frame_count, (sp.end_ms * layout.sample_rate) // 1000)
+        if end_frame <= start_frame:
+            continue
+        if sp.mode == "silence":
+            b_start = layout.data_offset + start_frame * layout.block_align
+            b_end = layout.data_offset + end_frame * layout.block_align
+            out[b_start:b_end] = bytes(b_end - b_start)
+        else:
+            for f in range(start_frame, end_frame):
+                val = _deterministic_beep_sample(f - start_frame, layout.sample_rate)
+                sample_bytes = struct.pack("<h", val)
+                f_off = layout.data_offset + f * layout.block_align
+                for ch in range(layout.channels):
+                    c_off = f_off + ch * 2
+                    out[c_off : c_off + 2] = sample_bytes
+        applied.append(sp)
+    return bytes(out), applied
+
+
+def canonical_json_bytes(obj: dict) -> bytes:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _zeroize(buf: bytearray) -> None:
+    for i in range(len(buf)):
+        buf[i] = 0
+
+
+def _compute_hmac_hex(unsigned_obj: dict, hmac_key: bytes | bytearray | str) -> str:
+    key_buf = bytearray(hmac_key.encode("utf-8")) if isinstance(hmac_key, str) else bytearray(hmac_key)
+    if not key_buf:
+        raise ValueError("HMAC key must not be empty")
+    try:
+        return hmac.new(bytes(key_buf), canonical_json_bytes(unsigned_obj), hashlib.sha256).hexdigest()
+    finally:
+        _zeroize(key_buf)
+
+
+def build_voice_receipt(
+    wav_bytes: bytes,
+    *,
+    redacted_spans: list[RedactSpan | dict] | None = None,
+    timestamp_utc: str | None = None,
+    hmac_key: bytes | bytearray | str | None = None,
+) -> dict:
+    """Build canonical acoustic chain-of-custody receipt JSON (no raw audio or device IDs)."""
+    layout = parse_wav_pcm16(wav_bytes)
+    spans_list: list[dict] = []
+    for sp in redacted_spans or []:
+        if isinstance(sp, RedactSpan):
+            spans_list.append(sp.to_dict())
+        else:
+            spans_list.append(RedactSpan(int(sp["start_ms"]), int(sp["end_ms"]), str(sp.get("mode") or "silence")).to_dict())
+    spans_list.sort(key=lambda d: (d["start_ms"], d["end_ms"], d["mode"]))
+
+    receipt: dict = {
+        "byte_length": len(wav_bytes),
+        "capture_sha256": hashlib.sha256(wav_bytes).hexdigest(),
+        "channels": layout.channels,
+        "duration_ms": layout.duration_ms,
+        "redacted_spans": spans_list,
+        "sample_rate": layout.sample_rate,
+        "timestamp_utc": timestamp_utc or utc_now_iso(),
+    }
+    if hmac_key is not None:
+        receipt["hmac_sha256"] = _compute_hmac_hex(receipt, hmac_key)
+    return receipt
+
+
+def verify_voice_receipt(
+    receipt: dict,
+    wav_bytes: bytes,
+    *,
+    hmac_key: bytes | bytearray | str | None = None,
+    require_hmac: bool = False,
+) -> tuple[bool, list[str]]:
+    """Fail-closed verification of acoustic custody receipt against WAV bytes and optional HMAC key."""
+    errors: list[str] = []
+    if not isinstance(receipt, dict):
+        return False, ["Receipt must be a JSON object"]
+    required = ("byte_length", "capture_sha256", "channels", "duration_ms", "redacted_spans", "sample_rate", "timestamp_utc")
+    for key in required:
+        if key not in receipt:
+            errors.append(f"Missing required field: {key}")
+    if errors:
+        return False, errors
+    try:
+        layout = parse_wav_pcm16(wav_bytes)
+    except ValueError as exc:
+        return False, [str(exc)]
+    if int(receipt["byte_length"]) != len(wav_bytes):
+        errors.append("byte_length mismatch")
+    actual_sha = hashlib.sha256(wav_bytes).hexdigest()
+    if not hmac.compare_digest(actual_sha, str(receipt["capture_sha256"]).lower()):
+        errors.append("capture_sha256 mismatch")
+    if int(receipt["sample_rate"]) != layout.sample_rate:
+        errors.append("sample_rate mismatch")
+    if int(receipt["channels"]) != layout.channels:
+        errors.append("channels mismatch")
+    if int(receipt["duration_ms"]) != layout.duration_ms:
+        errors.append("duration_ms mismatch")
+    if not isinstance(receipt["redacted_spans"], list):
+        errors.append("redacted_spans must be a list")
+
+    has_seal = "hmac_sha256" in receipt and receipt["hmac_sha256"] is not None
+    if require_hmac and not has_seal:
+        errors.append("Missing required HMAC seal")
+    if has_seal:
+        if hmac_key is None:
+            errors.append("HMAC seal present but no verification key supplied")
+        else:
+            unsigned = {k: v for k, v in receipt.items() if k != "hmac_sha256"}
+            try:
+                expected_mac = _compute_hmac_hex(unsigned, hmac_key)
+                if not hmac.compare_digest(str(receipt["hmac_sha256"]).lower(), expected_mac):
+                    errors.append("hmac_sha256 mismatch")
+            except ValueError as exc:
+                errors.append(str(exc))
+    return len(errors) == 0, errors
+
+
+def _import_casebook():
+    try:
+        import kaeru_casebook  # type: ignore
+        return kaeru_casebook
+    except ImportError:
+        lib_dir = str(Path(__file__).resolve().parent)
+        if lib_dir not in sys.path:
+            sys.path.insert(0, lib_dir)
+        import kaeru_casebook  # type: ignore
+        return kaeru_casebook
+
+
+def pack_voice_kcase_bytes(
+    wav_bytes: bytes,
+    passphrase: str,
+    *,
+    redacted_spans: list[RedactSpan | dict] | None = None,
+    hmac_key: bytes | bytearray | str | None = None,
+    timestamp_utc: str | None = None,
+    case_id: str | None = None,
+    origin: str = "linux",
+    iterations: int | None = None,
+) -> tuple[bytes, dict]:
+    """Pack WAV audio + canonical custody receipt into encrypted `.kcase` bytes (`kind='voice_note'`)."""
+    receipt = build_voice_receipt(
+        wav_bytes,
+        redacted_spans=redacted_spans,
+        timestamp_utc=timestamp_utc,
+        hmac_key=hmac_key,
+    )
+    cb = _import_casebook()
+    cid = case_id or f"voice-{_dt.datetime.now(_dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+    items = [
+        {"kind": "voice_note", "path": "voice/audio.wav", "data": bytes(wav_bytes)},
+        {"kind": "voice_note", "path": "voice/receipt.json", "data": canonical_json_bytes(receipt)},
+    ]
+    iters = cb.DEFAULT_ITERATIONS if iterations is None else int(iterations)
+    blob = cb.pack_casebook_bytes(cid, items, passphrase, origin=origin, iterations=iters)
+    return blob, receipt
+
+
+def pack_voice_kcase(
+    dest_path: str | Path,
+    wav_bytes: bytes,
+    passphrase: str,
+    *,
+    redacted_spans: list[RedactSpan | dict] | None = None,
+    hmac_key: bytes | bytearray | str | None = None,
+    timestamp_utc: str | None = None,
+    case_id: str | None = None,
+    origin: str = "linux",
+    iterations: int | None = None,
+) -> tuple[Path, dict]:
+    """Write encrypted voice `.kcase` bundle atomically with 0600 permissions (refuses symlinks)."""
+    receipt = build_voice_receipt(
+        wav_bytes,
+        redacted_spans=redacted_spans,
+        timestamp_utc=timestamp_utc,
+        hmac_key=hmac_key,
+    )
+    cb = _import_casebook()
+    cid = case_id or f"voice-{_dt.datetime.now(_dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+    items = [
+        {"kind": "voice_note", "path": "voice/audio.wav", "data": bytes(wav_bytes)},
+        {"kind": "voice_note", "path": "voice/receipt.json", "data": canonical_json_bytes(receipt)},
+    ]
+    iters = cb.DEFAULT_ITERATIONS if iterations is None else int(iterations)
+    out = cb.pack_casebook(dest_path, cid, items, passphrase, origin=origin, iterations=iters)
+    return out, receipt
+
+
+def verify_voice_kcase(
+    src_path: str | Path,
+    passphrase: str,
+    *,
+    hmac_key: bytes | bytearray | str | None = None,
+    require_hmac: bool = False,
+    iterations: int | None = None,
+) -> dict:
+    cb = _import_casebook()
+    src = Path(src_path)
+    if src.is_symlink() or not src.is_file():
+        raise ValueError(f"Casebook source must be a regular non-symlink file: {src}")
+    iters = cb.DEFAULT_ITERATIONS if iterations is None else int(iterations)
+    manifest, files = cb.unpack_casebook_bytes(src.read_bytes(), passphrase, iterations=iters)
+    if "voice/audio.wav" not in files or "voice/receipt.json" not in files:
+        raise ValueError("Voice .kcase bundle is missing voice/audio.wav or voice/receipt.json")
+    receipt = json.loads(files["voice/receipt.json"].decode("utf-8"))
+    ok, errors = verify_voice_receipt(receipt, files["voice/audio.wav"], hmac_key=hmac_key, require_hmac=require_hmac)
+    return {"valid": ok, "errors": errors, "case_id": manifest.get("case_id"), "receipt": receipt}
+
+
+# ------------------------------------------------------------ Cross-OS Voice Index LWW Sync
+
+def _entry_rank(e: VoiceIndexEntry) -> tuple[str, int, str, str]:
+    ts = e.updated_utc or e.created_utc
+    return (ts, 1 if e.deleted else 0, e.title, e.sha256.lower())
+
+
+def merge_voice_indexes(
+    local_entries: list[VoiceIndexEntry],
+    remote_entries: list[VoiceIndexEntry],
+) -> list[VoiceIndexEntry]:
+    """Deterministic commutative LWW merge for cross-OS voice memo indexes."""
+    merged: dict[str, VoiceIndexEntry] = {}
+    for entry in (*local_entries, *remote_entries):
+        if not entry.id or not entry.id.strip():
+            continue
+        cur = merged.get(entry.id)
+        if cur is None or _entry_rank(entry) > _entry_rank(cur):
+            merged[entry.id] = entry
+    return sorted(merged.values(), key=lambda e: e.id)
+
+
+def encode_voice_index(entries: list[VoiceIndexEntry]) -> bytes:
+    ordered = sorted(entries, key=lambda e: e.id)
+    obj = {"entries": [e.to_dict() for e in ordered], "format": VOICE_INDEX_FORMAT}
+    return canonical_json_bytes(obj)
+
+
+def decode_voice_index(raw: bytes | str) -> list[VoiceIndexEntry]:
+    text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    obj = json.loads(text)
+    if not isinstance(obj, dict) or obj.get("format") != VOICE_INDEX_FORMAT:
+        raise ValueError(f"Unsupported voice index format (expected {VOICE_INDEX_FORMAT})")
+    raw_entries = obj.get("entries")
+    if not isinstance(raw_entries, list):
+        raise ValueError("Voice index entries must be a list")
+    out: list[VoiceIndexEntry] = []
+    for item in raw_entries:
+        if not isinstance(item, dict) or not str(item.get("id") or "").strip():
+            raise ValueError("Malformed voice index entry")
+        out.append(VoiceIndexEntry(
+            id=str(item["id"]).strip(),
+            title=str(item.get("title") or ""),
+            created_utc=str(item.get("created_utc") or ""),
+            updated_utc=str(item.get("updated_utc") or item.get("created_utc") or ""),
+            duration_ms=int(item.get("duration_ms") or 0),
+            sample_rate=int(item.get("sample_rate") or 16000),
+            channels=int(item.get("channels") or 1),
+            deleted=bool(item.get("deleted", False)),
+            sha256=str(item.get("sha256") or "").lower(),
+        ))
+    return out
+
+
+def _atomic_write_private(path: Path, data: bytes) -> None:
+    if path.is_symlink():
+        raise ValueError(f"Refusing symlink target: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def sync_voice_index(local_path: str | Path, shared_path: str | Path) -> tuple[list[VoiceIndexEntry], Path | None]:
+    """LWW-merge local and ryu_shared voice indexes with 0600 pre-merge backup (refuses symlinks)."""
+    local = Path(local_path)
+    shared = Path(shared_path)
+    if local.is_symlink():
+        raise ValueError(f"Refusing symlink local index: {local}")
+    if shared.is_symlink():
+        raise ValueError(f"Refusing symlink shared index: {shared}")
+
+    backup_path: Path | None = None
+    local_bytes = b""
+    local_entries: list[VoiceIndexEntry] = []
+    if local.exists():
+        if not local.is_file():
+            raise ValueError(f"Local index is not a regular file: {local}")
+        local_bytes = local.read_bytes()
+        local_entries = decode_voice_index(local_bytes)
+        backup_path = local.with_name(f"{local.name}.bak")
+        _atomic_write_private(backup_path, local_bytes)
+
+    remote_entries: list[VoiceIndexEntry] = []
+    if shared.exists():
+        if not shared.is_file():
+            raise ValueError(f"Shared index is not a regular file: {shared}")
+        remote_entries = decode_voice_index(shared.read_bytes())
+
+    merged = merge_voice_indexes(local_entries, remote_entries)
+    payload = encode_voice_index(merged)
+    _atomic_write_private(local, payload)
+    _atomic_write_private(shared, payload)
+    return merged, backup_path

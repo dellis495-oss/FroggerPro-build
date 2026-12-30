@@ -58,6 +58,45 @@ class RecoveryQrTest(unittest.TestCase):
         self.assertIn("sensitive=true", ver.stdout)
         self.assertIn("target=ryu-root", ver.stdout)
 
+    def test_split_and_reconstruct_shamir(self):
+        key = bytes(range(10, 42))
+        uri = recovery_qr.encode_recovery_uri("ryu-shared", 4, key)
+        shares = recovery_qr.split_recovery_uri(uri, threshold=3, total=5)
+        self.assertEqual(len(shares), 5)
+        self.assertTrue(all(s.startswith("KSS1|") for s in shares))
+
+        # Reconstruct from any 3 shares
+        info = recovery_qr.reconstruct_recovery_uri([shares[4], shares[1], shares[2]])
+        self.assertEqual(info["uri"], uri)
+        self.assertEqual(info["target"], "ryu-shared")
+        self.assertEqual(info["slot"], 4)
+        self.assertEqual(info["key_bytes"], key)
+        self.assertTrue(info["sensitive"])
+
+        # Less than threshold fails closed
+        with self.assertRaises(recovery_qr.RecoveryQrError):
+            recovery_qr.reconstruct_recovery_uri(shares[:2])
+
+        # Tampered share fails closed
+        bad = shares[0][:-1] + ("A" if shares[0][-1] != "A" else "B")
+        with self.assertRaises(recovery_qr.RecoveryQrError):
+            recovery_qr.reconstruct_recovery_uri([bad, shares[1], shares[2]])
+
+        # CLI split / reconstruct
+        sp = subprocess.run(
+            [sys.executable, str(HERE / "recovery_qr.py"), "split", "--threshold", "2", "--total", "3"],
+            input=uri, text=True, capture_output=True, check=True,
+        )
+        cli_shares = [ln for ln in sp.stdout.splitlines() if ln.strip()]
+        self.assertEqual(len(cli_shares), 3)
+        rc = subprocess.run(
+            [sys.executable, str(HERE / "recovery_qr.py"), "reconstruct"],
+            input="\n".join([cli_shares[0], cli_shares[2]]) + "\n",
+            text=True, capture_output=True, check=True,
+        )
+        self.assertIn("OK target=ryu-shared slot=4", rc.stdout)
+        self.assertIn("sensitive=true", rc.stdout)
+
 
 class SlotbYubiKeyHelperTest(unittest.TestCase):
     def test_yubikey_present_and_fail_closed_unlock(self):

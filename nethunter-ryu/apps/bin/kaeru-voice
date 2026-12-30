@@ -8,11 +8,12 @@ import tempfile
 import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import kaeru_voice_core as core
 import kaeru_files_core as files
 import kaeru_ui as ui
 from kaeru_pages import Pages, card, entry, new_passphrase_problem, passphrase_fields, refill, run_app, text_box
-from kaeru_ui import GLib, Gtk
+from kaeru_ui import Adw, GLib, Gtk
 
 VAULT_DIR = Path.home() / ".local/share/kaeru-voice/vault"
 
@@ -65,6 +66,7 @@ class Window(Pages):
         super().__init__(app)
         self.passphrase = ""        # checked; empty while locked
         self.wav, self.stats, self.meta, self.path = None, None, None, None   # path is None until it is saved
+        self.redacted_spans = []
         self.segments = []
         self.recording = self.playing = None
         self.levels = []
@@ -125,6 +127,7 @@ class Window(Pages):
     def _show(self, wav, meta, path):
         self.wav, self.meta, self.path = wav, meta, path
         self.stats = core.analyze_wav(wav) if wav else None
+        self.redacted_spans = []
         self.segments = []
         self._render()
 
@@ -146,7 +149,80 @@ class Window(Pages):
                 ui.label("Saved memo" if self.path else "Save this recording", "kaeru-section"), title,
                 ui.line(ui.main_button("Close" if self.path else "Discard", self._discard),
                         ui.main_button("Encrypt and save", self._save), homogeneous=True)))
+            span_note = f"{len(self.redacted_spans)} span(s) redacted" if self.redacted_spans else "No spans redacted yet"
+            parts.append(card(
+                ui.label("Forensic Redaction & Custody", "kaeru-section"),
+                ui.label(span_note, "kaeru-soft"),
+                ui.line(ui.main_button("Redact span", self._redact_dialog),
+                        ui.main_button("Export .kcase", self._export_kcase), homogeneous=True)))
         refill(self.bodies["record"], *parts)
+
+    def _redact_dialog(self):
+        if not self.wav:
+            return
+        start_row = Adw.EntryRow(title="Start (ms)")
+        start_row.set_text("0")
+        end_row = Adw.EntryRow(title="End (ms)")
+        end_row.set_text(str(min(500, self.stats.duration_ms if self.stats else 500)))
+        mode_box = ui.chips(("silence", "beep"), "silence", lambda m: setattr(self, "_redact_mode", m))
+        self._redact_mode = "silence"
+        extra = ui.column(start_row, end_row, mode_box, spacing=6)
+
+        def apply():
+            try:
+                s_ms = int(start_row.get_text().strip())
+                e_ms = int(end_row.get_text().strip())
+                new_wav, applied = core.redact_wav_spans(self.wav, [core.RedactSpan(s_ms, e_ms, self._redact_mode)])
+            except (ValueError, TypeError) as exc:
+                return self.say(f"Invalid span: {exc}")
+            if not applied:
+                return self.say("Span outside audio duration")
+            self.wav = new_wav
+            self.stats = core.analyze_wav(new_wav)
+            self.redacted_spans.extend(applied)
+            self._render()
+            self.say(f"Redacted {s_ms}-{e_ms} ms ({self._redact_mode})")
+
+        ui.ask(self, "Redact Audio Span", "Losslessly overwrite PCM16 samples in memory.", "Redact", apply, extra=extra)
+
+    def _export_kcase(self):
+        if not self.wav:
+            return self.say("Open or record a memo first")
+        wav_bytes = self.wav
+        spans = list(self.redacted_spans)
+        pw_row = Adw.PasswordEntryRow(title="Passphrase")
+        pw2_row = Adw.PasswordEntryRow(title="Confirm passphrase")
+        hmac_row = Adw.PasswordEntryRow(title="Optional HMAC seal key")
+        extra = ui.column(pw_row, pw2_row, hmac_row, spacing=6)
+
+        def on_confirm():
+            pw = pw_row.get_text()
+            pw2 = pw2_row.get_text()
+            hmac_key = hmac_row.get_text() or None
+            pw_row.set_text("")
+            pw2_row.set_text("")
+            hmac_row.set_text("")
+            if not pw or pw != pw2:
+                return self.say("Passphrases must match and not be empty")
+
+            def saved(dialog, result):
+                try:
+                    dest = dialog.save_finish(result).get_path()
+                    if not dest:
+                        return
+                    self.say("Encrypting .kcase…")
+                    ui.background(
+                        lambda: core.pack_voice_kcase(dest, wav_bytes, pw, redacted_spans=spans, hmac_key=hmac_key),
+                        lambda res: self.say(f"Exported {Path(dest).name} ({res[1]['capture_sha256'][:12]}…)"),
+                        self.fail,
+                    )
+                except GLib.Error as exc:
+                    if not exc.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                        self.fail(exc)
+
+            Gtk.FileDialog(title="Export Voice .kcase", initial_name="voice-evidence.kcase").save(self, None, saved)
+
+        ui.ask(self, "Export Voice .kcase", "Encrypt WAV + canonical custody receipt (PBKDF2 210k, AES-256-GCM).", "Export", on_confirm, extra=extra)
 
     def _stats_text(self):
         if not self.stats:

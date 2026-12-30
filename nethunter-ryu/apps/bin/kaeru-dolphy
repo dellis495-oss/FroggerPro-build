@@ -22,7 +22,12 @@ BAUDS = ("230400", "115200", "57600", "9600")
 
 class Window(Pages):
     TITLE = "Kaeru Dolphy"
-    PAGES = (("device", "Device", "usb"), ("files", "Files", "file-text"), ("presets", "Presets", "terminal"))
+    PAGES = (
+        ("device", "Device", "usb"),
+        ("files", "Files", "file-text"),
+        ("audit", "Audit", "shield-check"),
+        ("presets", "Presets", "terminal"),
+    )
 
     def __init__(self, app):
         super().__init__(app)
@@ -31,8 +36,14 @@ class Window(Pages):
         self.cmd_text = "device_info"
         self.file_name = ""
         self.file_content = ""
+        self.audit_baseline = None
+        self.audit_current = None
+        self.audit_raw_bytes = b""
+        self.audit_filename = ""
+        self.audit_ducky_report = None
         self._build_device()
         self._build_files()
+        self._build_audit()
         self._build_presets()
         self.refresh_ports()
 
@@ -88,6 +99,151 @@ class Window(Pages):
             ),
             self.file_out,
         )
+
+    def _build_audit(self):
+        self.audit_out = ui.column(spacing=8)
+        self.ducky_out = ui.column(spacing=8)
+        self.audit_status = ui.label("Offline signal auditor, capture diff & static DuckyScript scanner (4 MiB max, zero execution).", "kaeru-soft", wrap=True)
+        self.audit_kcase_pass = entry("Passphrase for .kcase export", secret=True)
+        self.audit_kcase_status = ui.label("", "kaeru-soft", wrap=True)
+
+        sig_over, sig_buf = text_box("Paste .sub, .ir, .nfc, or .rfid capture to audit…", self._on_audit_signal_text)
+        duck_over, duck_buf = text_box("Paste DuckyScript payload (never executed)…", self._on_ducky_audit_text)
+        self.audit_sig_buf = sig_buf
+        self.audit_duck_buf = duck_buf
+
+        refill(
+            self.bodies["audit"],
+            ui.hero(
+                "Hardware Signal Auditor",
+                "Classifies fixed vs rolling protocols, flags weak MIFARE keys, diffs captures, and scans BadUSB scripts offline.",
+                ui.Icon("shield-check", 32, tile=62, tint="teal"),
+            ),
+            card(
+                ui.label("Signal Auditor & Diff", "kaeru-section"),
+                self.audit_status,
+                ui.line(
+                    ui.main_button("Open capture…", self._open_audit_file),
+                    ui.main_button("Save as baseline", self._pin_audit_baseline),
+                ),
+                sig_over,
+                self.audit_out,
+            ),
+            card(
+                ui.label("DuckyScript Static Risk Scanner", "kaeru-section"),
+                duck_over,
+                self.ducky_out,
+            ),
+            card(
+                ui.label("Export Encrypted .kcase", "kaeru-section"),
+                self.audit_kcase_pass,
+                ui.main_button("Export .kcase audit", self._export_audit_kcase),
+                self.audit_kcase_status,
+            ),
+        )
+
+    def _open_audit_file(self):
+        def picked(dialog, result):
+            try:
+                path_s = dialog.open_finish(result).get_path()
+                if not path_s:
+                    return
+                raw = core.read_audit_file_safe(path_s)
+                self.audit_filename = Path(path_s).name
+                self.audit_raw_bytes = raw
+                text = raw.decode("utf-8", errors="replace")
+                if self.audit_filename.lower().endswith((".sub", ".ir", ".nfc", ".rfid")):
+                    self.audit_sig_buf.set_text(text)
+                else:
+                    self.audit_duck_buf.set_text(text)
+            except (GLib.Error, OSError, ValueError) as exc:
+                if not (isinstance(exc, GLib.Error) and exc.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED)):
+                    self.fail(exc)
+
+        Gtk.FileDialog(title="Open capture or DuckyScript").open(self, None, picked)
+
+    def _pin_audit_baseline(self):
+        if self.audit_current is None:
+            return self.say("Audit a signal capture first")
+        self.audit_baseline = self.audit_current
+        self.say("Baseline pinned for diff")
+        self._render_audit_signal()
+
+    def _on_audit_signal_text(self, text):
+        if not text.strip():
+            self.audit_current = None
+            return refill(self.audit_out)
+        self.audit_raw_bytes = text.encode("utf-8")
+        try:
+            self.audit_current = core.audit_signal_capture(self.audit_filename or "capture.sub", text)
+        except ValueError as exc:
+            self.audit_current = None
+            return self.fail(exc)
+        self._render_audit_signal()
+
+    def _render_audit_signal(self):
+        cur = self.audit_current
+        if cur is None:
+            return
+        badge_cls = "good" if cur.security_class == core.CLASS_ROLLING_AUTH else "danger" if cur.weak_keys else "warn"
+        blocks = [
+            card(
+                ui.line(ui.label(cur.summary, "kaeru-section", hexpand=True), ui.badge(cur.security_class, badge_cls)),
+                ui.main_button("Copy fingerprint", lambda: self.copy(cur.signal_fingerprint, secret=True)),
+            ),
+        ]
+        if cur.findings:
+            blocks.append(ui.group("Findings", [ui.row("Note", f, "triangle-alert", red="weak" in f.lower()) for f in cur.findings]))
+        if self.audit_baseline is not None and self.audit_baseline is not cur:
+            diff = core.diff_signals(self.audit_baseline, cur)
+            diff_rows = [ui.row(it.category, it.detail, "activity", red=it.category in ("SECURITY_DOWNGRADE", "WEAK_KEY_ADDED")) for it in diff.items]
+            blocks.append(ui.group("Diff vs Baseline", diff_rows or [ui.row("Identical", "No protocol/key/timing drift", "check")]))
+        refill(self.audit_out, *blocks)
+
+    def _on_ducky_audit_text(self, text):
+        if not text.strip():
+            self.audit_ducky_report = None
+            return refill(self.ducky_out)
+        self.audit_raw_bytes = text.encode("utf-8")
+        try:
+            rep = core.audit_ducky_script(text)
+        except ValueError as exc:
+            return self.fail(exc)
+        self.audit_ducky_report = rep
+        bcls = "danger" if rep.level in ("HIGH", "CRITICAL") else "warn" if rep.level == "MEDIUM" else "good"
+        rows = [ui.row(f"L{f.line} {f.rule} (+{f.weight})", f.detail, "triangle-alert", red=f.weight >= 35) for f in rep.findings]
+        refill(
+            self.ducky_out,
+            card(ui.line(ui.label(f"Risk: {rep.level} ({rep.score}/100) · {rep.command_count} ops", "kaeru-section", hexpand=True), ui.badge(rep.level, bcls))),
+            ui.group("Static Risk Findings", rows or [ui.row("Clean", "No dangerous BadUSB patterns detected", "check")]),
+        )
+
+    def _export_audit_kcase(self):
+        pw = self.audit_kcase_pass.get_text()
+        if not pw:
+            return self.say("Enter a passphrase for .kcase export")
+        if self.audit_current is not None:
+            audit_dict = self.audit_current.to_dict()
+            fname = self.audit_filename or f"signal.{self.audit_current.kind}"
+        elif self.audit_ducky_report is not None:
+            audit_dict = self.audit_ducky_report.to_dict()
+            fname = self.audit_filename or "payload.txt"
+        else:
+            return self.say("Run a signal or DuckyScript audit first")
+        raw = self.audit_raw_bytes
+        self.audit_kcase_pass.set_text("")
+        out_dir = Path.home() / "Documents" / "KaeruDolphy"
+        out_path = out_dir / f"dolphy-audit-{int(__import__('time').time())}.kcase"
+        self.audit_kcase_status.set_label("Encrypting .kcase bundle…")
+
+        def work():
+            return core.export_dolphy_audit_kcase(fname, raw, audit_dict, out_path, pw)
+
+        def done(saved):
+            self.audit_kcase_status.set_label(f"Saved encrypted bundle: {saved}")
+            self.say("Exported .kcase audit")
+
+        ui.background(work, done, self.fail)
 
     def _build_presets(self):
         rows = [

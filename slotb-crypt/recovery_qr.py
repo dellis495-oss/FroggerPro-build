@@ -14,9 +14,16 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+from pathlib import Path
 import re
 import sys
+from typing import Sequence
 from urllib.parse import parse_qs, urlencode, urlsplit
+
+_APPS_LIB = Path(__file__).resolve().parents[1] / "nethunter-ryu" / "apps" / "lib"
+if str(_APPS_LIB) not in sys.path:
+    sys.path.insert(0, str(_APPS_LIB))
+import kaeru_shamir  # noqa: E402
 
 SCHEME = "ryu-luks-recovery"
 VERSION = "v1"
@@ -108,6 +115,42 @@ def parse_recovery_uri(uri: str) -> dict:
     }
 
 
+def split_recovery_uri(uri: str, threshold: int, total: int) -> list[str]:
+    """Validate a recovery URI and split it into M-of-N `KSS1` Shamir shares."""
+    parsed = parse_recovery_uri(uri)
+    raw = bytearray(uri.strip().encode("utf-8"))
+    try:
+        shares = kaeru_shamir.split(bytes(raw), threshold, total)
+        return [s.encode() if hasattr(s, "set_id") else s for s in shares]
+    except kaeru_shamir.ShamirError as exc:
+        raise RecoveryQrError(str(exc)) from exc
+    finally:
+        for i in range(len(raw)):
+            raw[i] = 0
+        parsed["key_bytes"] = b""
+
+
+def reconstruct_recovery_uri(shares: Sequence[str]) -> dict:
+    """Recombine `KSS1` Shamir shares and verify the resulting recovery URI fail-closed."""
+    clean = [s.strip() for s in shares if isinstance(s, str) and s.strip()]
+    if not clean:
+        raise RecoveryQrError("no shares provided")
+    raw_buf: bytearray | None = None
+    try:
+        raw = kaeru_shamir.combine(clean)
+        raw_buf = bytearray(raw)
+        uri = raw_buf.decode("utf-8")
+        info = parse_recovery_uri(uri)
+        info["uri"] = uri
+        return info
+    except (kaeru_shamir.ShamirError, UnicodeDecodeError) as exc:
+        raise RecoveryQrError(f"cannot reconstruct recovery URI: {exc}") from exc
+    finally:
+        if raw_buf is not None:
+            for i in range(len(raw_buf)):
+                raw_buf[i] = 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -116,6 +159,11 @@ def main(argv=None) -> int:
     gen.add_argument("--slot", required=True, type=int)
     gen.add_argument("--hex-stdin", action="store_true", help="Interpret stdin as hex-encoded key bytes")
     sub.add_parser("verify", help="Read recovery URI from stdin and validate its CRC and structure")
+    sp = sub.add_parser("split", help="Split recovery URI from stdin into M-of-N KSS1 Shamir shares")
+    sp.add_argument("--threshold", required=True, type=int)
+    sp.add_argument("--total", required=True, type=int)
+    rc = sub.add_parser("reconstruct", help="Reconstruct & verify recovery URI from KSS1 shares on stdin")
+    rc.add_argument("--print-uri", action="store_true", help="Print reconstructed URI to stdout (sensitive!)")
     args = parser.parse_args(argv)
 
     try:
@@ -124,6 +172,18 @@ def main(argv=None) -> int:
             if args.hex_stdin:
                 raw = bytes.fromhex(raw.decode("ascii").strip())
             print(encode_recovery_uri(args.target, args.slot, raw))
+            return 0
+        if args.cmd == "split":
+            uri = sys.stdin.read().strip()
+            for s in split_recovery_uri(uri, args.threshold, args.total):
+                print(s)
+            return 0
+        if args.cmd == "reconstruct":
+            info = reconstruct_recovery_uri(sys.stdin.read().splitlines())
+            if args.print_uri:
+                print(info["uri"])
+            else:
+                print(f"OK target={info['target']} slot={info['slot']} key_bytes={len(info['key_bytes'])} crc={info['crc']} sensitive=true")
             return 0
         uri = sys.stdin.read().strip()
         info = parse_recovery_uri(uri)
