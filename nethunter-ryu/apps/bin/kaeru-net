@@ -292,12 +292,47 @@ class Window(Pages):
         )
 
     def _build_export(self):
+        self.pcap_status = ui.label("Pick a local .pcap or .pcapng file (max 16 MiB) for offline leak inspection.", "kaeru-soft", wrap=True)
+        self.pcap_report_out = value_text("")
+        self.last_leak_report = None
+
+        def pick_pcap():
+            def picked(dialog, result):
+                try:
+                    path = Path(dialog.open_finish(result).get_path())
+                except GLib.Error:
+                    return
+                try:
+                    rep = core.inspect_pcap_file(path)
+                except core.PcapParseError as exc:
+                    return self.fail(exc)
+                self.last_leak_report = rep
+                lines = [
+                    f"Format: {rep.format.upper()} · Packets: {rep.packet_count} ({rep.parsed_ip_packets} IP)",
+                    f"Leak Risk: {rep.level} ({rep.score}/100)",
+                    f"DNS queries ({len(rep.dns_queries)}): {', '.join(rep.dns_queries[:8]) or 'none'}",
+                    f"HTTP cleartext ({len(rep.http_requests)}): {len(rep.http_requests)}",
+                    f"Cleartext ports: {', '.join(rep.cleartext_ports) or 'none'}",
+                    f"Non-Tor public IPs: {len(rep.non_tor_destinations)}",
+                ]
+                self.pcap_report_out.set_label("\n".join(lines))
+                self.pcap_status.set_label(f"Inspected {path.name} — {rep.level} risk ({rep.score}/100)")
+
+            Gtk.FileDialog(title="Select PCAP / PCAPNG capture").open(self, None, picked)
+
         refill(
             self.bodies["export"],
             ui.hero(
-                "Export flow snapshot",
-                "Saves the socket list as JSON, and as a PCAP file that Wireshark can open. Its packets are rebuilt from the list: it is not captured traffic.",
+                "Export & Leak Inspector",
+                "Saves the socket list as JSON + rebuilt PCAP, or inspects an existing .pcap/.pcapng file offline for DNS & cleartext leaks.",
                 ui.Icon("download", 34, tile=64, tint="green"),
+            ),
+            card(
+                ui.label("Offline PCAP / PCAPNG Leak Inspector", "kaeru-section"),
+                ui.main_button("Inspect capture file", pick_pcap),
+                self.pcap_status,
+                self.pcap_report_out,
+                ui.main_button("Copy leak summary", lambda: self.copy(self.pcap_report_out.get_label(), secret=True)),
             ),
             card(
                 ui.label("ryu_shared Export", "kaeru-section"),

@@ -48,7 +48,7 @@ class Window(Pages):
 
     def _render_status(self):
         rep = self.doctor_report
-        badge_kind = "good" if (rep and rep.status == "ok") else ("warn" if not rep or rep.status == "warn" else "warn")
+        badge_kind = "good" if (rep and rep.status == "ok") else "warn"
         badge_text = rep.status.upper() if rep else "CHECKING"
         hero_sub = rep.summary if rep else "Running kaeru-doctor boot integrity audit…"
         doc_rows = [
@@ -236,9 +236,67 @@ class Window(Pages):
                 suffix=ui.icon_button("trash-2", f"Remove {it['name']}", lambda n=it["name"]: self._drop_handoff(n)),
             )
             rows.append(row)
+        bridge_state = {"slot": "default", "ttl": "300", "once": True, "text": ""}
+        slot_e = entry("Slot name (default)", lambda t: bridge_state.__setitem__("slot", t.strip() or "default"))
+        slot_e.set_text("default")
+        ttl_e = entry("TTL seconds (1-3600)", lambda t: bridge_state.__setitem__("ttl", t.strip()))
+        ttl_e.set_text("300")
+        clip_e = entry("Secret snippet (sent via stdin)", lambda t: bridge_state.__setitem__("text", t), secret=True)
+
+        def do_clip_put():
+            if not bridge_state["ttl"].isdigit():
+                return self.say("TTL must be a number (1-3600)")
+            payload = bridge_state["text"]
+            slot = bridge_state["slot"]
+            ttl = int(bridge_state["ttl"])
+            once = bridge_state["once"]
+            clip_e.set_text("")
+            bridge_state["text"] = ""
+            ui.background(
+                lambda: core.clip_put(payload, slot=slot, ttl=ttl, once=once, origin="linux"),
+                lambda res: self.say(f"Stored in clip slot '{res['slot']}' ({res['ttl']}s)"),
+                self.fail,
+            )
+
+        def do_clip_get():
+            slot = bridge_state["slot"]
+            once = bridge_state["once"]
+
+            def done(res):
+                self.copy(res["content"], secret=True)
+                self.say(f"Fetched slot '{res['slot']}' to clipboard (clears in 45s)")
+
+            ui.background(lambda: core.clip_get(slot, once=once), done, self.fail)
+
+        def do_clip_clear():
+            slot = bridge_state["slot"]
+            ui.background(
+                lambda: core.clip_clear(slot),
+                lambda res: self.say(f"Cleared clip slot '{res['slot']}'"),
+                self.fail,
+            )
+
+        has_shared = bool(core.find_ryu_shared_bin())
         refill(
             self.bodies["handoff"],
             ui.hero("Handoff Queue", f"{core.DEFAULT_HANDOFF_DIR} · {len(items)} item(s)", ui.Icon("files", 34, tile=64, tint="violet")),
+            card(
+                ui.line(
+                    ui.label("Ephemeral clipboard bridge", "kaeru-section"),
+                    ui.badge("Ready" if has_shared else "No ryu-shared.sh", "good" if has_shared else "warn"),
+                ),
+                ui.label("HMAC-authenticated, TTL-bounded cross-OS snippets via stdin.", "kaeru-soft", wrap=True),
+                slot_e,
+                ttl_e,
+                ui.chips(("Burn on read", "Reusable"), "Burn on read", lambda c: bridge_state.__setitem__("once", c == "Burn on read")),
+                clip_e,
+                ui.line(
+                    ui.main_button("Send clip", do_clip_put),
+                    ui.main_button("Fetch (45s)", do_clip_get),
+                    ui.main_button("Clear", do_clip_clear, red=True),
+                    homogeneous=True,
+                ),
+            ),
             ui.main_button("Refresh queue", self._render_handoff),
             ui.group("Queued transfers", rows or [ui.row("Queue empty", icon="check")]),
         )

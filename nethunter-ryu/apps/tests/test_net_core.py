@@ -267,3 +267,104 @@ def test_rogue_ap_and_profile_audit():
     )
     assert report.status == "FAIL"
     assert report.score < 50
+
+
+def _build_dns_query(domain: str) -> bytes:
+    hdr = struct.pack(">HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0)
+    q = b"".join(bytes([len(p)]) + p.encode("ascii") for p in domain.split(".")) + b"\x00"
+    return hdr + q + struct.pack(">HH", 1, 1)
+
+
+def _ipv4_udp(src: str, dst: str, sport: int, dport: int, payload: bytes) -> bytes:
+    import ipaddress
+    udp = struct.pack(">HHHH", sport, dport, 8 + len(payload), 0) + payload
+    ip = struct.pack(
+        "!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0,
+        ipaddress.IPv4Address(src).packed, ipaddress.IPv4Address(dst).packed,
+    )
+    return ip + udp
+
+
+def _ipv4_tcp(src: str, dst: str, sport: int, dport: int, payload: bytes) -> bytes:
+    import ipaddress
+    tcp = struct.pack("!HHLLBBHHH", sport, dport, 1, 1, 0x50, 0x18, 4096, 0, 0) + payload
+    ip = struct.pack(
+        "!BBHHHBBH4s4s", 0x45, 0, 20 + len(tcp), 0, 0, 64, 6, 0,
+        ipaddress.IPv4Address(src).packed, ipaddress.IPv4Address(dst).packed,
+    )
+    return ip + tcp
+
+
+def _pack_pcap(pkts: list[bytes], *, endian: str = "<", linktype: int = 101) -> bytes:
+    magic = b"\xd4\xc3\xb2\xa1" if endian == "<" else b"\xa1\xb2\xc3\xd4"
+    out = [magic, struct.pack(endian + "HHIIII", 2, 4, 0, 0, 65535, linktype)]
+    for p in pkts:
+        out.append(struct.pack(endian + "IIII", 1700000000, 0, len(p), len(p)))
+        out.append(p)
+    return b"".join(out)
+
+
+def _pack_pcapng(pkts: list[bytes], *, linktype: int = 101) -> bytes:
+    # SHB (LE)
+    shb_body = b"\x4d\x3c\x2b\x1a" + struct.pack("<HHq", 1, 0, -1)
+    shb = struct.pack("<II", 0x0A0D0D0A, 12 + len(shb_body)) + shb_body + struct.pack("<I", 12 + len(shb_body))
+    # IDB
+    idb_body = struct.pack("<HHI", linktype, 0, 65535)
+    idb = struct.pack("<II", 0x00000001, 12 + len(idb_body)) + idb_body + struct.pack("<I", 12 + len(idb_body))
+    blocks = [shb, idb]
+    for p in pkts:
+        pad = (4 - (len(p) % 4)) % 4
+        epb_body = struct.pack("<IIIII", 0, 0, 0, len(p), len(p)) + p + (b"\x00" * pad)
+        tlen = 12 + len(epb_body)
+        blocks.append(struct.pack("<II", 0x00000006, tlen) + epb_body + struct.pack("<I", tlen))
+    return b"".join(blocks)
+
+
+def test_pcap_le_be_and_pcapng_leak_inspector(tmp_path):
+    dns_pkt = _ipv4_udp("192.168.1.5", "8.8.8.8", 50000, 53, _build_dns_query("tracker.example.org"))
+    http_pkt = _ipv4_tcp(
+        "192.168.1.5", "93.184.216.34", 50001, 80,
+        b"GET /beacon HTTP/1.1\r\nHost: example.org\r\nAuthorization: Bearer SECRET123\r\n\r\n",
+    )
+    ftp_pkt = _ipv4_tcp("192.168.1.5", "198.51.100.10", 50002, 21, b"USER test\r\n")
+    tor_pkt = _ipv4_tcp("127.0.0.1", "127.0.0.1", 50003, 9050, b"\x05\x01\x00")
+
+    for endian in ("<", ">"):
+        pcap = _pack_pcap([dns_pkt, http_pkt, ftp_pkt, tor_pkt], endian=endian, linktype=101)
+        rep = net.inspect_pcap_leaks(pcap)
+        assert rep.format == "pcap"
+        assert rep.packet_count == 4 and rep.parsed_ip_packets == 4
+        assert "tracker.example.org" in rep.dns_queries
+        assert any("example.org GET /beacon" in r for r in rep.http_requests)
+        assert "SECRET123" not in str(rep.to_dict())
+        assert "FTP" in rep.cleartext_ports and "HTTP" in rep.cleartext_ports
+        assert rep.level == "HIGH" and rep.score >= 60
+
+    # Ethernet-wrapped PCAPNG
+    eth_dns = b"\x00" * 12 + b"\x08\x00" + dns_pkt
+    pcapng = _pack_pcapng([eth_dns], linktype=1)
+    rep_ng = net.inspect_pcap_leaks(pcapng)
+    assert rep_ng.format == "pcapng"
+    assert "tracker.example.org" in rep_ng.dns_queries
+    assert rep_ng.score >= 25
+
+    # Clean encrypted TLS to allowlisted IP -> LOW risk
+    clean_tls = _ipv4_tcp("192.168.1.5", "198.51.100.5", 50010, 443, b"\x16\x03\x01\x00\x05hello")
+    rep_clean = net.inspect_pcap_leaks(_pack_pcap([clean_tls]), allowlist_ips=["198.51.100.5"])
+    assert rep_clean.score == 0 and rep_clean.level == "LOW"
+
+    # Fail-closed on empty, corrupt, truncated, oversized
+    for bad in (b"", b"NOTPCAP12345678901234567890", _pack_pcap([dns_pkt])[:-5]):
+        with pytest.raises(net.PcapParseError):
+            net.inspect_pcap_leaks(bad)
+    with pytest.raises(net.PcapParseError, match="maximum"):
+        net.inspect_pcap_leaks(b"\x00" * (net.MAX_PCAP_BYTES + 1))
+
+    # File helper refuses symlinks
+    real_f = tmp_path / "cap.pcap"
+    real_f.write_bytes(_pack_pcap([clean_tls]))
+    assert net.inspect_pcap_file(real_f).level == "LOW"
+    sym_f = tmp_path / "sym.pcap"
+    sym_f.symlink_to(real_f)
+    with pytest.raises(net.PcapParseError, match="regular file"):
+        net.inspect_pcap_file(sym_f)

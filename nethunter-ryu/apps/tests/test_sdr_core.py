@@ -200,6 +200,9 @@ def test_rf_burst_detector_detects_spike_and_floor_jump():
     summary = det.summary()
     assert summary["event_count"] >= 2
     assert summary["frames_analyzed"] == 6
+    tl_events = det.to_timeline_events()
+    assert len(tl_events) == summary["event_count"]
+    assert all("timestamp_utc" in e and "delta_db" in e for e in tl_events)
 
 
 def test_export_capture_kcase_roundtrip_and_tamper(tmp_path):

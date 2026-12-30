@@ -681,3 +681,55 @@ def save_airgap_payload(payload, dest_dir: str | Path) -> Path:
         return qs.write_received_payload(payload, dest_dir)
     except qs.QrStreamError as exc:
         raise DropError(str(exc)) from exc
+
+
+def encode_airgap_archive(
+    file_paths: list[str | Path] | tuple[str | Path, ...],
+    *,
+    passphrase: str | None = None,
+    chunk_bytes: int | None = None,
+    transfer_id: str | None = None,
+) -> list[str]:
+    """Pack multiple regular non-symlink files into a KQA1 archive and encode as KQR1 frames."""
+    qs = _qr_stream_mod()
+    entries: list[tuple[str, bytes]] = []
+    total = 0
+    for fp in file_paths:
+        src = Path(fp)
+        if src.is_symlink() or not src.is_file():
+            raise DropError(f"Not a regular file: {src}")
+        size = src.stat().st_size
+        total += size
+        if total > qs.MAX_PAYLOAD_BYTES:
+            raise DropError(f"Archive exceeds {qs.MAX_PAYLOAD_BYTES // 1024} KiB air-gap limit")
+        entries.append((qs.sanitize_filename(src.name), src.read_bytes()))
+    try:
+        return qs.encode_archive_stream(
+            entries,
+            chunk_bytes=qs.DEFAULT_CHUNK_BYTES if chunk_bytes is None else chunk_bytes,
+            transfer_id=transfer_id,
+            passphrase=passphrase or None,
+        )
+    except qs.QrStreamError as exc:
+        raise DropError(str(exc)) from exc
+
+
+def decode_airgap_archive(
+    frames: list[str] | tuple[str, ...],
+    passphrase: str | None = None,
+):
+    """Reassemble and verify a KQA1 multi-file archive from KQR1 frames."""
+    qs = _qr_stream_mod()
+    try:
+        return qs.decode_archive_stream(list(frames), passphrase=passphrase or None)
+    except qs.QrStreamError as exc:
+        raise DropError(str(exc)) from exc
+
+
+def save_airgap_archive(entries, dest_dir: str | Path) -> list[Path]:
+    """Safely extract verified KQA1 archive entries into `dest_dir`."""
+    qs = _qr_stream_mod()
+    try:
+        return qs.write_archive_entries(entries, dest_dir)
+    except qs.QrStreamError as exc:
+        raise DropError(str(exc)) from exc

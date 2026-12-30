@@ -94,6 +94,62 @@ class ControlCoreTests(unittest.TestCase):
             self.assertTrue(ctrl.remove_handoff_item("bundle.kcase", root))
             self.assertFalse(good.exists())
 
+    def test_clip_bridge_stdin_and_validation(self):
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.validate_clip_slot("../bad")
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.validate_clip_slot(".hidden")
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.clip_put("secret", ttl=0, which=lambda _: "/usr/sbin/ryu-shared.sh")
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.clip_put("a" * (ctrl.CLIP_MAX_BYTES + 1), which=lambda _: "/usr/sbin/ryu-shared.sh")
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.clip_put("secret", which=lambda _: None)
+
+        seen_put = []
+
+        def stdin_runner(argv, input_data, timeout=15.0):
+            seen_put.append((argv, input_data))
+            return 0, "ok\n", ""
+
+        res = ctrl.clip_put(
+            "top-secret-token",
+            slot="ops-1",
+            ttl=120,
+            once=True,
+            label="token",
+            stdin_runner=stdin_runner,
+            which=lambda c: "/usr/sbin/ryu-shared.sh" if "ryu-shared" in c else None,
+        )
+        self.assertEqual(res["slot"], "ops-1")
+        self.assertEqual(res["once"], True)
+        argv, stdin_data = seen_put[0]
+        self.assertEqual(stdin_data, "top-secret-token")
+        # Secret must NEVER appear in argv.
+        self.assertFalse(any("top-secret-token" in arg for arg in argv))
+        self.assertIn("--once", argv)
+
+        got = ctrl.clip_get(
+            "ops-1",
+            once=True,
+            runner=lambda a, timeout=15.0: (0, "top-secret-token\n", ""),
+            which=lambda c: "/usr/sbin/ryu-shared.sh" if "ryu-shared" in c else None,
+        )
+        self.assertEqual(got["content"], "top-secret-token")
+        self.assertTrue(got["sensitive"])
+
+        cleared = ctrl.clip_clear(
+            "ops-1",
+            runner=lambda a, timeout=15.0: (0, "cleared\n", ""),
+            which=lambda c: "/usr/sbin/ryu-shared.sh" if "ryu-shared" in c else None,
+        )
+        self.assertTrue(cleared["cleared"])
+
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.clip_get("ops-1", which=lambda _: None)
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.clip_clear("ops-1", which=lambda _: None)
+
     def test_switch_to_android_requires_confirm(self):
         with self.assertRaises(ctrl.ControlError):
             ctrl.trigger_switch_to_android(confirmed=False)

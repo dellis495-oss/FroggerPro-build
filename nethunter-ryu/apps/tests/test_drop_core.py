@@ -264,3 +264,24 @@ def test_airgap_kqr1_file_roundtrip(tmp_path):
     assert verified.encrypted
     saved = drop.save_airgap_payload(verified, tmp_path / "out")
     assert saved.read_bytes() == payload
+
+
+def test_airgap_kqa1_multi_file_roundtrip(tmp_path):
+    f1 = tmp_path / "one.txt"
+    f2 = tmp_path / "two.bin"
+    f1.write_text("first air-gap file\n", encoding="utf-8")
+    f2.write_bytes(bytes(range(0, 64)))
+    frames = drop.encode_airgap_archive([f1, f2], passphrase="multi-file-passphrase", chunk_bytes=128)
+    assert len(frames) >= 2
+    with pytest.raises(drop.DropError):
+        drop.decode_airgap_archive(frames)
+    entries = drop.decode_airgap_archive(list(reversed(frames)), passphrase="multi-file-passphrase")
+    assert [e.name for e in entries] == ["one.txt", "two.bin"]
+    paths = drop.save_airgap_archive(entries, tmp_path / "extracted")
+    assert paths[0].read_text(encoding="utf-8") == "first air-gap file\n"
+    assert paths[1].read_bytes() == bytes(range(0, 64))
+
+    sym = tmp_path / "link.txt"
+    sym.symlink_to(f1)
+    with pytest.raises(drop.DropError, match="regular file"):
+        drop.encode_airgap_archive([sym])

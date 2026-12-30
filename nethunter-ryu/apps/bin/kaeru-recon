@@ -387,8 +387,14 @@ class Window(Pages):
 
     def _render_diff(self):
         report = self.last_report or self.watcher.observe(self.aps, self.ble)
+        timeline = core.correlate_incidents(report)
+        tl_badge_kind = "danger" if timeline.composite_level in ("HIGH", "CRITICAL") else "warn" if timeline.composite_level == "MEDIUM" else "good"
         sections = [
             ui.group("Tactical anomaly watch", [
+                ui.row("Incident timeline",
+                       f"{timeline.composite_level} ({timeline.composite_score}/100) · {len(timeline.clusters)} cluster(s) · Glyph: {timeline.recommended_glyph}",
+                       "shield-check",
+                       suffix=ui.badge(str(timeline.composite_score), tl_badge_kind)),
                 ui.row("Evil twin / downgrades", f"{len(report.evil_twins)} flagged", "triangle-alert",
                        suffix=ui.badge(str(len(report.evil_twins)), "danger" if report.evil_twins else "good")),
                 ui.row("Encryption downgrades", f"{len(report.downgrades)} detected", "lock-open",

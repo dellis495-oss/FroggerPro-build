@@ -404,10 +404,11 @@ class Window(Adw.ApplicationWindow):
                 ok, buf = pixbuf.save_to_bufferv("jpeg", ["quality"], ["93"])
                 if not ok:
                     raise core.CameraError("JPEG encoding failed")
-                clean_jpg = core.strip_jpeg_metadata(bytes(buf))
-                meta = core.inspect_jpeg_metadata(clean_jpg)
-                if not meta["exif_scrubbed"]:
-                    raise core.CameraError("EXIF scrub verification failed")
+                raw_jpg = bytes(buf)
+                clean_jpg = core.strip_jpeg_metadata(raw_jpg)
+                diff = core.privacy_scrub_diff(raw_jpg, clean_jpg)
+                if diff["verdict"] != "CLEAN":
+                    raise core.CameraError("EXIF/privacy scrub verification failed")
                 jpg_fd = os.open(path, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
                 with os.fdopen(jpg_fd, "wb") as jfh:
                     jfh.write(clean_jpg)
@@ -427,7 +428,7 @@ class Window(Adw.ApplicationWindow):
                     os.fsync(fh.fileno())
                 self.last_photo_bytes = clean_jpg
                 self.last_receipt = receipt
-                GLib.idle_add(self.forensic_saved, receipt)
+                GLib.idle_add(self.forensic_saved, receipt, diff)
             else:
                 pixbuf.savev(str(path), "jpeg", ["quality"], ["93"])
             small = pixbuf.scale_simple(108, max(1, 108 * h // w), GdkPixbuf.InterpType.BILINEAR)
@@ -443,10 +444,16 @@ class Window(Adw.ApplicationWindow):
         self.forensic_mode = btn.get_active()
         self.tell("Forensic Mode ON" if self.forensic_mode else None)
 
-    def forensic_saved(self, receipt):
+    def forensic_saved(self, receipt, diff=None):
         self.export_kcase_btn.set_sensitive(True)
         short_hash = receipt["capture_sha256"][:12]
-        self.say(f"Forensic receipt saved ({short_hash}…, EXIF clean)")
+        if diff and diff.get("gps_tag_removed"):
+            status = "EXIF+GPS stripped"
+        elif diff and diff.get("removed_segments"):
+            status = f"{len(diff['removed_segments'])} meta seg(s) stripped"
+        else:
+            status = "privacy clean"
+        self.say(f"Forensic receipt saved ({short_hash}…, {status})")
         return False
 
     def export_forensic_kcase(self):

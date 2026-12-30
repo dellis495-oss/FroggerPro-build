@@ -265,6 +265,8 @@ class Window(Pages):
         def save():
             with self.save_lock:
                 if open_res is not None and open_res.has_dual_slots:
+                    if self.vault_path.is_symlink():
+                        raise ValueError("Refusing symlink vault path")
                     blob = self.vault_path.read_bytes()
                     hmac_buf = None
                     try:
@@ -438,6 +440,7 @@ class Window(Pages):
                                 hdr = yk.YubiKeyHeader.from_dict(yk_hdr)
                                 hmac_buf = yk.challenge_response(hdr.slot, hdr.challenge_hex, serial=hdr.serial or None)
                             if open_res is not None and open_res.has_dual_slots:
+                                ksync.refuse_symlink(self.vault_path)
                                 blob = core.update_dual_slot_vault(self.vault_path.read_bytes(), open_res, snap, local_pw, hmac_response=hmac_buf)
                             else:
                                 hdr = yk.YubiKeyHeader.from_dict(yk_hdr)
@@ -508,11 +511,29 @@ class Window(Pages):
                 self.say("Vault bound to YubiKey (KPV2)")
                 self._render_tools()
 
-            ui.background(work, done, self.fail)
+            if self.open_result is not None and self.open_result.has_dual_slots:
+                ui.ask(
+                    dlg,
+                    "Replace dual-slot vault?",
+                    "Binding a single-slot KPV2 envelope will replace the existing dual-slot container. Re-add your decoy slot afterward if needed.",
+                    "Bind KPV2",
+                    lambda: ui.background(work, done, self.fail),
+                    red=True,
+                )
+            else:
+                ui.background(work, done, self.fail)
 
+        dual_warn = []
+        if self.open_result is not None and self.open_result.has_dual_slots:
+            dual_warn.append(ui.label(
+                "Warning: binding single-slot KPV2 replaces the current dual-slot vault.",
+                "warning",
+                wrap=True,
+            ))
         dlg = ui.sheet(
             "Bind YubiKey (KPV2)",
             card(
+                *dual_warn,
                 ui.label(
                     f"Detected: {', '.join(serials) if serials else 'none (insert key before binding)'}",
                     "kaeru-soft",

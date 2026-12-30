@@ -232,6 +232,37 @@ class ReconCoreTests(unittest.TestCase):
             with self.assertRaises(cb.CasebookError):
                 core.export_anomalies_kcase(link, rep, "correct-horse", iterations=1000)
 
+    def test_incident_timeline_correlation_and_kcase(self):
+        import kaeru_casebook as cb
+
+        rep = core.AnomalyReport(
+            generated_utc="2026-12-30T16:00:00Z",
+            site="alpha",
+            evil_twins=[{"ssid": "Corp", "bssid": "FF:00:00:00:00:01", "reason": "Evil twin"}],
+            downgrades=[],
+            hidden_aps=[],
+            rogue_aps=[],
+            persistent_trackers=[{"key": "fp:t1", "names": ["Tag1"], "last_seen": "2026-12-30T16:00:45Z", "reason": "3 windows"}],
+            window_count=3,
+        )
+        rf_events = [
+            {"timestamp_utc": "2026-12-30T16:01:10Z", "kind": "burst_spike", "band": "ISM 433.92", "delta_db": 24.0, "freq_hz": 433920000, "power_db": -40.0},
+            {"timestamp_utc": "2026-12-30T16:10:00Z", "kind": "floor_jump", "band": "ISM 915", "delta_db": 12.0, "freq_hz": 915000000, "power_db": -60.0},
+        ]
+        tl = core.correlate_incidents(rep, rf_events, window_sec=120.0)
+        self.assertEqual(tl.total_events, 4)
+        self.assertEqual(len(tl.clusters), 2)
+        self.assertEqual(tl.multi_class_hits, 1)
+        self.assertEqual(tl.composite_level, "CRITICAL")
+        self.assertEqual(tl.recommended_glyph, "EVIL_TWIN")
+        self.assertEqual(tl.clusters[0].signal_classes, ["ble", "rf", "wifi"])
+        self.assertEqual(tl.clusters[1].recommended_glyph, "RF_ANOMALY")
+
+        blob = core.export_timeline_kcase_bytes(tl, "tl-pass", iterations=1000)
+        manifest, files = cb.unpack_casebook_bytes(blob, "tl-pass", iterations=1000)
+        self.assertEqual(manifest["items"][0]["kind"], "recon_baseline")
+        self.assertIn("recon/timeline.json", files)
+
 
 if __name__ == "__main__":
     unittest.main()

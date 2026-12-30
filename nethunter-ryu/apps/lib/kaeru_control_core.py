@@ -29,7 +29,13 @@ import kaeru_yubikey as yk
 DEFAULT_HANDOFF_DIR = Path("/mnt/ryu-shared/handoff")
 DEFAULT_DOCTOR_BIN = "kaeru-doctor.sh"
 DEFAULT_GADGET_BIN = "kaeru-usb-gadget.sh"
+DEFAULT_RYU_SHARED_BINS = ("ryu-shared.sh", "ryu-shared", "/usr/local/sbin/ryu-shared.sh", "/system_ext/bin/ryu-shared.sh")
 DEFAULT_SWITCH_BINS = ("ryu-switch-android", "kaeru-switch-android", "switch-to-android")
+CLIP_MAX_BYTES = 65536
+CLIP_MIN_TTL = 1
+CLIP_MAX_TTL = 3600
+_CLIP_SLOT_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+_CLIP_LABEL_RE = re.compile(r"^[A-Za-z0-9 ._-]{0,48}$")
 
 MANAGED_SERVICES: tuple[tuple[str, str], ...] = (
     ("tor", "Tor anonymity daemon"),
@@ -321,6 +327,127 @@ def remove_handoff_item(name: str, handoff_dir: Path | str = DEFAULT_HANDOFF_DIR
         return False
     target.unlink()
     return True
+
+
+def _default_stdin_runner(argv: list[str], input_data: str, timeout: float = 15.0) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            argv,
+            input=input_data,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.returncode, proc.stdout, proc.stderr
+    except FileNotFoundError as exc:
+        raise ControlError(f"Command not found: {argv[0]}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ControlError(f"Timed out running {argv[0]}") from exc
+    except OSError as exc:
+        raise ControlError(f"Failed to run {argv[0]}: {exc}") from exc
+
+
+# ---------------------------------------------------------------- ephemeral clipboard bridge
+
+def validate_clip_slot(slot: str) -> str:
+    clean = (slot or "default").strip()
+    if not _CLIP_SLOT_RE.fullmatch(clean):
+        raise ControlError("Clipboard slot must be 1-32 chars [A-Za-z0-9_-]")
+    return clean
+
+
+def find_ryu_shared_bin(which=shutil.which) -> str | None:
+    for cand in DEFAULT_RYU_SHARED_BINS:
+        if os.path.isabs(cand):
+            if os.access(cand, os.X_OK):
+                return cand
+        else:
+            found = which(cand)
+            if found:
+                return found
+    return None
+
+
+def clip_put(
+    content: str,
+    *,
+    slot: str = "default",
+    ttl: int = 300,
+    once: bool = False,
+    origin: str = "linux",
+    label: str = "",
+    stdin_runner=_default_stdin_runner,
+    which=shutil.which,
+) -> dict[str, Any]:
+    """Store an authenticated, TTL-bounded snippet via ``ryu-shared.sh clip-put`` (stdin only)."""
+    clean_slot = validate_clip_slot(slot)
+    if not isinstance(ttl, int) or isinstance(ttl, bool) or not (CLIP_MIN_TTL <= ttl <= CLIP_MAX_TTL):
+        raise ControlError(f"Clipboard TTL must be between {CLIP_MIN_TTL} and {CLIP_MAX_TTL} seconds")
+    if origin not in ("android", "linux"):
+        raise ControlError("Origin must be android or linux")
+    clean_label = (label or "").strip()
+    if not _CLIP_LABEL_RE.fullmatch(clean_label):
+        raise ControlError("Clipboard label contains unsupported characters")
+    encoded = (content or "").encode("utf-8")
+    if not encoded:
+        raise ControlError("Clipboard content must not be empty")
+    if len(encoded) > CLIP_MAX_BYTES:
+        raise ControlError(f"Clipboard content exceeds {CLIP_MAX_BYTES} bytes")
+    exe = find_ryu_shared_bin(which)
+    if not exe:
+        raise ControlError("ryu-shared.sh is not installed on this host")
+    argv = [exe, "clip-put", "--slot", clean_slot, "--ttl", str(ttl), "--origin", origin]
+    if once:
+        argv.append("--once")
+    if clean_label:
+        argv.extend(["--label", clean_label])
+    rc, out, err = stdin_runner(argv, content, timeout=15.0)
+    if rc != 0:
+        # Never include snippet content in error output.
+        detail = (err or out or f"exit {rc}").strip().splitlines()[-1][:160]
+        raise ControlError(f"clip-put failed: {detail}")
+    return {"slot": clean_slot, "ttl": ttl, "once": bool(once), "bytes": len(encoded)}
+
+
+def clip_get(
+    slot: str = "default",
+    *,
+    once: bool = False,
+    runner=_default_runner,
+    which=shutil.which,
+) -> dict[str, Any]:
+    """Fetch and verify a snippet via ``ryu-shared.sh clip-get --raw`` (never logs content)."""
+    clean_slot = validate_clip_slot(slot)
+    exe = find_ryu_shared_bin(which)
+    if not exe:
+        raise ControlError("ryu-shared.sh is not installed on this host")
+    argv = [exe, "clip-get", "--slot", clean_slot, "--raw"]
+    if once:
+        argv.append("--once")
+    rc, out, err = runner(argv, timeout=15.0)
+    if rc != 0:
+        detail = (err or f"exit {rc}").strip().splitlines()[-1][:160]
+        raise ControlError(f"clip-get failed: {detail}")
+    return {"slot": clean_slot, "content": out.rstrip("\n"), "sensitive": True}
+
+
+def clip_clear(
+    slot: str = "default",
+    *,
+    runner=_default_runner,
+    which=shutil.which,
+) -> dict[str, Any]:
+    """Clear an ephemeral clipboard slot via ``ryu-shared.sh clip-clear``."""
+    clean_slot = validate_clip_slot(slot)
+    exe = find_ryu_shared_bin(which)
+    if not exe:
+        raise ControlError("ryu-shared.sh is not installed on this host")
+    rc, out, err = runner([exe, "clip-clear", "--slot", clean_slot], timeout=15.0)
+    if rc != 0:
+        detail = (err or out or f"exit {rc}").strip().splitlines()[-1][:160]
+        raise ControlError(f"clip-clear failed: {detail}")
+    return {"slot": clean_slot, "cleared": True}
 
 
 # ---------------------------------------------------------------- Switch to Android

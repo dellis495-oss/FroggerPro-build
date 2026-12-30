@@ -51,6 +51,17 @@ class OfflineToolsTests(unittest.TestCase):
         self.assertNotIn("sk-1234567890abcdefghijklmnop", res["summary"])
         self.assertIn("<token>", res["summary"])
 
+    def test_ir_runbooks_cover_all_incidents(self):
+        for key in ("evil_twin", "ble_tracker", "duress_recovery", "usb_rogue", "killswitch_trip"):
+            res = core.run_local_tool("ir_runbook", {"incident": key})
+            self.assertTrue(res["read_only"])
+            self.assertEqual(res["incident"], key)
+            self.assertIn("### Contain", res["summary"])
+            self.assertIn("### Preserve", res["summary"])
+            self.assertIn("### Recover", res["summary"])
+        with self.assertRaises(core.AssistantError):
+            core.run_local_tool("ir_runbook", {"incident": "nonexistent"})
+
 
 if __name__ == "__main__":
     unittest.main()

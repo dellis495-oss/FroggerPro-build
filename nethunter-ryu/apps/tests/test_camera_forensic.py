@@ -123,3 +123,55 @@ def test_pack_and_verify_forensic_kcase(tmp_path):
     link.symlink_to(out)
     with pytest.raises(cb.CasebookError):
         cam.pack_forensic_kcase(link, clean, "casebook-pw", iterations=1000)
+
+
+def _make_jpeg_with_gps_and_sof() -> bytes:
+    """Build JPEG with SOF0 dimensions (64x48), APP1 Exif containing TIFF GPS tag 0x8825, XMP, ICC, and COM."""
+    parts = [b"\xff\xd8"]
+    jfif = b"JFIF\x00\x01\x02\x00\x00\x01\x00\x01\x00\x00"
+    parts.append(b"\xff\xe0" + (len(jfif) + 2).to_bytes(2, "big") + jfif)
+    # Little-endian TIFF header + IFD0 with 1 entry: tag 0x8825 (GPSInfoIFDPointer)
+    tiff = b"II" + (42).to_bytes(2, "little") + (8).to_bytes(4, "little")
+    ifd0 = (1).to_bytes(2, "little") + (0x8825).to_bytes(2, "little") + (4).to_bytes(2, "little") + (1).to_bytes(4, "little") + (26).to_bytes(4, "little") + b"\x00\x00\x00\x00"
+    exif = b"Exif\x00\x00" + tiff + ifd0 + b"SECRET_LAT_LON"
+    parts.append(b"\xff\xe1" + (len(exif) + 2).to_bytes(2, "big") + exif)
+    xmp = b"http://ns.adobe.com/xap/1.0/\x00<xmp/>"
+    parts.append(b"\xff\xe1" + (len(xmp) + 2).to_bytes(2, "big") + xmp)
+    icc = b"ICC_PROFILE\x00\x01\x01dummy"
+    parts.append(b"\xff\xe2" + (len(icc) + 2).to_bytes(2, "big") + icc)
+    com = b"Serial=ABC"
+    parts.append(b"\xff\xfe" + (len(com) + 2).to_bytes(2, "big") + com)
+    # SOF0: precision=8, height=48, width=64, 3 components
+    sof0 = b"\x08" + (48).to_bytes(2, "big") + (64).to_bytes(2, "big") + b"\x03\x01\x11\x00\x02\x11\x01\x03\x11\x01"
+    parts.append(b"\xff\xc0" + (len(sof0) + 2).to_bytes(2, "big") + sof0)
+    sos = b"\x01\x01\x00\x00\x3f\x00"
+    parts.append(b"\xff\xda" + (len(sos) + 2).to_bytes(2, "big") + sos + b"\x00\x11\x22\xff\xd9")
+    return b"".join(parts)
+
+
+def test_privacy_audit_and_scrub_diff():
+    before = _make_jpeg_with_gps_and_sof()
+    audit_before = cam.audit_jpeg_privacy(before)
+    assert audit_before["valid_jpeg"] is True
+    assert audit_before["dimensions"] == {"width": 64, "height": 48}
+    assert audit_before["has_exif"] is True
+    assert audit_before["has_xmp"] is True
+    assert audit_before["has_gps_tag"] is True
+    assert audit_before["has_icc"] is True
+    assert audit_before["has_comment"] is True
+    assert audit_before["privacy_clean"] is False
+    # Never leak raw GPS bytes into audit dict
+    assert "SECRET_LAT_LON" not in str(audit_before)
+
+    after = cam.strip_jpeg_metadata(before)
+    diff = cam.privacy_scrub_diff(before, after)
+    assert diff["verdict"] == "CLEAN"
+    assert diff["gps_tag_removed"] is True
+    assert diff["dimensions_preserved"] is True
+    assert diff["remaining_sensitive"] == []
+    assert diff["bytes_removed"] > 0
+    assert diff["after"]["has_icc"] is True  # ICC preserved
+
+    dirty_diff = cam.privacy_scrub_diff(before, before)
+    assert dirty_diff["verdict"] == "SENSITIVE_REMAINING"
+    assert cam.privacy_scrub_diff(b"bad", after)["verdict"] == "INVALID_INPUT"

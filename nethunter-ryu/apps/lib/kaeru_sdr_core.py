@@ -505,6 +505,10 @@ class RfBurstDetector:
             "events": [dataclasses.asdict(e) for e in ev_list],
         }
 
+    def to_timeline_events(self) -> list[dict]:
+        """Return RF anomaly events ready for `kaeru_recon_core.correlate_incidents`."""
+        return [dataclasses.asdict(e) for e in self._events]
+
 
 def _import_casebook():
     try:

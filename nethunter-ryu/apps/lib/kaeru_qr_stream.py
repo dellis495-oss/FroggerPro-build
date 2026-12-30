@@ -42,6 +42,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 PROTOCOL_MAGIC = "KQR1"
 ENVELOPE_PLAIN_MAGIC = b"KQE0"
 ENVELOPE_ENC_MAGIC = b"KQE1"
+ARCHIVE_MAGIC = b"KQA1"
+MAX_ARCHIVE_FILES = 64
 
 MAX_PAYLOAD_BYTES = 256 * 1024
 MAX_NAME_BYTES = 200
@@ -180,10 +182,15 @@ def sanitize_filename(name: str) -> str:
     return validate_filename(base)
 
 
-def _derive_key(passphrase: str, salt: bytes, iterations: int) -> bytes:
+def _derive_key(passphrase: str, salt: bytes, iterations: int) -> bytearray:
     if not passphrase:
         raise QrStreamError("Passphrase is required for encrypted KQR1 stream")
-    return hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, iterations, dklen=KEY_BYTES)
+    return bytearray(hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, iterations, dklen=KEY_BYTES))
+
+
+def _zeroize(buf: bytearray) -> None:
+    for i in range(len(buf)):
+        buf[i] = 0
 
 
 def build_envelope(
@@ -226,7 +233,10 @@ def build_envelope(
 
     header = ENVELOPE_ENC_MAGIC + struct.pack(">I", iterations) + use_salt + use_nonce
     key = _derive_key(passphrase, use_salt, iterations)
-    ct = AESGCM(key).encrypt(use_nonce, inner, header)
+    try:
+        ct = AESGCM(bytes(key)).encrypt(use_nonce, inner, header)
+    finally:
+        _zeroize(key)
     return header + struct.pack(">I", len(ct)) + ct
 
 
@@ -261,9 +271,11 @@ def open_envelope(envelope: bytes, passphrase: str | None = None) -> tuple[str, 
         ct = envelope[ct_start:]
         key = _derive_key(passphrase, salt, iterations)
         try:
-            inner = AESGCM(key).decrypt(nonce, ct, header)
+            inner = AESGCM(bytes(key)).decrypt(nonce, ct, header)
         except Exception as exc:
             raise QrStreamError("Decryption failed: wrong passphrase or tampered data") from exc
+        finally:
+            _zeroize(key)
     elif magic != ENVELOPE_PLAIN_MAGIC:
         raise QrStreamError("Unknown KQR1 envelope magic")
 
@@ -539,3 +551,164 @@ def render_frame_png_bytes(frame: str, module_px: int = 6) -> bytes:
     if done.returncode != 0 or not done.stdout:
         raise QrStreamError("qrencode failed to render frame")
     return done.stdout
+
+
+# ------------------------------------------------------------------ Multi-file Archive (KQA1)
+
+@dataclass(frozen=True)
+class ArchiveEntry:
+    name: str
+    data: bytes
+    sha256: str
+
+
+def is_archive_payload(data: bytes) -> bool:
+    """Return True if raw payload starts with the KQA1 multi-file archive magic."""
+    return isinstance(data, (bytes, bytearray)) and len(data) >= 6 and bytes(data[:4]) == ARCHIVE_MAGIC
+
+
+def pack_archive(files: list[tuple[str, bytes]] | tuple[tuple[str, bytes], ...]) -> bytes:
+    """Pack multiple `(filename, bytes)` entries into a canonical KQA1 manifest archive.
+
+    Format:
+        b"KQA1" + u16be(file_count) + repeated(u16be(name_len) + name_utf8 + u32be(data_len) + sha256(data) + data)
+    """
+    if not files:
+        raise QrStreamError("Archive must contain at least one file")
+    if len(files) > MAX_ARCHIVE_FILES:
+        raise QrStreamError(f"Archive exceeds maximum {MAX_ARCHIVE_FILES} files")
+    seen: set[str] = set()
+    parts = [ARCHIVE_MAGIC, struct.pack(">H", len(files))]
+    total_size = 6
+    for name, raw in files:
+        safe_name = validate_filename(name)
+        norm_key = safe_name.lower()
+        if norm_key in seen:
+            raise QrStreamError(f"Duplicate filename in KQA1 archive: {safe_name}")
+        seen.add(norm_key)
+        if not isinstance(raw, (bytes, bytearray)):
+            raise QrStreamError("Archive entry data must be bytes")
+        data = bytes(raw)
+        name_b = safe_name.encode("utf-8")
+        entry_len = 2 + len(name_b) + 4 + 32 + len(data)
+        if total_size + entry_len > MAX_PAYLOAD_BYTES:
+            raise QrStreamError(f"KQA1 archive exceeds maximum {MAX_PAYLOAD_BYTES} bytes")
+        parts.append(struct.pack(">H", len(name_b)))
+        parts.append(name_b)
+        parts.append(struct.pack(">I", len(data)))
+        parts.append(hashlib.sha256(data).digest())
+        parts.append(data)
+        total_size += entry_len
+    return b"".join(parts)
+
+
+def unpack_archive(blob: bytes) -> list[ArchiveEntry]:
+    """Unpack and strictly verify a canonical KQA1 multi-file archive."""
+    if not isinstance(blob, (bytes, bytearray)):
+        raise QrStreamError("Archive blob must be bytes")
+    data = bytes(blob)
+    if len(data) < 6 or len(data) > MAX_PAYLOAD_BYTES:
+        raise QrStreamError("KQA1 archive size out of bounds")
+    if data[:4] != ARCHIVE_MAGIC:
+        raise QrStreamError("Invalid KQA1 archive magic")
+    count = struct.unpack(">H", data[4:6])[0]
+    if count < 1 or count > MAX_ARCHIVE_FILES:
+        raise QrStreamError(f"KQA1 file count {count} out of bounds (1..{MAX_ARCHIVE_FILES})")
+    pos = 6
+    seen: set[str] = set()
+    entries: list[ArchiveEntry] = []
+    for _ in range(count):
+        if pos + 2 > len(data):
+            raise QrStreamError("Truncated KQA1 entry name length")
+        name_len = struct.unpack(">H", data[pos : pos + 2])[0]
+        pos += 2
+        if name_len < 1 or name_len > MAX_NAME_BYTES or pos + name_len + 4 + 32 > len(data):
+            raise QrStreamError("Truncated or invalid KQA1 entry header")
+        try:
+            name = data[pos : pos + name_len].decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise QrStreamError("Invalid UTF-8 filename in KQA1 archive") from exc
+        safe_name = validate_filename(name)
+        norm_key = safe_name.lower()
+        if norm_key in seen:
+            raise QrStreamError(f"Duplicate filename in KQA1 archive: {safe_name}")
+        seen.add(norm_key)
+        pos += name_len
+
+        entry_len = struct.unpack(">I", data[pos : pos + 4])[0]
+        pos += 4
+        expected_sha = data[pos : pos + 32]
+        pos += 32
+        if entry_len > MAX_PAYLOAD_BYTES or pos + entry_len > len(data):
+            raise QrStreamError("Truncated KQA1 entry payload")
+        entry_data = data[pos : pos + entry_len]
+        pos += entry_len
+        actual_sha = hashlib.sha256(entry_data).digest()
+        if not hmac.compare_digest(actual_sha, expected_sha):
+            raise QrStreamError(f"SHA-256 mismatch for archive entry '{safe_name}'")
+        entries.append(ArchiveEntry(name=safe_name, data=entry_data, sha256=actual_sha.hex()))
+    if pos != len(data):
+        raise QrStreamError("Trailing bytes detected in KQA1 archive")
+    return entries
+
+
+def encode_archive_stream(
+    files: list[tuple[str, bytes]] | tuple[tuple[str, bytes], ...],
+    *,
+    archive_name: str = "bundle.kqa1",
+    chunk_bytes: int = DEFAULT_CHUNK_BYTES,
+    transfer_id: str | None = None,
+    passphrase: str | None = None,
+    salt: bytes | None = None,
+    nonce: bytes | None = None,
+    iterations: int = DEFAULT_KDF_ITERATIONS,
+) -> list[str]:
+    """Pack multiple files into a KQA1 archive and encode it into KQR1 QR frames."""
+    blob = pack_archive(files)
+    return encode_stream(
+        blob,
+        filename=validate_filename(archive_name),
+        chunk_bytes=chunk_bytes,
+        transfer_id=transfer_id,
+        passphrase=passphrase,
+        salt=salt,
+        nonce=nonce,
+        iterations=iterations,
+    )
+
+
+def decode_archive_stream(
+    frames: list[str] | tuple[str, ...],
+    passphrase: str | None = None,
+) -> list[ArchiveEntry]:
+    """Reassemble KQR1 frames, verify envelope/passphrase, and unpack verified KQA1 entries."""
+    payload = decode_stream(frames, passphrase=passphrase)
+    return unpack_archive(payload.data)
+
+
+def write_archive_entries(entries: list[ArchiveEntry], dest_dir: str | Path) -> list[Path]:
+    """Safely extract verified KQA1 entries into `dest_dir` (no traversal, symlink, or overwrite)."""
+    out_dir = Path(dest_dir)
+    if out_dir.exists() and out_dir.is_symlink():
+        raise QrStreamError("Destination directory must not be a symlink")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    resolved_dir = out_dir.resolve()
+    written: list[Path] = []
+    for entry in entries:
+        safe_name = validate_filename(entry.name)
+        candidate = out_dir / safe_name
+        counter = 2
+        stem, dot, ext = safe_name.rpartition(".")
+        while candidate.exists() or candidate.is_symlink():
+            next_name = f"{stem} ({counter}).{ext}" if dot and stem else f"{safe_name} ({counter})"
+            candidate = out_dir / next_name
+            counter += 1
+        if candidate.parent.resolve() != resolved_dir:
+            raise QrStreamError("Path escape detected")
+        fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(entry.data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        written.append(candidate)
+    return written

@@ -15,6 +15,7 @@ for _cand in (_BASE / "lib/ryukaeru", _BASE / "lib"):
     if _cand.is_dir():
         sys.path.insert(0, str(_cand))
 
+import kaeru_control_core as ctrl_core
 import kaeru_notes_core as core
 import kaeru_sync as ksync
 import kaeru_ui as ui
@@ -106,6 +107,7 @@ class Window(Pages):
                 ui.main_button("Decoy slot", self._duress_setup_sheet),
                 homogeneous=True,
             ))
+            extra_bar.append(ui.main_button("Clipboard bridge", self._clip_bridge_sheet))
         refill(
             body,
             hero,
@@ -229,6 +231,8 @@ class Window(Pages):
         def save():
             with self.save_lock:
                 if open_res is not None and open_res.has_dual_slots:
+                    if self.vault_path.is_symlink():
+                        raise ValueError("Refusing symlink notebook path")
                     blob = self.vault_path.read_bytes()
                     hmac_buf = None
                     try:
@@ -293,6 +297,7 @@ class Window(Pages):
                                 hdr = yk.YubiKeyHeader.from_dict(yk_hdr)
                                 hmac_buf = yk.challenge_response(hdr.slot, hdr.challenge_hex, serial=hdr.serial or None)
                             if open_res is not None and open_res.has_dual_slots:
+                                ksync.refuse_symlink(self.vault_path)
                                 blob = core.update_dual_slot_notes(self.vault_path.read_bytes(), open_res, snap, local_pw, hmac_response=hmac_buf)
                             else:
                                 hdr = yk.YubiKeyHeader.from_dict(yk_hdr)
@@ -363,11 +368,29 @@ class Window(Pages):
                 self.say("Notebook bound to YubiKey (KNV2)")
                 self._render_notes()
 
-            ui.background(work, done, self.fail)
+            if self.open_result is not None and self.open_result.has_dual_slots:
+                ui.ask(
+                    dlg,
+                    "Replace dual-slot notebook?",
+                    "Binding a single-slot KNV2 envelope will replace the existing dual-slot container. Re-add your decoy slot afterward if needed.",
+                    "Bind KNV2",
+                    lambda: ui.background(work, done, self.fail),
+                    red=True,
+                )
+            else:
+                ui.background(work, done, self.fail)
 
+        dual_warn = []
+        if self.open_result is not None and self.open_result.has_dual_slots:
+            dual_warn.append(ui.label(
+                "Warning: binding single-slot KNV2 replaces the current dual-slot notebook.",
+                "warning",
+                wrap=True,
+            ))
         dlg = ui.sheet(
             "Bind YubiKey (KNV2)",
             card(
+                *dual_warn,
                 ui.label(
                     f"Detected: {', '.join(serials) if serials else 'none (insert key before binding)'}",
                     "kaeru-soft",
@@ -378,6 +401,64 @@ class Window(Pages):
                 ui.chips(("hmac-sha1-composite", "hmac-sha1-only"), state["mode"], lambda m: state.__setitem__("mode", m)),
             ),
             footer=ui.main_button("Challenge & bind KNV2", bind),
+        )
+        dlg.present(self)
+
+    def _clip_bridge_sheet(self):
+        if self.vault is None or self.is_duress:
+            return
+        state = {"slot": "default", "ttl": "300", "once": True, "text": ""}
+        slot_e = entry("Slot name (default)", lambda t: state.__setitem__("slot", t.strip() or "default"))
+        slot_e.set_text("default")
+        ttl_e = entry("TTL seconds (1-3600)", lambda t: state.__setitem__("ttl", t.strip()))
+        ttl_e.set_text("300")
+        snip_box, _ = text_box("Snippet to send via stdin (never logged)", lambda t: state.__setitem__("text", t))
+
+        def send_clip():
+            if not state["ttl"].isdigit():
+                return self.say("TTL must be a number (1-3600)")
+            payload = state["text"]
+            slot, ttl, once = state["slot"], int(state["ttl"]), state["once"]
+            state["text"] = ""
+            ui.background(
+                lambda: ctrl_core.clip_put(payload, slot=slot, ttl=ttl, once=once, origin="linux"),
+                lambda res: (dlg.close(), self.say(f"Stored in clip slot '{res['slot']}' ({res['ttl']}s)")),
+                self.fail,
+            )
+
+        def fetch_to_note():
+            slot, once = state["slot"], state["once"]
+
+            def done(res):
+                dlg.close()
+                note = core.NoteEntry(title=f"Clip: {res['slot']}", body=res["content"], template="quick", tags=["handoff"])
+                self.edit_note(note, is_new=True)
+
+            ui.background(lambda: ctrl_core.clip_get(slot, once=once), done, self.fail)
+
+        def clear_slot():
+            slot = state["slot"]
+            ui.background(
+                lambda: ctrl_core.clip_clear(slot),
+                lambda res: self.say(f"Cleared clip slot '{res['slot']}'"),
+                self.fail,
+            )
+
+        dlg = ui.sheet(
+            "Clipboard bridge",
+            card(
+                ui.label("Cross-OS HMAC-authenticated ephemeral snippets (ryu-shared.sh).", "kaeru-soft", wrap=True),
+                slot_e,
+                ttl_e,
+                ui.chips(("Burn on read", "Reusable"), "Burn on read", lambda c: state.__setitem__("once", c == "Burn on read")),
+                snip_box,
+            ),
+            footer=ui.line(
+                ui.main_button("Send clip", send_clip),
+                ui.main_button("Import note", fetch_to_note),
+                ui.main_button("Clear", clear_slot, red=True),
+                homogeneous=True,
+            ),
         )
         dlg.present(self)
 

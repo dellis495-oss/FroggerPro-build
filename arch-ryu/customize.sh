@@ -504,7 +504,7 @@ sh "$WORK/kaeru-apps/install.sh" "$r"
 # A public image makes this table on the phone (ryu-camera-table.service).
 [[ ${PUBLIC:-0} == 1 ]] || copy "$WORK/camera/cameras.json" usr/share/ryukaeru/cameras.json
 copy "$WORK/camera/libkaeru-pixels.so" usr/lib/ryukaeru/libkaeru-pixels.so
-for app in kaerufiles kaeruassistant kaeruprivacy kaeruqr kaerucamera; do
+for app in kaerufiles kaeruassistant kaeruprivacy kaeruqr kaerucamera kaerupass kaerunotes kaerunet kaerudrop kaerurecon kaerudolphy kaeruvoice kaerusdr kaeruglyph kaeruosint kaerucontrol; do
     sed -i "s|^Icon=.*|Icon=org.froggerpro.$app|" "$r/usr/share/applications/org.froggerpro.$app.desktop"
 done
 # Developer tools that come along with other packages stay out of the app drawer.

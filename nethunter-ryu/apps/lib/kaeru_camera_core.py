@@ -514,6 +514,184 @@ def inspect_jpeg_metadata(data: bytes) -> dict:
     return {"valid_jpeg": True, "exif_scrubbed": len(found) == 0, "found_markers": found, "error": None}
 
 
+def _exif_has_gps_ifd(app1_payload: bytes) -> bool:
+    """Detect whether an APP1 Exif payload contains TIFF tag 0x8825 (GPSInfoIFDPointer).
+
+    Strictly returns a boolean — never extracts, decodes, or logs raw GPS coordinates.
+    """
+    if len(app1_payload) < 14 or app1_payload[:6] != b"Exif\x00\x00":
+        return False
+    tiff = app1_payload[6:]
+    if tiff[:2] == b"II":
+        endian = "little"
+    elif tiff[:2] == b"MM":
+        endian = "big"
+    else:
+        return False
+    magic = int.from_bytes(tiff[2:4], endian)
+    if magic != 42:
+        return False
+    ifd_off = int.from_bytes(tiff[4:8], endian)
+    if ifd_off < 8 or ifd_off + 2 > len(tiff):
+        return False
+    count = int.from_bytes(tiff[ifd_off : ifd_off + 2], endian)
+    max_entries = min(count, 256)
+    pos = ifd_off + 2
+    for _ in range(max_entries):
+        if pos + 12 > len(tiff):
+            return False
+        tag = int.from_bytes(tiff[pos : pos + 2], endian)
+        if tag == 0x8825:
+            return True
+        pos += 12
+    return False
+
+
+def audit_jpeg_privacy(data: bytes) -> dict:
+    """Classify JPEG segments for privacy auditing (never extracts raw GPS coordinates)."""
+    empty = {
+        "valid_jpeg": False,
+        "dimensions": None,
+        "segments": [],
+        "has_exif": False,
+        "has_xmp": False,
+        "has_gps_tag": False,
+        "has_iptc": False,
+        "has_comment": False,
+        "has_icc": False,
+        "exif_scrubbed": False,
+        "privacy_clean": False,
+        "error": "Invalid JPEG",
+    }
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        return {**empty, "error": "Input is not bytes"}
+    raw = bytes(data)
+    n = len(raw)
+    if n < 4 or raw[0] != 0xFF or raw[1] != 0xD8:
+        return {**empty, "error": "Missing JPEG SOI marker"}
+
+    segments: list[dict] = []
+    dims: dict | None = None
+    has_exif = has_xmp = has_gps_tag = has_iptc = has_comment = has_icc = False
+    pos = 2
+    saw_sos = False
+    while pos < n:
+        if raw[pos] != 0xFF:
+            return {**empty, "segments": segments, "error": f"Malformed marker prefix at {pos}"}
+        while pos < n and raw[pos] == 0xFF:
+            pos += 1
+        if pos >= n:
+            return {**empty, "segments": segments, "error": "Truncated JPEG marker"}
+        marker = raw[pos]
+        pos += 1
+        if marker == 0xD9:
+            break
+        if marker == 0xDA:
+            if pos + 2 > n:
+                return {**empty, "segments": segments, "error": "Truncated SOS segment"}
+            seg_len = int.from_bytes(raw[pos : pos + 2], "big")
+            if seg_len < 2 or pos + seg_len > n:
+                return {**empty, "segments": segments, "error": "Invalid SOS length"}
+            saw_sos = True
+            break
+        if marker in _STANDALONE_MARKERS:
+            continue
+        if pos + 2 > n:
+            return {**empty, "segments": segments, "error": f"Truncated segment 0xFF{marker:02X}"}
+        seg_len = int.from_bytes(raw[pos : pos + 2], "big")
+        if seg_len < 2 or pos + seg_len > n:
+            return {**empty, "segments": segments, "error": f"Invalid length for 0xFF{marker:02X}"}
+        payload = raw[pos + 2 : pos + seg_len]
+        if marker in (0xC0, 0xC1, 0xC2) and len(payload) >= 5:
+            h = int.from_bytes(payload[1:3], "big")
+            w = int.from_bytes(payload[3:5], "big")
+            dims = {"width": w, "height": h}
+        elif marker == 0xE0:
+            segments.append({"marker": "0xFFE0", "name": "APP0", "kind": "jfif", "bytes": seg_len, "has_gps_tag": False})
+        elif marker == 0xE1:
+            if payload.startswith(b"Exif\x00\x00"):
+                gps_flag = _exif_has_gps_ifd(payload)
+                has_exif = True
+                has_gps_tag = has_gps_tag or gps_flag
+                segments.append({"marker": "0xFFE1", "name": "APP1", "kind": "exif", "bytes": seg_len, "has_gps_tag": gps_flag})
+            elif payload.startswith(b"http://ns.adobe.com/xap/1.0/"):
+                has_xmp = True
+                segments.append({"marker": "0xFFE1", "name": "APP1", "kind": "xmp", "bytes": seg_len, "has_gps_tag": False})
+            else:
+                segments.append({"marker": "0xFFE1", "name": "APP1", "kind": "other", "bytes": seg_len, "has_gps_tag": False})
+        elif marker == 0xE2:
+            if payload.startswith(b"ICC_PROFILE\x00"):
+                has_icc = True
+                segments.append({"marker": "0xFFE2", "name": "APP2", "kind": "icc", "bytes": seg_len, "has_gps_tag": False})
+            else:
+                segments.append({"marker": "0xFFE2", "name": "APP2", "kind": "other", "bytes": seg_len, "has_gps_tag": False})
+        elif marker == 0xED:
+            has_iptc = True
+            segments.append({"marker": "0xFFED", "name": "APP13", "kind": "iptc", "bytes": seg_len, "has_gps_tag": False})
+        elif marker == 0xFE:
+            has_comment = True
+            segments.append({"marker": "0xFFFE", "name": "COM", "kind": "com", "bytes": seg_len, "has_gps_tag": False})
+        pos += seg_len
+
+    if not saw_sos:
+        return {**empty, "segments": segments, "dimensions": dims, "error": "Missing JPEG SOS scan data"}
+    sensitive_present = any(s["marker"] in ("0xFFE1", "0xFFED", "0xFFFE") for s in segments)
+    return {
+        "valid_jpeg": True,
+        "dimensions": dims,
+        "segments": segments,
+        "has_exif": has_exif,
+        "has_xmp": has_xmp,
+        "has_gps_tag": has_gps_tag,
+        "has_iptc": has_iptc,
+        "has_comment": has_comment,
+        "has_icc": has_icc,
+        "exif_scrubbed": not sensitive_present,
+        "privacy_clean": not sensitive_present,
+        "error": None,
+    }
+
+
+def privacy_scrub_diff(before_bytes: bytes, after_bytes: bytes) -> dict:
+    """Compute a lossless pre/post metadata scrub privacy diff without logging raw GPS data."""
+    before = audit_jpeg_privacy(before_bytes)
+    after = audit_jpeg_privacy(after_bytes)
+    if not before["valid_jpeg"] or not after["valid_jpeg"]:
+        return {
+            "verdict": "INVALID_INPUT",
+            "before": before,
+            "after": after,
+            "removed_segments": [],
+            "remaining_sensitive": [],
+            "bytes_removed": 0,
+            "gps_tag_removed": False,
+            "dimensions_preserved": False,
+        }
+    sensitive_markers = {"0xFFE1", "0xFFED", "0xFFFE"}
+    after_keys = {(s["marker"], s["kind"]) for s in after["segments"]}
+    removed = [
+        {"marker": s["marker"], "name": s["name"], "kind": s["kind"], "bytes": s["bytes"]}
+        for s in before["segments"]
+        if (s["marker"], s["kind"]) not in after_keys or s["marker"] in sensitive_markers
+    ]
+    remaining = [
+        {"marker": s["marker"], "name": s["name"], "kind": s["kind"], "bytes": s["bytes"]}
+        for s in after["segments"]
+        if s["marker"] in sensitive_markers
+    ]
+    verdict = "CLEAN" if not remaining else "SENSITIVE_REMAINING"
+    return {
+        "verdict": verdict,
+        "before": before,
+        "after": after,
+        "removed_segments": removed,
+        "remaining_sensitive": remaining,
+        "bytes_removed": max(0, len(bytes(before_bytes)) - len(bytes(after_bytes))),
+        "gps_tag_removed": bool(before["has_gps_tag"] and not after["has_gps_tag"]),
+        "dimensions_preserved": before["dimensions"] == after["dimensions"],
+    }
+
+
 def strip_jpeg_metadata(data: bytes) -> bytes:
     """Remove APP1 (EXIF/XMP), APP13 (IPTC/Photoshop), and COM segments from JPEG bytes."""
     raw = bytes(data)

@@ -167,3 +167,64 @@ def test_qrencode_zbarimg_roundtrip_if_available():
         pytest.skip("zbarimg stdin mode unavailable")
     decoded = done.stdout.decode("utf-8").strip()
     assert decoded == VEC_PLAIN_FRAMES[0]
+
+
+VEC_KQA1_SHA = "a115e959f5f7a3f7b8b9c28219312e6c318ef8644cd5b13192cdb791e6bb53eb"
+VEC_KQA1_B64 = (
+    "S1FBMQACAAlhbHBoYS50eHQAAAAS_MGJu6GjSUxGOC-wFVBXmbeA1p-W_uf2fKi1kay8-CZSecWrIEtRQTEgZW50cnkgMQoA"
+    "CGJldGEuYmluAAAABqHYdI0NvgyfT2dpNG57FPjFfL1jbvQN1AohuW1-eKo5AAF_gP7_"
+)
+VEC_KQA1_FRAMES = [
+    "KQR1|1122334455667788|1/2|1981ef0d|2ce2dd0964a2f133|S1FFMAAJcGFjay5rcWExAAAAe6EV6Vn196P3uLnCghkxLmwxjvhkTNWxMZLNt5Hmu1PrS1FBMQACAAlhbHBoYS50eHQAAAAS_MGJu6GjSUxGOC-wFVBXmbeA1p-W_uf2",
+    "KQR1|1122334455667788|2/2|d9b9c650|2ce2dd0964a2f133|fKi1kay8-CZSecWrIEtRQTEgZW50cnkgMQoACGJldGEuYmluAAAABqHYdI0NvgyfT2dpNG57FPjFfL1jbvQN1AohuW1-eKo5AAF_gP7_",
+]
+
+
+def test_kqa1_archive_cross_os_vector_and_validation(tmp_path):
+    files = [
+        ("alpha.txt", "Ryū KQA1 entry 1\n".encode("utf-8")),
+        ("beta.bin", bytes([0x00, 0x01, 0x7F, 0x80, 0xFE, 0xFF])),
+    ]
+    blob = qs.pack_archive(files)
+    assert qs.is_archive_payload(blob)
+    assert qs.sha256_hex(blob) == VEC_KQA1_SHA
+    assert qs.b64url_encode(blob) == VEC_KQA1_B64
+
+    frames = qs.encode_archive_stream(files, archive_name="pack.kqa1", chunk_bytes=96, transfer_id="1122334455667788")
+    assert frames == VEC_KQA1_FRAMES
+    entries = qs.decode_archive_stream(list(reversed(frames)))
+    assert [(e.name, e.data) for e in entries] == files
+    assert entries[0].sha256 == "fcc189bba1a3494c46382fb015505799b780d69f96fee7f67ca8b591acbcf826"
+    assert entries[1].sha256 == "a1d8748d0dbe0c9f4f6769346e7b14f8c57cbd636ef40dd40a21b96d7e78aa39"
+
+    # Safe extract (no overwrite, no symlink)
+    out = tmp_path / "kqa_out"
+    written = qs.write_archive_entries(entries, out)
+    assert [p.name for p in written] == ["alpha.txt", "beta.bin"]
+    assert written[1].read_bytes() == files[1][1]
+    sym = tmp_path / "sym"
+    sym.symlink_to(out)
+    with pytest.raises(qs.QrStreamError, match="symlink"):
+        qs.write_archive_entries(entries, sym)
+
+    # Reject empty, duplicate, traversal, >64 files, >MAX_PAYLOAD_BYTES
+    with pytest.raises(qs.QrStreamError):
+        qs.pack_archive([])
+    with pytest.raises(qs.QrStreamError, match="Duplicate"):
+        qs.pack_archive([("a.txt", b"1"), ("A.txt", b"2")])
+    with pytest.raises(qs.QrStreamError):
+        qs.pack_archive([("../escape.txt", b"x")])
+    with pytest.raises(qs.QrStreamError, match="maximum 64"):
+        qs.pack_archive([(f"f{i}.txt", b"x") for i in range(65)])
+    with pytest.raises(qs.QrStreamError, match="exceeds maximum"):
+        qs.pack_archive([("big.bin", b"x" * qs.MAX_PAYLOAD_BYTES)])
+
+    # Reject tamper, truncation, trailing bytes
+    bad_blob = bytearray(blob)
+    bad_blob[-1] ^= 0x01
+    with pytest.raises(qs.QrStreamError, match="SHA-256 mismatch"):
+        qs.unpack_archive(bytes(bad_blob))
+    with pytest.raises(qs.QrStreamError):
+        qs.unpack_archive(blob[:-1])
+    with pytest.raises(qs.QrStreamError, match="Trailing"):
+        qs.unpack_archive(blob + b"\x00")

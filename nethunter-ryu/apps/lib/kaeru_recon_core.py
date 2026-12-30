@@ -839,3 +839,329 @@ def export_anomalies_kcase(
         item["lon"] = float(lon)
     iters = cb.DEFAULT_ITERATIONS if iterations is None else int(iterations)
     return cb.pack_casebook(dest_path, cid, [item], passphrase, origin=origin, iterations=iters)
+
+
+# ------------------------------------------------------------ Incident Timeline & Correlation
+
+_GLYPH_NONE = "NONE"
+_GLYPH_EVIL_TWIN = "EVIL_TWIN"
+_GLYPH_BLE_TRACKER = "BLE_TRACKER"
+_GLYPH_RF_ANOMALY = "RF_ANOMALY"
+
+
+def _parse_iso_epoch(raw: str | float | int | None) -> float:
+    if raw is None:
+        return 0.0
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    s = str(raw).strip()
+    if not s:
+        return 0.0
+    try:
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _severity_level(score: int) -> str:
+    if score >= 75:
+        return "CRITICAL"
+    if score >= 50:
+        return "HIGH"
+    if score >= 25:
+        return "MEDIUM"
+    return "LOW"
+
+
+@dataclass(frozen=True)
+class IncidentEvent:
+    timestamp_utc: str
+    epoch_sec: float
+    signal_class: str  # "wifi" | "ble" | "rf"
+    kind: str          # "evil_twin" | "downgrade" | "hidden_ap" | "rogue_ap" | "ble_tracker" | "rf_burst" | "rf_floor_jump"
+    severity: int
+    summary: str
+    detail: str = ""
+    glyph_alert: str = _GLYPH_NONE
+
+    def to_dict(self) -> dict:
+        return {
+            "timestamp_utc": self.timestamp_utc,
+            "epoch_sec": round(self.epoch_sec, 3),
+            "signal_class": self.signal_class,
+            "kind": self.kind,
+            "severity": self.severity,
+            "summary": self.summary,
+            "detail": self.detail,
+            "glyph_alert": self.glyph_alert,
+        }
+
+
+@dataclass(frozen=True)
+class IncidentCluster:
+    window_start_utc: str
+    window_end_utc: str
+    events: list[IncidentEvent]
+    signal_classes: list[str]
+    score: int
+    level: str
+    recommended_glyph: str
+    correlation_note: str
+
+    def to_dict(self) -> dict:
+        return {
+            "window_start_utc": self.window_start_utc,
+            "window_end_utc": self.window_end_utc,
+            "signal_classes": self.signal_classes,
+            "score": self.score,
+            "level": self.level,
+            "recommended_glyph": self.recommended_glyph,
+            "correlation_note": self.correlation_note,
+            "event_count": len(self.events),
+            "events": [e.to_dict() for e in self.events],
+        }
+
+
+@dataclass(frozen=True)
+class IncidentTimeline:
+    generated_utc: str
+    site: str
+    window_sec: float
+    clusters: list[IncidentCluster]
+    total_events: int
+    multi_class_hits: int
+    composite_score: int
+    composite_level: str
+    recommended_glyph: str
+
+    def to_dict(self) -> dict:
+        return {
+            "version": 1,
+            "generated_utc": self.generated_utc,
+            "site": self.site,
+            "window_sec": self.window_sec,
+            "summary": {
+                "total_events": self.total_events,
+                "cluster_count": len(self.clusters),
+                "multi_class_hits": self.multi_class_hits,
+                "composite_score": self.composite_score,
+                "composite_level": self.composite_level,
+                "recommended_glyph": self.recommended_glyph,
+            },
+            "clusters": [c.to_dict() for c in self.clusters],
+        }
+
+
+def _recommended_glyph_for_events(events: list[IncidentEvent], level: str) -> str:
+    kinds = {e.kind for e in events}
+    if "evil_twin" in kinds or "downgrade" in kinds:
+        return _GLYPH_EVIL_TWIN
+    if "ble_tracker" in kinds:
+        return _GLYPH_BLE_TRACKER
+    if "rf_burst" in kinds or "rf_floor_jump" in kinds:
+        return _GLYPH_RF_ANOMALY
+    if ("rogue_ap" in kinds or "hidden_ap" in kinds) and level in ("HIGH", "CRITICAL"):
+        return _GLYPH_EVIL_TWIN
+    return _GLYPH_NONE
+
+
+def correlate_incidents(
+    recon_report: AnomalyReport | dict | None = None,
+    rf_events: list | None = None,
+    *,
+    window_sec: float = 120.0,
+    site: str = "default",
+    generated_utc: str | None = None,
+) -> IncidentTimeline:
+    """Correlate Wi-Fi, BLE, and RF anomaly events into a scored UTC incident timeline."""
+    if window_sec <= 0:
+        raise ValueError("window_sec must be > 0")
+    events: list[IncidentEvent] = []
+    effective_site = str(site or "default").strip()[:64] or "default"
+
+    if recon_report is not None:
+        rep = recon_report.to_dict() if isinstance(recon_report, AnomalyReport) else dict(recon_report)
+        effective_site = str(rep.get("site") or effective_site).strip()[:64] or effective_site
+        base_ts = str(rep.get("generated_utc") or _utc_iso())
+        base_epoch = _parse_iso_epoch(base_ts)
+
+        for item in rep.get("evil_twins") or []:
+            ssid = str(item.get("ssid") or item.get("bssid") or "AP")
+            events.append(IncidentEvent(
+                timestamp_utc=str(item.get("timestamp_utc") or base_ts),
+                epoch_sec=_parse_iso_epoch(item.get("timestamp_utc") or base_ts) or base_epoch,
+                signal_class="wifi",
+                kind="evil_twin",
+                severity=55,
+                summary=f"Evil twin / downgrade on {ssid}",
+                detail=str(item.get("reason") or ""),
+                glyph_alert=_GLYPH_EVIL_TWIN,
+            ))
+        evil_bssids = {str(x.get("bssid") or "").upper() for x in (rep.get("evil_twins") or []) if x.get("bssid")}
+        for item in rep.get("downgrades") or []:
+            bssid = str(item.get("bssid") or "").upper()
+            if bssid and bssid in evil_bssids:
+                continue
+            ssid = str(item.get("ssid") or bssid or "AP")
+            events.append(IncidentEvent(
+                timestamp_utc=str(item.get("timestamp_utc") or base_ts),
+                epoch_sec=_parse_iso_epoch(item.get("timestamp_utc") or base_ts) or base_epoch,
+                signal_class="wifi",
+                kind="downgrade",
+                severity=50,
+                summary=f"Security downgrade on {ssid}",
+                detail=str(item.get("reason") or ""),
+                glyph_alert=_GLYPH_EVIL_TWIN,
+            ))
+        for item in rep.get("hidden_aps") or []:
+            bssid = str(item.get("bssid") or "hidden")
+            events.append(IncidentEvent(
+                timestamp_utc=str(item.get("timestamp_utc") or base_ts),
+                epoch_sec=_parse_iso_epoch(item.get("timestamp_utc") or base_ts) or base_epoch,
+                signal_class="wifi",
+                kind="hidden_ap",
+                severity=25,
+                summary=f"Hidden AP {bssid}",
+                detail=str(item.get("reason") or ""),
+                glyph_alert=_GLYPH_NONE,
+            ))
+        for item in rep.get("rogue_aps") or []:
+            label = str(item.get("ssid") or item.get("bssid") or "AP")
+            events.append(IncidentEvent(
+                timestamp_utc=str(item.get("timestamp_utc") or base_ts),
+                epoch_sec=_parse_iso_epoch(item.get("timestamp_utc") or base_ts) or base_epoch,
+                signal_class="wifi",
+                kind="rogue_ap",
+                severity=35,
+                summary=f"Rogue / new AP {label}",
+                detail=str(item.get("reason") or ""),
+                glyph_alert=_GLYPH_NONE,
+            ))
+        for item in rep.get("persistent_trackers") or []:
+            ts = str(item.get("last_seen") or base_ts)
+            names = item.get("names") or []
+            label = ", ".join(str(n) for n in names if n) or str(item.get("key") or "tracker")
+            events.append(IncidentEvent(
+                timestamp_utc=ts,
+                epoch_sec=_parse_iso_epoch(ts) or base_epoch,
+                signal_class="ble",
+                kind="ble_tracker",
+                severity=50,
+                summary=f"Persistent BLE tracker: {label}",
+                detail=str(item.get("reason") or ""),
+                glyph_alert=_GLYPH_BLE_TRACKER,
+            ))
+
+    for raw_rf in rf_events or []:
+        ev = asdict(raw_rf) if hasattr(raw_rf, "__dataclass_fields__") else dict(raw_rf)
+        ts = str(ev.get("timestamp_utc") or _utc_iso())
+        kind = "rf_floor_jump" if str(ev.get("kind") or "") == "floor_jump" else "rf_burst"
+        sev = 48 if kind == "rf_floor_jump" else 40
+        band = str(ev.get("band") or "RF")
+        delta = float(ev.get("delta_db") or 0.0)
+        events.append(IncidentEvent(
+            timestamp_utc=ts,
+            epoch_sec=_parse_iso_epoch(ts),
+            signal_class="rf",
+            kind=kind,
+            severity=sev,
+            summary=f"RF {kind.replace('rf_', '')} on {band} (+{delta:.1f} dB)",
+            detail=f"{ev.get('freq_hz', 0)} Hz @ {ev.get('power_db', 0)} dBFS",
+            glyph_alert=_GLYPH_RF_ANOMALY,
+        ))
+
+    events.sort(key=lambda e: (e.epoch_sec, e.signal_class, e.kind, e.summary))
+
+    clusters: list[IncidentCluster] = []
+    if events:
+        cur: list[IncidentEvent] = [events[0]]
+        for ev in events[1:]:
+            if (ev.epoch_sec - cur[-1].epoch_sec) <= window_sec:
+                cur.append(ev)
+            else:
+                clusters.append(_score_cluster(cur))
+                cur = [ev]
+        clusters.append(_score_cluster(cur))
+
+    multi_hits = sum(1 for c in clusters if len(c.signal_classes) >= 2)
+    comp_score = max((c.score for c in clusters), default=0)
+    comp_level = _severity_level(comp_score)
+    top_glyph = _recommended_glyph_for_events(events, comp_level) if events else _GLYPH_NONE
+    gen = generated_utc or _utc_iso()
+    return IncidentTimeline(
+        generated_utc=gen,
+        site=effective_site,
+        window_sec=float(window_sec),
+        clusters=clusters,
+        total_events=len(events),
+        multi_class_hits=multi_hits,
+        composite_score=comp_score,
+        composite_level=comp_level,
+        recommended_glyph=top_glyph,
+    )
+
+
+def _score_cluster(events: list[IncidentEvent]) -> IncidentCluster:
+    classes = sorted({e.signal_class for e in events})
+    base = max(e.severity for e in events)
+    extra = min(20, max(0, len(events) - 1) * 5)
+    boost = 35 if len(classes) >= 3 else 20 if len(classes) == 2 else 0
+    score = max(0, min(100, base + extra + boost))
+    level = _severity_level(score)
+    glyph = _recommended_glyph_for_events(events, level)
+    if len(classes) >= 2:
+        note = f"Correlated multi-signal incident ({' + '.join(c.upper() for c in classes)})"
+    else:
+        note = f"Single-class {classes[0].upper()} cluster ({len(events)} event(s))"
+    return IncidentCluster(
+        window_start_utc=events[0].timestamp_utc,
+        window_end_utc=events[-1].timestamp_utc,
+        events=events,
+        signal_classes=classes,
+        score=score,
+        level=level,
+        recommended_glyph=glyph,
+        correlation_note=note,
+    )
+
+
+def export_timeline_kcase_bytes(
+    timeline: IncidentTimeline | dict,
+    passphrase: str,
+    *,
+    case_id: str | None = None,
+    origin: str = "linux",
+    iterations: int | None = None,
+) -> bytes:
+    """Serialize a correlated tactical incident timeline into an encrypted `.kcase` blob."""
+    cb = _import_casebook()
+    data = timeline.to_dict() if isinstance(timeline, IncidentTimeline) else dict(timeline)
+    payload = json.dumps(data, indent=2, sort_keys=True).encode("utf-8")
+    cid = case_id or _default_case_id("timeline", str(data.get("site") or "site"))
+    item: dict = {"kind": "recon_baseline", "path": "recon/timeline.json", "data": payload}
+    iters = cb.DEFAULT_ITERATIONS if iterations is None else int(iterations)
+    return cb.pack_casebook_bytes(cid, [item], passphrase, origin=origin, iterations=iters)
+
+
+def export_timeline_kcase(
+    dest_path: Path | str,
+    timeline: IncidentTimeline | dict,
+    passphrase: str,
+    *,
+    case_id: str | None = None,
+    origin: str = "linux",
+    iterations: int | None = None,
+) -> Path:
+    """Write a correlated tactical incident timeline into an encrypted `.kcase` bundle (0600, atomic)."""
+    cb = _import_casebook()
+    data = timeline.to_dict() if isinstance(timeline, IncidentTimeline) else dict(timeline)
+    payload = json.dumps(data, indent=2, sort_keys=True).encode("utf-8")
+    cid = case_id or _default_case_id("timeline", str(data.get("site") or "site"))
+    item: dict = {"kind": "recon_baseline", "path": "recon/timeline.json", "data": payload}
+    iters = cb.DEFAULT_ITERATIONS if iterations is None else int(iterations)
+    return cb.pack_casebook(dest_path, cid, [item], passphrase, origin=origin, iterations=iters)

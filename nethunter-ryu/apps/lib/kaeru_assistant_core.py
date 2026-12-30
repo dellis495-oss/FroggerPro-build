@@ -979,6 +979,90 @@ LOCAL_TOOLS = {
     "recon_diff": "Compare a saved Wi-Fi/BLE baseline JSON against current scan records.",
     "net_explain": "Summarize socket table counts and notable TOR/TRACKER/WAN endpoints.",
     "voice_to_notes": "Format a voice transcript into a KaeruNotes Markdown preview (read-only).",
+    "ir_runbook": "Offline incident-response playbook (evil_twin, ble_tracker, duress_recovery, usb_rogue, killswitch_trip).",
+}
+
+IR_RUNBOOKS = {
+    "evil_twin": (
+        "Evil Twin / Rogue AP Response",
+        [
+            "Disconnect Wi-Fi immediately and disable auto-join for the affected SSID.",
+            "Switch to cellular/Tor-strict profile or airplane mode until clear.",
+            "Do not enter credentials, MFA codes, or captive-portal prompts.",
+        ],
+        [
+            "Export the KaeruRecon anomaly report as an encrypted .kcase bundle.",
+            "Record BSSID, channel, security mode downgrade, and UTC timestamp.",
+        ],
+        [
+            "Rotate any passwords or session tokens used on the network during the window.",
+            "Verify the legitimate AP BSSID and WPA3/WPA2 settings before reconnecting.",
+        ],
+    ),
+    "ble_tracker": (
+        "Persistent BLE Tracker Response",
+        [
+            "Note the tracker fingerprint/name and window count without approaching unfamiliar vehicles/locations.",
+            "Move to a public, well-lit location before stopping if you suspect physical tracking.",
+            "Disable unnecessary Bluetooth advertising / switch to stealth posture.",
+        ],
+        [
+            "Export KaeruRecon windowed sightings into an encrypted .kcase bundle.",
+            "Keep screenshots/receipts offline without posting live location details.",
+        ],
+        [
+            "Check personal bags, vehicle, and outer pockets for unauthorized tags.",
+            "If an unknown tag is found, follow local safety guidance before resetting or discarding it.",
+        ],
+    ),
+    "duress_recovery": (
+        "Duress / Decoy Session Recovery",
+        [
+            "Confirm you are in a physically safe environment before touching primary credentials.",
+            "Do not re-enter the primary passphrase while observed or on an untrusted device.",
+            "Verify whether covert panic wiped caches, clipboard, or active tokens.",
+        ],
+        [
+            "Check vault integrity and last known verified backup snapshot hash.",
+            "Inspect KaeruNotes/KaeruPass only after restoring a clean trusted session.",
+        ],
+        [
+            "Rotate compromised primary passphrases, recovery codes, and hardware keys.",
+            "Re-enroll YubiKey/Shamir recovery shares and build a fresh decoy vault if exposed.",
+        ],
+    ),
+    "usb_rogue": (
+        "Rogue USB / BadUSB Response",
+        [
+            "Unplug the untrusted USB device immediately and lock the screen.",
+            "Disable USB debugging (ADB) and restrict USB gadget/data modes in RyuHeart.",
+            "Switch to charge-only or USB lock mode while moving away.",
+        ],
+        [
+            "Capture device/kernel logs (dmesg/lsusb/kaeru-doctor) locally without connecting to untrusted networks.",
+            "Record timestamp and physical source of the cable or dongle.",
+        ],
+        [
+            "Audit recently created users, SSH keys, autorun scripts, and clipboard contents.",
+            "Reboot into a verified boot state and run kaeru-doctor integrity audit.",
+        ],
+    ),
+    "killswitch_trip": (
+        "Network Killswitch Trip Response",
+        [
+            "Leave the killswitch engaged — do not disable firewall drop rules blindly.",
+            "Verify why egress was dropped (VPN tunnel down, Tor circuit stall, or DNS leak attempt).",
+            "Pause sensitive transfers until tunnel/Tor health is re-established.",
+        ],
+        [
+            "Inspect KaeruNet flows and PCAP leak report for plaintext DNS/HTTP attempts.",
+            "Export incident timeline/evidence to encrypted .kcase if unexpected egress occurred.",
+        ],
+        [
+            "Validate WireGuard config (AllowedIPs, DNS, PostUp/PostDown) or restart Tor cleanly.",
+            "Confirm zero non-tunnel leaks before resuming normal operations.",
+        ],
+    ),
 }
 
 
@@ -1091,6 +1175,26 @@ def run_local_tool(name, args=None):
             lines.append("Notable:")
             lines.extend(f"- {row}" for row in notable)
         return {"tool": name, "read_only": True, "counts": counts, "summary": "\n".join(lines)}
+
+    if name == "ir_runbook":
+        key = str(params.get("incident") or params.get("topic") or "").strip().lower()
+        if key not in IR_RUNBOOKS:
+            valid = ", ".join(sorted(IR_RUNBOOKS))
+            raise AssistantError(f"Unknown incident runbook '{key}'. Valid runbooks: {valid}")
+        title, contain, preserve, recover = IR_RUNBOOKS[key]
+        lines = [f"## {title}", "", "### Contain"]
+        lines.extend(f"- {step}" for step in contain)
+        lines.extend(["", "### Preserve"])
+        lines.extend(f"- {step}" for step in preserve)
+        lines.extend(["", "### Recover"])
+        lines.extend(f"- {step}" for step in recover)
+        return {
+            "tool": name,
+            "read_only": True,
+            "incident": key,
+            "title": title,
+            "summary": "\n".join(lines),
+        }
 
     # voice_to_notes (read-only preview; caller decides whether to save)
     import kaeru_notes_core as notes
