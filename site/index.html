@@ -234,6 +234,18 @@
       <p><strong>Emergency calls:</strong> 911 worked on NetHunter Pro and Ryu Arch with our test phone and carrier. Other carriers and countries may differ, so keep another working phone with you.</p>
     </div>
 
+    <h2 id="known-problems">Known Problems in Android 1.0.10</h2>
+    <div class="card card-warn">
+      <ul>
+        <li><strong>Do not rely on the side button wipe.</strong> On our phone it recently did not respond. We suspect
+          the phone falls asleep during the hold when the screen is off, but have not proven that yet.</li>
+        <li><strong>Dual boot:</strong> the panic wipe erases your Linux data but leaves Linux's start-up files. Ryu
+          Recovery may then still offer to start Linux and refuse Android updates. To clear them, use
+          <strong>Wipe</strong> in Ryu Recovery.</li>
+      </ul>
+      <p>Fixes for both are in the source. They have not been tested on a phone and are not in any download yet.</p>
+    </div>
+
     <h2 id="coming-soon">Coming Soon</h2>
     <p class="lead mb-md">What we are working on now. No dates yet; watch this page.</p>
     <div class="grid">
@@ -241,6 +253,19 @@
         <span class="tag tag-soon">Needs a phone test</span>
         <h3>Linux 1.0.10 test results</h3>
         <p>Install tests of Ryu Arch and NetHunter 1.0.10 on a phone, with results on this page. eSIM testing for all Linux builds.</p>
+      </div>
+      <div class="card card-soon">
+        <span class="tag tag-soon">Needs a phone test</span>
+        <h3>Next version: Ryu Recovery and the panic wipe</h3>
+        <p>Boot partition backups, flashing a single boot image with a check afterwards, and fixes for the
+          <a href="#known-problems">known problems</a>. In the source, tested on a PC only.</p>
+      </div>
+      <div class="card card-soon">
+        <span class="tag tag-soon">Needs a phone test</span>
+        <h3>Next version: Kaeru apps</h3>
+        <p>Decoy vaults in Pass and Notes, a recovery secret split into parts in Pass, VPN and Tor firewall rules in
+          Net, and file sending by moving QR codes in Drop and QR. Linux also gets a Control Center and an OSINT app.
+          In the source, tested on a PC only.</p>
       </div>
       <div class="card card-soon">
         <span class="tag tag-soon">Planned</span>
@@ -275,8 +300,8 @@
         <p>
           Native <code>kaeru-button</code> daemon maps Nothing Phone (4a) Pro's side key
           (<code>EV_KEY 250</code>): short-press cycles posture (Ops / Hardened / Dark),
-          double-press locks down Dark + Tor + USB, and a 4s hold or 5× rapid press triggers
-          Hardware Panic, which <strong>erases the whole phone</strong>. The lock-screen Duress PIN
+          double-press locks down Dark + Tor + USB, and a 4s hold or 5× rapid press is meant to trigger
+          Hardware Panic, which <strong>erases the whole phone</strong> (see <a href="#known-problems">known problems</a>). The lock-screen Duress PIN
           (PBKDF2-HMAC-SHA256) also factory resets by default, or can be set to a smaller wipe with an
           optional 16 MiB LUKS2 vault header shred. Neither can be undone. Both sit alongside a <strong>23-signal Intrusion Detection</strong>
           monitor (KernelSU module diff, ADB keys, <code>LD_PRELOAD</code>, proxy/Private DNS
