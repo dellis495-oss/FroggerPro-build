@@ -192,6 +192,14 @@ class RyuArchTests(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0, bad)
             self.assertIn("Stopped:", r.stderr)
 
+    def test_packages_reach_pacman_one_by_one(self):
+        """The guest script is an expanded here-document: a quoted array became one package name."""
+        customize = (ARCH / "customize.sh").read_text()
+        line = next(l for l in customize.splitlines() if l.startswith("pacman -S ") and "PKGS" in l)
+        script = f'PKGS=(kwin konsole tor)\nbash <<GUEST\npacman() {{ printf "%s\\\\n" "\\$@"; }}\n{line}\nGUEST\n'
+        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(out[-3:], ["kwin", "konsole", "tor"])
+
     def test_plasma_display_wiring(self):
         service = (ARCH / "ryu-plasma.service").read_text()
         disp_conf = (ARCH / "95-ryu-arch-display.conf").read_text()

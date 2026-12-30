@@ -42,7 +42,7 @@ install -m 644 "$TOP"/frogger-build/dualboot-45g/grow-55g/{make-gpt,make-gpt-sto
 # The RyuHeart and Arch images have the user "ryu"; the plain Kali one has "kali".
 emergency="**Emergency calls:** 911 worked on our test phone and carrier. Other phones, carriers and countries may differ, so do not rely on this phone alone."
 title="RyuKaeru NetHunter Pro" base="Kali NetHunter Pro" tested="an earlier build of this system"
-status="This edition has been tested on our phone; this download is a newer build of it."
+status="This edition has been tested on our phone; this download is a newer build with a newer kernel and has not been installed on a phone yet."
 tools='The image has the basic NetHunter tools. To add more, use `sudo apt install`, for example `kali-linux-default` (many GB, use Wi-Fi).'
 sources="Kali packages come unmodified from https://kali.download/kali and their sources from the same place."
 case $(head -n1 "$B/PRODUCT.txt") in

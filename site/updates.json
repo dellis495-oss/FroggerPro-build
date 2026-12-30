@@ -1,17 +1,17 @@
 [
   {
-    "datetime": 1798518111,
+    "datetime": 1798639162,
     "type": "RELEASE",
-    "version": "1.0.9",
+    "version": "1.0.10",
     "files": [
       {
-        "filename": "RyuKaeruOS-1.0.9-20261229-FroggerPro.zip",
-        "sha256": "e62730625b82f0f3475843585d80843c3cf81da080ddb52eea5f173549bf132f",
-        "size": 5211054326,
-        "url": "https://ota.reapingonline.org/ryukaeruos/FroggerPro/RyuKaeruOS-1.0.9-20261229-FroggerPro.zip",
+        "filename": "RyuKaeruOS-1.0.10-20261230-FroggerPro.zip",
+        "sha256": "c84a3eb9d5a8613ec2988976d9101224201d622a2f51628f90eb795d32ad02fb",
+        "size": 5243076913,
+        "url": "https://ota.reapingonline.org/ryukaeruos/FroggerPro/RyuKaeruOS-1.0.10-20261230-FroggerPro.zip",
         "os_sdk_level": 37,
         "os_patch_level": "2026-12-01",
-        "ota_property_files": "payload_metadata.bin:5181:185618,payload.bin:5181:5211045701,payload_properties.txt:5211050940:156,apex_info.pb:2506:1480,care_map.pb:4033:1081,metadata:69:728,metadata.pb:865:1593"
+        "ota_property_files": "payload_metadata.bin:5181:188449,payload.bin:5181:5243068288,payload_properties.txt:5243073527:156,apex_info.pb:2506:1480,care_map.pb:4033:1081,metadata:69:728,metadata.pb:865:1593"
       }
     ]
   }

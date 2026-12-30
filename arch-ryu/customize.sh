@@ -100,7 +100,8 @@ fi
 # qemu-aarch64 on x86_64 cannot load aarch64 seccomp BPF (EINVAL 22), so pass --disable-sandbox
 # only at build time; the shipped /etc/pacman.conf keeps only DisableSandboxFilesystem.
 pacman -Syu --noconfirm --disable-sandbox
-pacman -S --noconfirm --needed --disable-sandbox "${PKGS[@]}"
+# Unquoted on purpose: this here-document is expanded first, so quotes would make one long package name.
+pacman -S --noconfirm --needed --disable-sandbox ${PKGS[*]}
 if [[ $HAS_RYU_REPO == 1 ]]; then
     pacman -Sy --noconfirm --disable-sandbox
     mapfile -t step6_pkgs < <(pacman -Slq ryu 2>/dev/null || true)
