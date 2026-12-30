@@ -2,9 +2,15 @@
 SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 SPDX-License-Identifier: GPL-3.0-only
 -->
-# RyuKaeruOS Wave 3 & Wave 4 Add-ons Reference
+# RyuKaeruOS Waves 3–8 Add-ons Reference
 
-Operator reference for the cross-OS security, air-gap, tactical field, recovery, and UI features landed in Wave 3 (`FB bf06d6d`, `FP 0b9a02d`) and Wave 4 (`FB 9b3448f`, `FP 0d935a5`).
+Operator reference for the cross-OS security, air-gap, tactical field, recovery, USB field-kit, and UI features landed across:
+- **Wave 3**: `FB bf06d6d`, `FP 0b9a02d`
+- **Wave 4**: `FB 9b3448f`, `FP 0d935a5`
+- **Wave 5–6**: `FB 816464a` / `57d0d6b`, `FP 032ce6b` / `3464c82`
+- **Audit fixes**: `FB 596aebe`, `FP 49c627e` / `454993c`
+- **Wave 7**: `FB ee3a7f0`, `FP 64a545f`
+- **Wave 8**: `FB 22f0cb8`, `FP d52cee1`
 
 ## 1. Linux Kaeru App Suite (16 Apps)
 
@@ -110,8 +116,45 @@ Under `FP/recovery/ryu/` (strictly never mounting/reading `/data` or starting Ke
 - **Verified raw boot-partition backup** (`boot_backup.{h,cpp}`): streams allowlisted partitions (`boot`, `init_boot`, `vendor_boot`, `dtbo`, `recovery` + `_a`/`_b`) atomically (`0600`) with canonical `manifest.json` (`format: "ryu-boot-backup-v1"`) and fail-closed `VerifyBackupManifest`.
 - **Appearance & accessibility settings** (`settings.{h,cpp}`): `font_scale` (`NORMAL`/`LARGE`/`XL`), `brightness_pct` (`15..100`), and `high_contrast` palette, persisted safely at `/tmp/ryu-recovery-settings.conf` (`O_NOFOLLOW`).
 
-## 9. Known Notes / Next Steps
+## 9. Wave 7 & Wave 8 Additions
+
+### 9.1 Field USB Recovery Kit (`ryu-field-kit-v1`)
+- **Builder**: `FB/make-field-usb-kit.py` (also via `FB/ryukaeru.sh field-usb-kit ...`)
+  - Flags: `--linux-dir <dir>`, `--android-ota <zip>`, `--android-images-dir <dir>`, `--out <usb_dir>`, `--label <suffix>`, `--split-mb 3500` (FAT32-safe `.part00`/`.part01` splitting of `ryu_linux.simg`), `--verify <kit_dir>`, `--allow-unset-password`.
+  - Validates Linux bundle `SHA256SUMS`, refuses unset `PUBLIC.txt` login password unless `--allow-unset-password`, enforces allowlists (`vbmeta` strictly last for Linux; `recovery` and `vbmeta` strictly last for Android), writes canonical sorted `manifest.json` (`format: "ryu-field-kit-v1"`) + `SHA256SUMS` atomically (`O_NOFOLLOW`).
+- **Ryu Recovery installer** (`FP/recovery/ryu/{usb_install,sparse_flash,rescue_bundle,preflight}.{h,cpp}`):
+  - Discovers `KaeruOS/field-kit*`, verifies every file's size + SHA-256 BEFORE writing a single byte, streams sparse `.simg` or `.part00..NN` chunks with `fsync` + read-back check, enforces `by-name` symlink checks and slot safety, and runs preflight checks before flashing.
+  - Verified end-to-end by live Python `make-field-usb-kit.py` -> C++20 `usb_install` + `sparse_flash` harness in `FB/tests/test_cross_os_interop.py`.
+
+### 9.2 Change Linux from USB inside Android
+- **Native sparse writer**: `FP/security-modes/ryu_sparse_write.cpp` (Soong `ryu-sparse-write`, pure C++20 zero-dep Android sparse `0xed26ff3a` stream writer supporting single `.simg` or `.part00..NN`, `RAW`/`FILL`/`DONT_CARE`/`CRC32`, `O_NOFOLLOW`, `fsync` + `BLKFLSBUF` read-back verification).
+- **Root script**: `FP/security-modes/kaeru-usb-linux.sh` (Soong `kaeru_usb_linux`, POSIX `sh`/`mksh` + `sha256sum` only — no `openssl`, no `python3`):
+  - `--list [--usb-root <dir>]`: scans `/mnt/media_rw/*` and `/storage/*` for `KaeruOS/field-kit*`.
+  - `--verify <kit_dir>`: validates `ryu-field-kit-v1` manifest, refuses symlinks/traversal/forbidden partitions/unset passwords, re-hashes every file via `sha256sum`.
+  - `--install <kit_dir> [--dry-run] [--root <fake_root>] [--slot-suffix _a]`: refuses active Android slot or mounted `ryu_linux`/`ryu_shared`, verifies `by-name` links match partition names, streams `ryu_linux.simg`/parts via `ryu-sparse-write`, flashes allowlisted Linux boot images with `vbmeta` strictly last and SHA-256 read-back verification.
+- **RyuHeart UI** (`FP/apps/RyuHeart/src/org/froggerpro/ryuheart/{AddonPanels,AddonRules}.kt`, `assets/scripts/kaeru-usb-linux`):
+  - **Change Linux from USB** card (Scan, Verify, Dry-Run Preflight, confirmed Install Linux to Slot B, Boot into Linux shortcut).
+  - **Unified `DeviceReadiness` Scorecard** combining real outputs from `kaeru-doctor`, `kaeru-panic --deadman-status`, `ryu-shared backup-verify`, and `KaeruPrivacyAudit` baseline JSON (never fakes unchecked states).
+
+### 9.3 Cross-OS App Upgrades (Waves 7–8)
+- **KaeruVoice** (`kaeru_voice_core.py`, `bin/kaeru-voice`, `FP/apps/KaeruVoice/.../VoiceForensic.kt`): strict 16-bit PCM WAV span redaction (silence or deterministic 1 kHz beep), canonical acoustic custody receipt JSON (optional constant-time HMAC-SHA256), `.kcase` export (`kind="voice_note"`), `ryu_shared` LWW index sync (`0600` `.bak`), and Wave 8 PII auto-redaction.
+- **KaeruDolphy** (`kaeru_dolphy_core.py`, `bin/kaeru-dolphy`, `FP/apps/KaeruDolphy/.../DolphySignalAudit.kt`): offline `.sub`/`.ir`/`.nfc`/`.rfid` parser, fixed vs rolling classifier, weak MIFARE Classic key flagging, signal fingerprint & diff, static DuckyScript risk auditor (`0..100`), `.kcase` export.
+- **KaeruFiles** (`kaeru_files_core.py`, `bin/kaeru-files`, `FP/apps/KaeruFiles/.../BinaryTriage.kt`): magic-byte vs extension mismatch detector, JPEG/PNG/PDF polyglot trailing-payload detector, 4 KiB sliding-window Shannon entropy profiler, pure-binary ELF32/64 hardening inspector (PIE/NX/RELRO/stripped), and canonical `ryu-wipe-receipt-v1` secure-wipe receipts.
+- **KaeruPrivacyAudit** (`kaeru_privacy_core.py`, `bin/kaeru-privacy`, `FP/apps/KaeruPrivacyAudit/.../PostureBaseline.kt`): canonical `KPA1` posture baseline snapshot, hardening scorecard (`0..100`), typed drift alerts (`NEW_DANGEROUS_PERM`, `NEW_TRACKER`, `NEW_USER_CA`, `CLEARTEXT_REGRESSION`, `SCORE_DROP` on Android; `NEW_LISTENING_SOCKET`, `SSH_HARDENING_REGRESSION`, `NEW_SUID_BINARY`, `FIREWALL_DISABLED`, `SYSCTL_REGRESSION`, `SCORE_DROP` on Linux), atomic `0600` symlink-refused storage, and `.kcase` export (`kind="recon_baseline"`).
+- **KaeruNet** (`kaeru_net_core.py`, `bin/kaeru-net`, `FP/apps/KaeruNet/core/.../CertInspector.kt`): pure-DER X.509 certificate inspector added alongside PCAP/PCAPNG leak inspector.
+- **KaeruQR** (`kaeru_qr_stream.py`, `FP/apps/KaeruQR/core/.../QrStreamCodec.kt`): resumable `KQR1` stream sessions.
+- **KaeruSDR** (`kaeru_sdr_core.py`, `bin/kaeru-sdr`, `FP/apps/KaeruSDR/core/.../RfAnomalyDetector.kt`): SDR spectrum capture replay.
+- **KaeruKeyboard** (`FP/apps/KaeruKeyboard/core/.../OpSecPasteHygiene.kt`): URL tracker stripper, zero-width/bidi homograph detector, ephemeral Diceware helper.
+- **KaeruLauncher** (`FP/apps/KaeruLauncher/core/.../TacticalProfile.kt`): `DAILY`/`TRAVEL`/`FIELD` drawer visibility profiles.
+- **KaeruControl** (`kaeru_control_core.py`, `bin/kaeru-control`): live backups & posture cards.
+- **Slot B Recovery QR** (`FB/slotb-crypt/recovery_qr.py`): `split_recovery_uri` / `reconstruct_recovery_uri` (`KSS1` M-of-N shares) + `split`/`reconstruct` CLI subcommands.
+- **Performance Gate** (`FB/ryu-perf.py`): `--compare <baseline.json> <current.json>` regression detector and `--report-md` Markdown summary.
+
+### 9.4 Unified Verification
+- `FB/tests/test_cross_os_interop.py`: 10/10 cross-OS compatibility tests pinning `KPV2`/`KNV2`, `KSS1`, `KQR1`/`KQA1`, `.kcase` (+ live `kotlinc`), `ryu-shared.sh` HMAC clip & backup, live Python -> C++20 `ryu-field-kit-v1` single & FAT32-split installs, `KaeruVoice` WAV redaction & receipt, `KaeruDolphy` signal fingerprints & DuckyScript, `KaeruFiles` triage & wipe receipt, `KaeruPrivacyAudit` `KPA1` `.kcase`, and `slotb-crypt` `KSS1`.
+
+## 10. Known Notes / Next Steps
 
 - Run a Soong build of `KaeruDrop` to refresh its `classpath.rsp` with the newly added `Aperture_com.google.zxing_core` dependency (verified compiling cleanly when supplied from `KaeruQR`'s `classpath.rsp`).
-- On-device validation is still pending for Ryu Recovery Stage 2/2.5 target screens and the new Wave 3–4 Android/Linux UI flows (all host unit tests, ASan/UBSan C++ suites, sequential `typecheck-app.sh`, `offline-tests.sh`, and cross-OS vector tests pass).
+- On-device validation is pending for Ryu Recovery Stage 2/2.5 target screens, `kaeru-usb-linux.sh` live flashing on hardware, and Wave 3–8 Android/Linux UI flows (all host unit tests, ASan/UBSan C++ suites, sequential `typecheck-app.sh`, `offline-tests.sh`, and cross-OS vector tests pass).
 - Firewall tests in `FP/security-modes/tests/run-host-tests.sh` skip on hosts without `iptables`/`ip6tables`/`ip`/`ping`/`unshare`.

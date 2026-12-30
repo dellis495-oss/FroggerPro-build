@@ -13,6 +13,7 @@
   <link rel="canonical" href="https://reapingonline.org/legal">
   <link rel="icon" type="image/png" href="/assets/kaeru-emblem-512.png">
   <link rel="stylesheet" href="/assets/style.css?v=1011">
+  <script src="/assets/site.js" defer></script>
 </head>
 <body>
   <header>
@@ -21,13 +22,14 @@
         <img src="/assets/kaeru-emblem.svg" alt="Ryū KaeruOS Emblem">
         <span>Ryū KaeruOS™<small>reapingonline.org</small></span>
       </a>
-      <nav>
+      <button class="nav-toggle" type="button" data-nav-toggle aria-expanded="false" aria-controls="site-nav">Menu</button>
+      <nav class="nav-links" id="site-nav" data-nav-menu>
         <a href="/">Overview</a>
         <a href="/downloads">Downloads &amp; Verify</a>
-        <a href="/#coming-soon">Coming Soon</a>
-        <a href="/#contribute">Contribute &amp; Donate</a>
+        <a href="/#suite">Kaeru Suite</a>
+        <a href="/#field-usb">Field USB Kit</a>
         <a class="active" href="/legal">Legal &amp; GPL Source</a>
-        <a href="https://intake.reapingonline.org/">Report / Request</a>
+        <a href="https://intake.reapingonline.org/" rel="noopener noreferrer">Report / Request</a>
         <a href="https://github.com/dellis495-oss" rel="noopener noreferrer">GitHub</a>
       </nav>
     </div>
@@ -50,14 +52,18 @@
       <div class="card card-accent">
         <h3>Kaeru Applications &amp; Security Tooling — GPL-3.0-only</h3>
         <p>
-          All original Ryū KaeruOS apps (<code>RyuHeart</code>, <code>KaeruLauncher</code>,
-          <code>KaeruAssistant</code>, <code>KaeruCamera</code>, <code>KaeruQR</code>,
-          <code>KaeruDolphy</code>, <code>KaeruPrivacyAudit</code>, <code>KaeruFiles</code>,
-          <code>KaeruRecon</code>, <code>KaeruOSINT</code>, <code>KaeruGlyph</code>,
-          <code>KaeruCommon</code>, <code>FroggerEsimMode</code>, plus Ryū KaeruOS UI additions in
+          All original Ryū KaeruOS Android &amp; Linux apps (<code>RyuHeart</code>,
+          <code>KaeruLauncher</code>, <code>KaeruAssistant</code>, <code>KaeruCamera</code>,
+          <code>KaeruQR</code>, <code>KaeruDolphy</code>, <code>KaeruPrivacyAudit</code>,
+          <code>KaeruFiles</code>, <code>KaeruRecon</code>, <code>KaeruOSINT</code>,
+          <code>KaeruPass</code>, <code>KaeruNotes</code>, <code>KaeruNet</code>,
+          <code>KaeruDrop</code>, <code>KaeruSDR</code>, <code>KaeruVoice</code>,
+          <code>KaeruGlyph</code>, <code>KaeruControl</code>, <code>KaeruCommon</code>,
+          <code>FroggerEsimMode</code>, plus Ryū KaeruOS UI additions in
           <code>KaeruKeyboard</code>), native daemons &amp; scripts (<code>kaeru-mode</code>,
-          <code>kaeru-button</code>, <code>kaeru-duress</code>, <code>kaeru-bfu</code>,
-          <code>kaeru-vault</code>, <code>kaeru-compartment</code>, <code>kaeru-glyph</code>,
+          <code>kaeru-button</code>, <code>kaeru-duress</code>, <code>kaeru-panic</code>,
+          <code>kaeru-bfu</code>, <code>kaeru-vault</code>, <code>kaeru-compartment</code>,
+          <code>kaeru-glyph</code>, <code>kaeru-usb-linux</code>, <code>ryu-sparse-write</code>,
           <code>selinux-switch</code>), and release tooling (<code>frogger-build</code>) are
           licensed under the <strong>GNU General Public License v3.0 only</strong>
           (<code>SPDX-License-Identifier: GPL-3.0-only</code>).
@@ -168,11 +174,29 @@
       are extracted from stock device firmware rather than redistributed as open-source software.
     </p>
 
-    <h2>5. Privacy &amp; Contact</h2>
-    <p class="text-muted">
-      <code>reapingonline.org</code> serves pure static HTML/CSS with zero third-party scripts,
-      zero analytics, and zero cookies. For licensing, trademark, source requests, or security
-      reports, contact <strong>ReapinOnline</strong> at <code>reaper@reapingonline.org</code>.
+    <h2>5. Privacy, Verification &amp; Contact</h2>
+    <div class="grid">
+      <div class="card">
+        <h3>Strict Static Privacy Posture</h3>
+        <p class="text-muted">
+          <code>reapingonline.org</code> serves static HTML, CSS, and minimal self-hosted JavaScript
+          with a strict Content Security Policy (<code>default-src 'none'</code>), zero third-party
+          scripts, zero analytics, zero external fonts, and zero cookies.
+        </p>
+      </div>
+      <div class="card">
+        <h3>Honest Verification Disclaimer</h3>
+        <p class="text-muted">
+          Published ROM releases carry explicit checksums and signing keys for offline verification.
+          Newer cross-OS add-ons and recovery workflows are verified via automated PC host unit,
+          sanitizer, and interop suites; features pending live phone validation are clearly marked
+          on the homepage and downloads page.
+        </p>
+      </div>
+    </div>
+    <p class="text-muted mt-sm">
+      For licensing, trademark, source requests, or security reports, contact
+      <strong>ReapinOnline</strong> at <code>reaper@reapingonline.org</code>.
     </p>
   </main>
 
@@ -182,6 +206,7 @@
       <span>
         <a href="/">Overview</a> ·
         <a href="/downloads">Downloads</a> ·
+        <a href="/legal">Legal</a> ·
         <a href="/.well-known/security.txt">security.txt</a>
       </span>
     </div>
