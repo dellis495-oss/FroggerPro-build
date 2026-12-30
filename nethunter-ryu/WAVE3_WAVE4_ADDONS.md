@@ -45,7 +45,7 @@ Operator reference for the cross-OS security, air-gap, tactical field, recovery,
 
 ## 3. Cross-OS GF(256) Shamir Recovery Split (`KSS1`)
 
-- **Implementations**: `FB/nethunter-ryu/apps/lib/kaeru_shamir.py`, `FP/apps/KaeruPass/core/.../ShamirSplit.kt`, `FP/apps/KaeruPass/src/.../ShamirDialog.kt`.
+- **Implementations**: `FB/nethunter-ryu/apps/lib/kaeru_shamir.py`, `FB/nethunter-ryu/apps/bin/kaeru-pass`, `FP/apps/KaeruPass/core/.../ShamirSplit.kt`, `FP/apps/KaeruPass/src/.../ShamirDialog.kt`.
 - **Share format** (AES irreducible polynomial `0x11B`):
   - `KSS1|<set_id_8hex>|<threshold>-<total>|<share_idx>|<sha256_prefix_8hex>|<b64url_share_bytes>`
   - Unpadded canonical base64url; bounds `2 <= threshold <= total <= 16`, secret `1..4096` bytes.

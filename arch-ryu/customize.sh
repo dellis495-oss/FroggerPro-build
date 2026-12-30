@@ -555,6 +555,7 @@ for exe in /usr/bin/startplasmamobile /usr/bin/startplasma-wayland /usr/bin/kwin
            /usr/bin/gnome-calls /usr/bin/chatty /usr/bin/angelfish /usr/bin/tor \
            /usr/libexec/froggerpro-display-setup /usr/libexec/froggerpro-backlight-kick /usr/libexec/ryu-usb-ncm /usr/libexec/froggerpro-wifi-init \
            /usr/libexec/froggerpro-switch-android /usr/bin/qbootctl /usr/bin/ryu-android-confirm \
+           /usr/libexec/ryu-start-recovery \
            /usr/bin/ryu-control /usr/bin/ryu-role-install /usr/libexec/ryu-firstboot; do
     [[ -x "$r$exe" ]] || { echo "Missing executable: $exe" >&2; exit 1; }
 done

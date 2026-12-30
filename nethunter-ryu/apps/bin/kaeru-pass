@@ -16,6 +16,7 @@ for _cand in (_BASE / "lib/ryukaeru", _BASE / "lib"):
         sys.path.insert(0, str(_cand))
 
 import kaeru_pass_core as core
+import kaeru_shamir as shamir
 import kaeru_sync as ksync
 import kaeru_ui as ui
 import kaeru_yubikey as yk
@@ -602,6 +603,174 @@ class Window(Pages):
         )
         dlg.present(self)
 
+    def _shamir_sheet(self):
+        if self.vault is None or self.is_duress:
+            return
+        state = {"secret": "", "shares": [], "raw_shares": "", "recovered": "", "shown": False}
+
+        stack = Gtk.Stack(vhomogeneous=False)
+
+        # --- Split tab ---
+        secret_entry = entry("Secret or recovery key to split", lambda t: state.__setitem__("secret", t), secret=True)
+        use_pw_btn = ui.main_button("Use current vault passphrase", lambda: (
+            secret_entry.set_text(self.passphrase),
+            state.__setitem__("secret", self.passphrase),
+        ))
+        thresh_spin = Gtk.SpinButton.new_with_range(shamir.MIN_THRESHOLD, shamir.MAX_TOTAL, 1)
+        thresh_spin.set_value(2)
+        total_spin = Gtk.SpinButton.new_with_range(shamir.MIN_THRESHOLD, shamir.MAX_TOTAL, 1)
+        total_spin.set_value(3)
+
+        def _sync_bounds(*_):
+            t = int(thresh_spin.get_value())
+            n = int(total_spin.get_value())
+            if n < t:
+                total_spin.set_value(t)
+
+        thresh_spin.connect("value-changed", _sync_bounds)
+        total_spin.connect("value-changed", _sync_bounds)
+
+        shares_box = ui.column(spacing=8)
+        split_err = ui.label("", "warning", wrap=True, visible=False)
+
+        def do_split():
+            split_err.set_visible(False)
+            refill(shares_box)
+            raw = state["secret"]
+            t = int(thresh_spin.get_value())
+            n = int(total_spin.get_value())
+            if not raw:
+                split_err.set_text("Enter a secret to split")
+                split_err.set_visible(True)
+                return
+            try:
+                shares = shamir.split(raw, t, n)
+            except shamir.ShamirError as exc:
+                split_err.set_text(str(exc))
+                split_err.set_visible(True)
+                return
+            state["shares"] = shares
+            rows = []
+            for idx, sh in enumerate(shares, start=1):
+                rows.append(card(
+                    ui.line(
+                        ui.label(f"Share {idx} of {n}", "kaeru-section", hexpand=True),
+                        ui.icon_button("copy", f"Copy share {idx} (45s)", lambda s=sh: self.copy(s, secret=True)),
+                    ),
+                    value_text(sh),
+                ))
+            refill(shares_box, *rows)
+            self.say(f"Generated {n} KSS1 shares (threshold {t})")
+
+        split_page = ui.column(
+            card(
+                ui.label("Split a secret into M-of-N GF(256) shares (KSS1).", "kaeru-soft", wrap=True),
+                secret_entry,
+                use_pw_btn,
+                ui.line(ui.label("Threshold (M)", hexpand=True), thresh_spin),
+                ui.line(ui.label("Total shares (N)", hexpand=True), total_spin),
+                split_err,
+                ui.main_button("Generate KSS1 shares", do_split),
+            ),
+            shares_box,
+            spacing=10,
+        )
+        stack.add_named(split_page, "Split")
+
+        # --- Combine tab ---
+        paste_box, paste_buf = text_box("Paste 2+ KSS1|... shares (one per line)", lambda t: state.__setitem__("raw_shares", t))
+        combine_err = ui.label("", "warning", wrap=True, visible=False)
+        rec_lbl = value_text("")
+        rec_card = card(
+            ui.label("Recovered secret (masked)", "kaeru-soft"),
+            rec_lbl,
+            ui.line(
+                ui.main_button("Show / Hide", lambda: _toggle_rec()),
+                ui.main_button("Copy (45s)", lambda: state["recovered"] and self.copy(state["recovered"], secret=True)),
+                ui.main_button("Clear", lambda: _clear_combine(), red=True),
+                homogeneous=True,
+            ),
+        )
+        rec_card.set_visible(False)
+
+        def _render_rec():
+            val = state["recovered"]
+            if not val:
+                rec_card.set_visible(False)
+                rec_lbl.set_text("")
+                return
+            rec_card.set_visible(True)
+            rec_lbl.set_text(val if state["shown"] else "•" * min(24, max(8, len(val))))
+
+        def _toggle_rec():
+            state["shown"] = not state["shown"]
+            _render_rec()
+
+        def _clear_combine():
+            state["raw_shares"] = ""
+            state["recovered"] = ""
+            state["shown"] = False
+            paste_buf.set_text("")
+            combine_err.set_visible(False)
+            _render_rec()
+
+        def do_combine():
+            combine_err.set_visible(False)
+            state["recovered"] = ""
+            state["shown"] = False
+            _render_rec()
+            lines = [ln.strip() for ln in state["raw_shares"].splitlines() if ln.strip()]
+            if len(lines) < shamir.MIN_THRESHOLD:
+                combine_err.set_text(f"Paste at least {shamir.MIN_THRESHOLD} KSS1 shares")
+                combine_err.set_visible(True)
+                return
+            try:
+                raw_bytes = bytearray(shamir.combine(lines))
+                try:
+                    try:
+                        state["recovered"] = bytes(raw_bytes).decode("utf-8")
+                    except UnicodeDecodeError:
+                        state["recovered"] = bytes(raw_bytes).hex()
+                finally:
+                    for i in range(len(raw_bytes)):
+                        raw_bytes[i] = 0
+                _render_rec()
+                self.say("Secret reconstructed")
+            except shamir.ShamirError as exc:
+                combine_err.set_text(str(exc))
+                combine_err.set_visible(True)
+
+        combine_page = ui.column(
+            card(
+                ui.label("Paste KSS1 shares to verify and reconstruct. Fails closed on mismatch.", "kaeru-soft", wrap=True),
+                paste_box,
+                combine_err,
+                ui.main_button("Reconstruct secret", do_combine),
+            ),
+            rec_card,
+            spacing=10,
+        )
+        stack.add_named(combine_page, "Combine")
+
+        def wipe_sheet(*_):
+            state["secret"] = ""
+            state["shares"] = []
+            state["raw_shares"] = ""
+            state["recovered"] = ""
+            state["shown"] = False
+            secret_entry.set_text("")
+            paste_buf.set_text("")
+            refill(shares_box)
+            _render_rec()
+
+        dlg = ui.sheet(
+            "Shamir recovery split (KSS1)",
+            ui.chips(("Split", "Combine"), "Split", lambda name: stack.set_visible_child_name(name)),
+            stack,
+        )
+        dlg.connect("closed", wipe_sheet)
+        dlg.present(self)
+
     def _export_csv_sheet(self):
         if self.vault is None:
             return
@@ -677,6 +846,7 @@ class Window(Pages):
                     ui.main_button("Decoy slot", self._duress_setup_sheet),
                     homogeneous=True,
                 ),
+                ui.main_button("Shamir split (KSS1)", self._shamir_sheet),
             ))
         refill(
             self.bodies["tools"],

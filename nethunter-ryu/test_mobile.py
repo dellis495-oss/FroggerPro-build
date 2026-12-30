@@ -71,6 +71,18 @@ class AndroidConfirmTests(unittest.TestCase):
                    thread=lambda target: types.SimpleNamespace(start=target))
         return seen
 
+    def test_recovery_uses_its_own_command_and_locks_every_button(self):
+        seen, other = {}, FakeWidget()
+        def fake_run(cmd, **kwargs):
+            seen["cmd"], seen["other"] = cmd, other.sensitive
+            return subprocess.CompletedProcess(cmd, 1, "", "Nothing was changed: slot A has no recovery.")
+        self.start(self.app, self.page, self.button, run=fake_run, other=other, target="recovery",
+                   command=["pkexec", "/usr/libexec/ryu-start-recovery"],
+                   thread=lambda target: types.SimpleNamespace(start=target))
+        self.assertEqual(seen, {"cmd": ["pkexec", "/usr/libexec/ryu-start-recovery"], "other": False})
+        self.assertIn("slot A has no recovery", self.page.description)
+        self.assertTrue(self.button.sensitive and other.sensitive)
+
     def test_app_stays_alive_until_pkexec_returns(self):
         seen = self.run_switch((0, "", ""))
         self.assertEqual(seen["cmd"], ["pkexec", "/usr/libexec/froggerpro-switch-android"])

@@ -231,6 +231,7 @@ class NetHunterTests(unittest.TestCase):
                     "usr/local/libexec/ryu-call-audio",
                     "usr/local/sbin/ryu-slotctl",
                     "usr/libexec/froggerpro-switch-android",
+                    "usr/libexec/ryu-start-recovery",
                     "usr/bin/qbootctl"):
             self.assertTrue((rootfs / rel).exists(), rel)
         # Tracked overlay: config and scripts only. Bring-up sudo, Wi-Fi/APN profiles and

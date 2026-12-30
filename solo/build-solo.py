@@ -28,6 +28,7 @@ BOOT_IMAGES = ("boot", "init_boot", "vendor_boot", "dtbo", "pvmfw", "recovery",
 SOLO_STARTUP = b"\nSOLO_NAME=userdata "    # slotb-crypt/lib.sh
 ANDROID_SWITCH = (                             # would boot an empty slot a
     "/usr/libexec/froggerpro-switch-android",
+    "/usr/libexec/ryu-start-recovery",
     "/usr/bin/ryu-android-confirm",
     "/usr/share/applications/org.froggerpro.bootandroid.desktop",
     # The quick settings button: Phosh, then Plasma Mobile. Each system has one of them.

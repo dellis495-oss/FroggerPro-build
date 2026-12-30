@@ -60,6 +60,7 @@ SHARED_HW_FILES=(
     usr/libexec/ryu-cpu-governor
     usr/libexec/ryu-haptics
     usr/libexec/ryu-modem
+    usr/libexec/ryu-start-recovery
     usr/lib/systemd/system-generators/ryu-charger-generator
     usr/lib/systemd/system/ryu-charger.service
     usr/lib/systemd/system/ryu-charger.target
