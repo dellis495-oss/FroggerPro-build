@@ -1,5 +1,5 @@
-c5a350fbaeca035a5f5af02f4c29c404531817a7e06d93b5b22aee6326cd2913  kernels/6.6.167-rc1-4k-ns-ryu-g11bfc88bd6e1/hw/boot/boot.img
-88adc5284127a7e939e8c98694f27d5ad80a5b73cea37888dd71f02165fdf3f9  kernels/6.6.167-rc1-4k-ns-ryu-g11bfc88bd6e1/hw/boot/initramfs-extra
-fc60b96be28a4102d076e290b76d2cbd1a04c1f918075438416fe2377acc7a1e  kernels/6.6.167-rc1-4k-ns-ryu-g11bfc88bd6e1/vendor_boot.img
-45fd357fa45e300a6dd59969552b6be0efbcd9141b4a45a473ddf65527b9d271  kernels/6.6.167-rc1-4k-ns-ryu-g11bfc88bd6e1/dtbo.img
-ec5ca94020147f4f364bfcbea92b9b064375a72dbe43ae5af5af96dd80f81244  kernels/6.6.167-rc1-4k-ns-ryu-g11bfc88bd6e1/hw/usr/lib/modules/6.6.167-rc1-4k-ns-ryu-g11bfc88bd6e1/modules.dep
+4bbf419c4a6d631580e5f5a9945d8cd8ba2effc030d2d270eb48b581b1458216  kernels/6.6.167-rc1-4k-ns-ryu-g249989d13470/hw/boot/boot.img
+88adc5284127a7e939e8c98694f27d5ad80a5b73cea37888dd71f02165fdf3f9  kernels/6.6.167-rc1-4k-ns-ryu-g249989d13470/hw/boot/initramfs-extra
+d100fab9e6057e4aa84839018c6e81e7c74ebae9258076188cca0e2a991e12c1  kernels/6.6.167-rc1-4k-ns-ryu-g249989d13470/vendor_boot.img
+fc88a3f8c8898e4c8a0ab00194908d2f5976d54b567dc40f8324fb9bb1e50ddf  kernels/6.6.167-rc1-4k-ns-ryu-g249989d13470/dtbo.img
+cd603b2d3bcd3233a6c89cb4419ebbc3b7bbc93fca30c43070d07e9606403ce2  kernels/6.6.167-rc1-4k-ns-ryu-g249989d13470/hw/usr/lib/modules/6.6.167-rc1-4k-ns-ryu-g249989d13470/modules.dep
