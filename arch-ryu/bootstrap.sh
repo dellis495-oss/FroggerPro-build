@@ -15,16 +15,23 @@ DEFAULT_MAX_BYTES="${RYU_ARCH_MAX_BYTES:-5368709120}"   # 5 GiB
 die() { echo "[arch-bootstrap] ERROR: $*" >&2; exit 1; }
 
 verify_tarball() {
-    local tarball=$1 sig=$2 gpgdir
-    [[ -r $tarball && -r $sig ]] || die "missing tarball or signature: $tarball / $sig"
+    local tarball=$1 sig=$2 gpgdir rc=0
+    if [[ ! -r $tarball || ! -r $sig ]]; then
+        echo "[arch-bootstrap] ERROR: missing tarball or signature: $tarball / $sig" >&2
+        return 1
+    fi
     gpgdir=$(mktemp -d)
     chmod 0700 "$gpgdir"
-    trap 'rm -rf "$gpgdir"' RETURN
-    GNUPGHOME="$gpgdir" gpg -q --keyserver hkps://keyserver.ubuntu.com --recv-keys "$ALARM_KEY" \
-        || die "could not fetch Arch Linux ARM signing key $ALARM_KEY"
-    GNUPGHOME="$gpgdir" gpg --status-fd 1 --verify "$sig" "$tarball" 2>/dev/null \
-        | grep -q "VALIDSIG $ALARM_KEY" \
-        || die "Arch Linux ARM tarball signature check failed"
+    if ! GNUPGHOME="$gpgdir" gpg -q --keyserver hkps://keyserver.ubuntu.com --recv-keys "$ALARM_KEY"; then
+        echo "[arch-bootstrap] ERROR: could not fetch Arch Linux ARM signing key $ALARM_KEY" >&2
+        rc=1
+    elif ! GNUPGHOME="$gpgdir" gpg --status-fd 1 --verify "$sig" "$tarball" 2>/dev/null \
+        | grep -q "VALIDSIG $ALARM_KEY"; then
+        echo "[arch-bootstrap] ERROR: Arch Linux ARM tarball signature check failed" >&2
+        rc=1
+    fi
+    rm -rf "$gpgdir"
+    return "$rc"
 }
 
 check_size() {
@@ -41,7 +48,7 @@ check_size() {
 case "${1:-}" in
     --verify-tarball)
         [[ $# -eq 3 ]] || die "usage: $0 --verify-tarball <tarball> <sig>"
-        verify_tarball "$2" "$3"
+        verify_tarball "$2" "$3" || exit 1
         echo "[arch-bootstrap] Signature OK ($ALARM_KEY)"
         exit 0 ;;
     --check-size)
@@ -77,7 +84,7 @@ if [[ ! -r $TARBALL || ! -r $SIG ]]; then
     mv "$TARBALL.partial" "$TARBALL"
     mv "$SIG.partial" "$SIG"
 fi
-verify_tarball "$TARBALL" "$SIG"
+verify_tarball "$TARBALL" "$SIG" || exit 1
 
 export ARCH_CUSTOMIZE_HOOK=1
 run_unshare() {

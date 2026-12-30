@@ -148,3 +148,102 @@ def test_loopback_empty_file_transfer(tmp_path):
     assert recv_box["res"].size == 0
     assert recv_box["res"].sha256 == sent.sha256
     assert recv_box["res"].path.read_bytes() == b""
+
+
+class Receiver:
+    """receive_one in a thread; `port` and `pub` are known once it listens."""
+
+    def __init__(self, folder, **kwargs):
+        self.result = self.error = None
+        ready = threading.Event()
+
+        def listening(_host, port, pub):
+            self.port, self.pub = port, pub
+            ready.set()
+
+        def run():
+            try:
+                self.result = drop.receive_one(folder, bind_host="127.0.0.1", port=0, timeout=10.0,
+                                               on_listening=listening, **kwargs)
+            except Exception as exc:
+                self.error = exc
+
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
+        assert ready.wait(5.0)
+
+
+@pytest.fixture
+def note(tmp_path):
+    path = tmp_path / "Ryū note.txt"
+    path.write_text("hello")
+    return path
+
+
+def test_receiver_sees_the_offer_and_can_refuse(tmp_path, note):
+    offers = []
+    receiver = Receiver(tmp_path / "in", accept=lambda offer: offers.append(offer) or False)
+    with pytest.raises(drop.DropError, match="declined"):
+        drop.send_file("127.0.0.1", receiver.port, note, expected_receiver_pub=receiver.pub)
+    receiver.thread.join(5.0)
+    assert (offers[0].name, offers[0].size, len(offers[0].sas_code)) == ("Ryū note.txt", 5, 6)
+    assert list((tmp_path / "in").iterdir()) == []
+
+
+def test_unpinned_sender_must_confirm_and_strangers_do_not_end_the_session(tmp_path, note):
+    receiver = Receiver(tmp_path / "in")
+    for confirm in (None, lambda code: False):
+        with pytest.raises(drop.DropError, match="not confirmed"):
+            drop.send_file("127.0.0.1", receiver.port, note, confirm_sas=confirm)
+    with drop.socket.create_connection(("127.0.0.1", receiver.port)) as stray:
+        stray.sendall(b"GET / HTTP/1.1\r\n\r\n")
+    codes = []
+    sent = drop.send_file("127.0.0.1", receiver.port, note, confirm_sas=lambda code: codes.append(code) or True)
+    receiver.thread.join(5.0)
+    assert receiver.error is None
+    assert receiver.result.name == "Ryū note.txt"
+    assert codes == [sent.sas_code] == [receiver.result.sas_code]
+
+
+def test_sender_key_is_fixed_before_the_receiver_answers(tmp_path):
+    receiver = Receiver(tmp_path / "in")
+    first, second = drop.generate_keypair()[1], drop.generate_keypair()[1]
+    with drop.socket.create_connection(("127.0.0.1", receiver.port), timeout=3) as conn:
+        drop.send_frame(conn, drop.MSG_COMMIT, drop.PROTOCOL_MAGIC + drop.commitment(first))
+        assert drop.recv_frame(conn)[0] == drop.MSG_HELLO_RECEIVER
+        drop.send_frame(conn, drop.MSG_HELLO_SENDER, drop.PROTOCOL_MAGIC + second + b"\0")
+        assert drop.recv_frame(conn)[0] == drop.MSG_ERROR
+
+
+def test_received_bytes_never_exceed_the_announced_size(tmp_path, note, monkeypatch):
+    receiver = Receiver(tmp_path / "in")
+    dumps = drop.json.dumps
+    monkeypatch.setattr(drop.json, "dumps", lambda obj: dumps({**obj, "size": 2} if "size" in obj else obj))
+    with pytest.raises((drop.DropError, OSError)):
+        drop.send_file("127.0.0.1", receiver.port, note, expected_receiver_pub=receiver.pub)
+    receiver.thread.join(5.0)
+    assert "More data" in str(receiver.error)
+    assert list((tmp_path / "in").iterdir()) == []
+
+
+def test_only_local_peers():
+    for ip in ("192.168.1.4", "10.0.0.9", "172.20.1.1", "169.254.3.4", "100.80.1.2", "127.0.0.1", "fe80::1", "fd00::1"):
+        assert drop.is_local_peer(ip), ip
+    for ip in ("8.8.8.8", "172.32.0.1", "100.128.0.1", "2001:4860:4860::8888", "::ffff:8.8.8.8"):
+        assert not drop.is_local_peer(ip), ip
+
+
+def test_names_and_addresses():
+    assert drop.sanitize_filename("a\nb\0.txt") == "ab.txt"
+    assert drop.sanitize_filename(".bashrc") == "bashrc"
+    long = drop.sanitize_filename("ū" * 300 + ".txt")
+    assert len(long.encode()) <= 200 and long.endswith(".txt")
+    assert drop.pick_lan_addresses([("lo", "127.0.0.1"), ("rmnet0", "10.44.1.2"), ("tun0", "10.8.0.2"),
+                                    ("wlan0", "192.168.1.5"), ("docker0", "172.17.0.1")]) == ["192.168.1.5", "10.8.0.2"]
+
+
+def test_parse_drop_uri_does_not_double_unquote_name():
+    _, pub = drop.generate_keypair()
+    uri = drop.format_drop_uri("192.168.1.2", 47821, pub, "abc123", name="report%20100%.txt")
+    parsed = drop.parse_drop_uri(uri)
+    assert parsed.name == "report%20100%.txt"

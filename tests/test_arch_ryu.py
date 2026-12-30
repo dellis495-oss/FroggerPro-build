@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
 """Offline tests for the Ryu Arch (Arch Linux ARM / Plasma Mobile) Slot B pipeline."""
+import importlib.util
 import shutil
 import json
 import os
@@ -15,8 +16,9 @@ from unittest.mock import patch
 FB = Path(__file__).resolve().parents[1]
 ARCH = FB / "arch-ryu"
 sys.path.insert(0, str(FB))
-sys.path.insert(0, str(ARCH))
-import brand as arch_brand  # noqa: E402
+_arch_brand_spec = importlib.util.spec_from_file_location("arch_ryu_brand", ARCH / "brand.py")
+arch_brand = importlib.util.module_from_spec(_arch_brand_spec)
+_arch_brand_spec.loader.exec_module(arch_brand)
 import dualboot_bundle as bundle  # noqa: E402
 
 
@@ -111,7 +113,7 @@ class RyuArchTests(unittest.TestCase):
         hook = (FB / "arch-ryu/customize.sh").read_text()
         part = hook[hook.index("# Kaeru apps: Files"):hook.index("# Loading screen. Set in")]
         packages = (FB / "arch-ryu/packages").read_text().split("\n")
-        for name in ("plasma5support", "python-cryptography", "qrencode", "zxing-cpp", "ffmpeg"):
+        for name in ("plasma5support", "python-cryptography", "python-numpy", "qrencode", "zxing-cpp", "ffmpeg"):
             self.assertIn(name, packages)
         with tempfile.TemporaryDirectory() as tmp:
             work, root = Path(tmp, "work"), Path(tmp, "root")
@@ -950,6 +952,30 @@ esac
             listing = subprocess.check_output(["tar", "-tvf", str(archive)], text=True)
             self.assertIn("ryu-repo/ryu.db -> ryu.db.tar.gz", listing)
             self.assertNotIn("ryu-repo/ryu.db -> ryu-repo/", listing)
+
+    def test_role_install_rejects_flag_packages_and_counts_empty_list(self):
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            roles = t / "roles"
+            roles.mkdir()
+            (roles / "empty.list").write_text("# only comments\n\n")
+            (roles / "bad.list").write_text("--overwrite=/etc/passwd\n")
+            stub(t, "pacman", "exit 0\n")
+            stub(t, "systemctl", "exit 0\n")
+            env = {
+                **os.environ,
+                "PATH": f"{t}:/usr/bin:/bin",
+                "RYU_ROLES_DIR": str(roles),
+                "RYU_ROLES_STATE": str(t / "state"),
+            }
+            r = subprocess.run(["bash", ARCH / "roles/ryu-role-install", "list"],
+                               env=env, capture_output=True, text=True, check=True)
+            self.assertIn("empty        0 packages", r.stdout)
+            self.assertNotIn("0\n0", r.stdout)
+            r = subprocess.run(["bash", ARCH / "roles/ryu-role-install", "install", "bad"],
+                               env=env, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("invalid package name", r.stderr)
 
 
 if __name__ == "__main__":

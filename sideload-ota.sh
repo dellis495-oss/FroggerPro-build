@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
-# Install the current build's RyuKaeruOS OTA zip through AERA recovery's ADB sideload.
+# Install the current build's RyuKaeruOS OTA zip through Ryu Recovery.
 # The default way to update the phone from now on; flash-lineage.sh stays for fastboot
 # recovery work (wipes, broken boots, first install).
 #
 #   frogger-build/sideload-ota.sh            # OTA matching the local build
 #   frogger-build/sideload-ota.sh some.zip   # a specific OTA zip
 #   frogger-build/sideload-ota.sh --check-only [some.zip]  # preflight without connecting to the phone
-#   frogger-build/sideload-ota.sh --replace-linux [some.zip]  # install even over a Linux slot
 #
-# What it does: preflight (same checks as flash-lineage.sh --check, plus "the OTA carries AERA"),
-# reboot to recovery, start sideload with AERA's `twrp sideload` (or asks you to tap
-# Advanced -> ADB Sideload), send the zip, reboot, wait for Android, then post-boot checks.
+# What it does: preflight (same checks as flash-lineage.sh --check, plus "the OTA carries Ryu Recovery"),
+# restart straight into Ryu Recovery's USB install, send the zip, wait for Android, then
+# post-boot checks.
 # An A/B OTA installs to the other slot and keeps /data (chroots, apps, settings).
 # If that slot holds Linux, the OTA would replace its boot images, so the script stops before
-# sideloading. It also stops when it cannot tell. --replace-linux overrides both.
+# sideloading; when it cannot tell, Ryu Recovery checks again itself and refuses. To give up
+# Linux, erase it in Ryu Recovery first (Wipe). Recoveries older than Ryu do not check.
 set -euo pipefail
 
 ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -63,10 +63,6 @@ wait_state() {   # wait_state <state> <seconds>
 # slot is often unreadable (no su for adb), so only recovery treats "unknown" as a reason to stop.
 refuse_linux_target() {
     local where=$1 current target kind
-    if [ "$REPLACE_LINUX" -eq 1 ]; then
-        echo "WARNING: --replace-linux given; not checking whether the other slot holds Linux"
-        return 0
-    fi
     current=$(phone_prop ro.boot.slot_suffix || true)
     if target=$(ota_target_slot "$current"); then
         kind=$(target_slot_kind "$target" "$where")
@@ -76,24 +72,22 @@ refuse_linux_target() {
     case "$kind" in
         android) echo "  ok  target slot ${target#_} holds Android boot images" ;;
         linux) die "slot ${target#_} holds Linux. This OTA would replace its boot images, so nothing was installed.
-       To give up Linux on that slot, run again with --replace-linux." ;;
+       To give up Linux on that slot, erase it in Ryu Recovery (Wipe) and run this again." ;;
         *)  [ "$where" = recovery ] || return 0
             die "could not tell whether the other slot holds Linux, so nothing was installed.
-       If it does not, or you want to replace it, run again with --replace-linux." ;;
+       To give up a Linux there, erase it in Ryu Recovery (Wipe) and run this again." ;;
     esac
 }
 
 CHECK_ONLY=0
-REPLACE_LINUX=0
 while :; do
     case "${1:-}" in
         --check-only) CHECK_ONLY=1; shift ;;
-        --replace-linux) REPLACE_LINUX=1; shift ;;
         --*) die "unknown option $1" ;;
         *) break ;;
     esac
 done
-[ "$#" -le 1 ] || die "usage: $0 [--check-only] [--replace-linux] [OTA.zip]"
+[ "$#" -le 1 ] || die "usage: $0 [--check-only] [OTA.zip]"
 
 EXPLICIT_ZIP=0
 if [ -n "${1:-}" ]; then
@@ -129,6 +123,8 @@ expected_timestamp=$(awk -F= '$1 == "post-timestamp" { print $2 }' <<< "$metadat
 say "Preflight: $ZIP ($(date -r "$ZIP" '+%F %T'))"
 # Check that every required stock firmware partition is in the selected payload.
 python3 -I - "$ZIP" "$ROOT" <<'PY_PAYLOAD' || die "OTA firmware check failed"
+import base64
+import hashlib
 from pathlib import Path
 import sys
 import zipfile
@@ -147,10 +143,26 @@ required = {
     if line.strip() and not line.lstrip().startswith("#")
 }
 try:
-    with zipfile.ZipFile(zip_path) as archive, archive.open("payload.bin") as stream:
-        payload = update_payload.Payload(stream)
-        payload.Init()
-        names = {part.partition_name for part in payload.manifest.partitions}
+    with zipfile.ZipFile(zip_path) as archive:
+        if "payload_properties.txt" in archive.namelist():
+            props = dict(
+                line.split("=", 1)
+                for line in archive.read("payload_properties.txt").decode("utf-8").splitlines()
+                if "=" in line
+            )
+            want_hash = props.get("FILE_HASH", "").strip()
+            if want_hash:
+                h = hashlib.sha256()
+                with archive.open("payload.bin") as raw:
+                    for chunk in iter(lambda: raw.read(1 << 20), b""):
+                        h.update(chunk)
+                got_hash = base64.b64encode(h.digest()).decode("ascii")
+                if got_hash != want_hash:
+                    sys.exit(f"payload.bin SHA-256 mismatch ({got_hash} != {want_hash})")
+        with archive.open("payload.bin") as stream:
+            payload = update_payload.Payload(stream)
+            payload.Init()
+            names = {part.partition_name for part in payload.manifest.partitions}
 except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile,
         update_payload.PayloadError, DecodeError) as exc:
     sys.exit(f"Cannot read OTA payload manifest: {exc}")
@@ -169,7 +181,7 @@ fi
 (
     recovery_check_dir=$(mktemp -d) || die "could not create an OTA recovery check directory"
     trap 'rm -rf -- "$recovery_check_dir"' EXIT
-    python3 "$FB/extract-payload-images.py" "$ZIP" "$recovery_check_dir" recovery || exit 1
+    python3 -I "$FB/extract-payload-images.py" "$ZIP" "$recovery_check_dir" recovery || exit 1
     "$FB/finish-chroots.sh" check-ota "$recovery_check_dir/recovery.img"
 ) || die "selected OTA failed recovery verification"
 if [ "$CHECK_ONLY" -eq 1 ]; then
@@ -188,28 +200,18 @@ case "$(state)" in
         check_installed_build
         source_slot=$(phone_prop ro.boot.slot_suffix || true)
         refuse_linux_target device
-        echo "Android is up; rebooting to recovery"
-        adb reboot recovery ;;
-    recovery) check_phone_device; echo "already in recovery" ;;
+        echo "Android is up; restarting into Ryu Recovery's USB install" ;;
+    recovery) check_phone_device; refuse_linux_target recovery; echo "already in recovery" ;;
     sideload)
         # Sideload mode has no shell, so the other slot cannot be read.
-        [ "$REPLACE_LINUX" -eq 1 ] || die "phone is already in sideload mode, where the other slot cannot be checked for Linux.
-       Leave sideload mode on the phone (back to the AERA main menu) and run again, or use --replace-linux."
-        echo "already in sideload mode" ;;
-    *) die "phone not on adb (boot Android or AERA recovery, USB debugging allowed)" ;;
+        die "phone is already in sideload mode, where the other slot cannot be checked for Linux.
+       Tap Cancel on the phone, start Android and run this again." ;;
+    *) die "phone not on adb (boot Android with USB debugging allowed)" ;;
 esac
 
-if [ "$(state)" != sideload ]; then
-    wait_state recovery 180 || die "AERA recovery did not come up on adb within 3 min"
-    sleep 5    # let AERA finish starting before talking to it
-    refuse_linux_target recovery
-    echo "starting ADB sideload in AERA (twrp sideload)"
-    adb shell twrp sideload >/dev/null 2>&1 || true
-    if ! wait_state sideload 30; then
-        echo "AERA did not start sideload by itself. On the phone: Advanced -> ADB Sideload -> swipe."
-        wait_state sideload 300 || die "phone never entered sideload mode"
-    fi
-fi
+# Not a shell command: adb stays off in Ryu Recovery until someone turns it on there.
+adb reboot sideload-auto-reboot
+wait_state sideload 180 || die "Ryu Recovery did not start its USB install within 3 min"
 
 say "Sideloading (installs to the other slot; this takes a few minutes)"
 if ! adb sideload "$ZIP"; then

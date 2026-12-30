@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Build, align, sign, and verify ALL 16 standalone Kaeru Suite APKs for any ARM64 Android phone
+# Build, align, sign, and verify ALL 17 standalone Kaeru Suite APKs for any ARM64 Android phone
 # (each with its own `.standalone` package ID and dedicated standalone signing key — never the
 # ROM releasekey and never the public AOSP testkey):
 #
@@ -22,6 +22,7 @@
 #   - KaeruDrop         (org.froggerpro.drop.standalone)
 #   - KaeruVoice        (org.froggerpro.voice.standalone)
 #   - KaeruSDR          (org.froggerpro.sdr.standalone)
+#   - Crybaby           (org.froggerpro.assistant.standalone, file name KaeruAssistant)
 #
 # Usage:
 #   frogger-build/build-standalone-apps.sh [version] [--repack] [--variant user|userdebug] [--out-dir DIR]
@@ -66,7 +67,7 @@ if [ "$REPACK" -eq 0 ]; then
         [ -r "$f" ] || { echo "Broken asset link: $f" >&2; exit 1; }
     done
 
-    echo "== Building all 16 standalone Kaeru Suite APKs (variant: $VARIANT, out: $APK_OUT_DIR)"
+    echo "== Building all 17 standalone Kaeru Suite APKs (variant: $VARIANT, out: $APK_OUT_DIR)"
     (
         cd "$ROOT"
         unset -f grep || true
@@ -75,7 +76,7 @@ if [ "$REPACK" -eq 0 ]; then
             export CCACHE_EXEC="${CCACHE_EXEC:-/usr/bin/ccache}"
         fi
         export RELEASE_TYPE="${RELEASE_TYPE:-RELEASE}"
-        export FROGGER_RECOVERY="${FROGGER_RECOVERY:-aera}"
+        export FROGGER_RECOVERY=ryu
         export FROGGER_GAPPS="${FROGGER_GAPPS:-sandboxed}"
         set +u
         # shellcheck disable=SC1091
@@ -99,6 +100,7 @@ if [ "$REPACK" -eq 0 ]; then
             KaeruDropStandalone
             KaeruVoiceStandalone
             KaeruSDRStandalone
+            KaeruAssistantStandalone
         )
         if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && systemd-run --user --scope --quiet --collect true 2>/dev/null; then
             ./frogger-build/mem-limit.sh "${build_cmd[@]}"
@@ -108,7 +110,7 @@ if [ "$REPACK" -eq 0 ]; then
     )
 fi
 
-TOTAL_APPS=16
+TOTAL_APPS=17
 
 # 1. Pack & sign RyuHeart (includes JNI libtermux + PRoot/XZ .so injection)
 echo
@@ -135,6 +137,7 @@ pack_pure_app() {
     local label="$3"
     local base_pkg="$4"
     local req_so="${5:-}"
+    local add_libs="${6:-}" # a folder of .so files to put into the APK
     local expected_pkg="${base_pkg}.standalone"
     # Staged by `m` in system_ext/app; parked under $APK_OUT_DIR/built after packing so the next ROM
     # image (built from the whole staging dir) does not ship it. --repack uses the parked copy.
@@ -155,6 +158,12 @@ pack_pure_app() {
     # and keep stored uncompressed entries (.dict, embedded lib/arm64-v8a/*.so) intact.
     zip -q -d "$stage/unsigned.apk" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" "META-INF/MANIFEST.MF" >/dev/null 2>&1 || true
 
+    if [ -n "$add_libs" ]; then
+        mkdir -p "$stage/lib/arm64-v8a"
+        cp "$add_libs"/*.so "$stage/lib/arm64-v8a/"
+        (cd "$stage" && zip -q unsigned.apk lib/arm64-v8a/*.so)
+    fi
+
     "$ZIPALIGN" -f -p 4 "$stage/unsigned.apk" "$stage/aligned.apk"
     "$APKSIGNER" sign --key "$KEY_PK8" --cert "$KEY_PEM" --out "$out_apk" "$stage/aligned.apk"
     rm -f "${out_apk}.idsig"
@@ -172,7 +181,7 @@ pack_pure_app() {
     fi
 
     tree=$("$AAPT2" dump xmltree "$out_apk" --file AndroidManifest.xml 2>/dev/null)
-    if printf '%s\n' "$tree" | grep >/dev/null -F -e "${base_pkg}.DYNAMIC_RECEIVER" -e "${base_pkg}.androidx-startup" -e "${base_pkg}.provider" -e "${base_pkg}.dictionarypack\""; then
+    if printf '%s\n' "$tree" | grep >/dev/null -F -e "${base_pkg}.DYNAMIC_RECEIVER" -e "${base_pkg}.androidx-startup" -e "${base_pkg}.provider" -e "${base_pkg}.shizuku" -e "${base_pkg}.dictionarypack\""; then
         echo "ERROR: $out_apk still carries system-app ${base_pkg}.* manifest authority/permission" >&2
         exit 1
     fi
@@ -207,6 +216,17 @@ pack_pure_app 14 KaeruDropStandalone         KaeruDrop         org.froggerpro.dr
 pack_pure_app 15 KaeruVoiceStandalone        KaeruVoice        org.froggerpro.voice
 pack_pure_app 16 KaeruSDRStandalone          KaeruSDR          org.froggerpro.sdr
 
+# Crybaby carries the llama.cpp engine the ROM has in /system_ext, without its debug data.
+AI="$ROOT/device/nothing/FroggerPro/prebuilts/kaeru-ai"
+(cd "$AI" && grep -E ' (bin|lib)/' SHA256SUMS | sha256sum -c --quiet) || { echo "ERROR: llama.cpp prebuilts changed" >&2; exit 1; }
+STRIP="$(find "$ROOT"/prebuilts/clang/host/linux-x86 -path '*/bin/llvm-strip' | sort | tail -1)"
+[ -n "$STRIP" ] || { echo "ERROR: llvm-strip not found" >&2; exit 1; }
+AI_LIBS="$(mktemp -d)"
+trap 'rm -rf "$AI_LIBS"' EXIT
+for f in "$AI"/lib/*.so; do "$STRIP" -o "$AI_LIBS/$(basename "$f")" "$f"; done
+"$STRIP" -o "$AI_LIBS/libkaeru_llama.so" "$AI/bin/llama-completion"
+pack_pure_app 17 KaeruAssistantStandalone    KaeruAssistant    org.froggerpro.assistant libkaeru_llama.so "$AI_LIBS"
+
 # Generate unified SHA256SUMS + Obtainium / F-Droid-R2 latest.json
 python3 - "$APK_OUT_DIR" "$VER" <<'PY'
 import datetime, hashlib, json, os, sys
@@ -225,10 +245,11 @@ apps_spec = [
     ("KaeruLauncher",     "org.froggerpro.launcher.standalone",     "Privacy-first Compose Home Launcher with swipe-up T-UI terminal, Kaeru security/suite panel, Notes & Burn Cleanup"),
     ("KaeruPass",         "org.froggerpro.pass.standalone",         "Zero-INTERNET KPV1 encrypted password vault, RFC 6238 TOTP authenticator, SSH fingerprint inspector & 45s burn clipboard"),
     ("KaeruNotes",        "org.froggerpro.notes.standalone",        "Zero-INTERNET KNV1 encrypted Markdown field ops notebook with templates, tag filters & self-destructing Burn Notes"),
-    ("KaeruNet",          "org.froggerpro.net.standalone",          "Zero-INTERNET visual firewall & live connection map with tracker heuristics, nftables preview & PCAP export"),
+    ("KaeruNet",          "org.froggerpro.net.standalone",          "Zero-INTERNET connection list (live with root), firewall rule writer to copy, tracker hints & connection export"),
     ("KaeruDrop",         "org.froggerpro.drop.standalone",         "Offline P2P KDRP1 encrypted local file transfer (X25519 + AES-256-GCM + 6-digit SAS, zero cloud)"),
-    ("KaeruVoice",        "org.froggerpro.voice.standalone",        "Zero-INTERNET encrypted .kvoc voice memo vault with live waveform & offline local Whisper transcription"),
-    ("KaeruSDR",          "org.froggerpro.sdr.standalone",          "Zero-INTERNET tactical RF spectrum & waterfall viewer with FFT PSD, band presets, peak detector & CSV export"),
+    ("KaeruVoice",        "org.froggerpro.voice.standalone",        "Zero-INTERNET encrypted .kvoc voice memos with typed transcripts"),
+    ("KaeruSDR",          "org.froggerpro.sdr.standalone",          "Live RF spectrum & waterfall from an RTL-SDR stick (needs an rtl_tcp driver app or server), band presets & bookmarks; demo signal without a radio"),
+    ("KaeruAssistant",    "org.froggerpro.assistant.standalone",    "Crybaby: private AI chat that runs on the phone after a one-time model download, or your own cloud provider; phone health & redacted reports"),
 ]
 
 sha_lines = []

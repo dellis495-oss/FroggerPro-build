@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Kaeru Glyph
-Comment=AW20144 13x13 Glyph Matrix Studio and posture triggers
+Comment=AW20144 13x13 Glyph Matrix Studio and light patterns
 Keywords=Glyph;LED;Matrix;Posture;AW20144;
 Exec=kaeru-glyph
 Icon=/usr/share/ryukaeru/icons/org.froggerpro.kaeruglyph.svg

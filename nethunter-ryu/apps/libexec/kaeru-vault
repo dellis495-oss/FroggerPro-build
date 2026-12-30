@@ -87,7 +87,10 @@ case $action in
     open)
         mountpoint -q "$mnt" && exit 0
         read_pass
-        [[ -e /dev/mapper/$map ]] || unlock || die "Wrong passphrase, or the vault is damaged"
+        if [[ -e /dev/mapper/$map ]]; then
+            die "The vault is already unlocked but not mounted. Close it first"
+        fi
+        unlock || die "Wrong passphrase, or the vault is damaged"
         install -d -m 755 "${mounts%/*}" "$mounts"
         install -d -m 700 "$mnt"
         mount -t ext4 -o noatime,nosuid,nodev "/dev/mapper/$map" "$mnt" || { lock; die "Could not mount the vault"; }

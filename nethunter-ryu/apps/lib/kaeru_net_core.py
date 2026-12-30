@@ -328,7 +328,11 @@ def _split_ss_addr(token: str) -> tuple[str, int]:
     t = token.strip()
     if "%" in t:
         host_part, port_part = t.rsplit(":", 1)
-        return host_part.strip("[]").split("%", 1)[0], 0 if port_part == "*" else int(port_part)
+        try:
+            port = 0 if port_part == "*" else int(port_part)
+        except ValueError:
+            port = 0
+        return host_part.strip("[]").split("%", 1)[0], port
     m = _SS_ENDPOINT_RE.match(t)
     if not m:
         return t, 0
@@ -485,55 +489,39 @@ def summarize_counts(flows: Iterable[NetFlow]) -> dict[str, int]:
     return counts
 
 
-def generate_nft_block_rule(ip: str, port: int | None = None, proto: str = "tcp") -> str:
-    """Generate a preview-only nftables drop rule for an endpoint."""
-    clean = ip.strip().split("%", 1)[0]
-    addr = ipaddress.ip_address(clean)
+def generate_nft_block_rule(target: str, port: int | None = None, proto: str = "tcp") -> str:
+    """Commands that block outgoing traffic to an address or network until the next restart.
+
+    The first two create Kaeru Net's own table and chain; running them again changes nothing.
+    """
+    clean = target.strip().split("%", 1)[0]
+    addr = ipaddress.ip_network(clean, strict=False) if "/" in clean else ipaddress.ip_address(clean)
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError("Port must be 1-65535")
     family = "ip6" if addr.version == 6 else "ip"
-    p = proto.lower().rstrip("6")
-    if p not in ("tcp", "udp"):
-        p = "tcp"
-    if port and 1 <= port <= 65535:
-        return (
-            f"nft add rule inet kaeru output {family} daddr {addr} "
-            f"{p} dport {port} counter drop"
-        )
-    return f"nft add rule inet kaeru output {family} daddr {addr} counter drop"
+    kind = "udp" if proto.lower().startswith("udp") else "tcp"
+    service = f" {kind} dport {port}" if port else ""
+    return "\n".join((
+        "sudo nft add table inet kaeru_net",
+        "sudo nft 'add chain inet kaeru_net output { type filter hook output priority 0; policy accept; }'",
+        f"sudo nft add rule inet kaeru_net output {family} daddr {addr}{service} counter reject",
+    ))
 
 
-def generate_kaeru_mode_preview(mode: str) -> list[str]:
-    """Preview nftables / kaeru-mode posture commands without executing them."""
-    m = mode.strip().lower()
-    if m == "dark":
-        return [
-            "kaeru-mode dark",
-            "nft add table inet kaeru",
-            "nft 'add chain inet kaeru output { type filter hook output priority 0; policy drop; }'",
-            "nft add rule inet kaeru output oif lo accept",
-            "nft add rule inet kaeru output ct state established,related accept",
-            "nft add rule inet kaeru output counter drop",
-        ]
-    if m == "hardened":
-        return [
-            "kaeru-mode hardened",
-            "nft add table inet kaeru",
-            "nft 'add chain inet kaeru input { type filter hook input priority 0; policy drop; }'",
-            "nft 'add chain inet kaeru output { type filter hook output priority 0; policy accept; }'",
-            "nft add rule inet kaeru input ct state established,related accept",
-            "nft add rule inet kaeru input iif lo accept",
-            "nft add rule inet kaeru output ip daddr { 172.217.0.0/16, 157.240.0.0/16 } counter drop",
-        ]
-    if m == "rf":
-        return [
-            "kaeru-mode rf",
-            "rfkill block all",
-            "nft 'add chain inet kaeru output { type filter hook output priority 0; policy drop; }'",
-            "nft add rule inet kaeru output oif lo accept",
-        ]
-    return [
-        "kaeru-mode normal",
-        "nft flush table inet kaeru",
-    ]
+# What `ryu-mode set <name>` does on Ryu Arch.
+MODES = {
+    "ops": "Normal use. The mode firewall is off; incoming connections stay blocked.",
+    "hardened": "Blocks incoming connections and turns Bluetooth off.",
+    "dark": "Blocks everything that does not go through Tor.",
+    "lab": "Cuts the whole system off from every network. Only connections inside the phone work.",
+    "rf": "Wi-Fi, Bluetooth and cellular go off. USB radios keep working.",
+}
+
+
+def mode_command(mode: str) -> str:
+    if mode not in MODES:
+        raise ValueError(f"Unknown mode: {mode}")
+    return f"sudo ryu-mode set {mode}"
 
 
 def build_pcap_header(linktype: int = 101, snaplen: int = 65535) -> bytes:
@@ -545,7 +533,7 @@ def build_pcap_header(linktype: int = 101, snaplen: int = 65535) -> bytes:
 
 
 def build_pcap_flow_snapshot(flows: Sequence[NetFlow], snap_time: float | None = None) -> bytes:
-    """Generate a valid libpcap file containing synthetic IPv4/TCP metadata packets for flow export."""
+    """Generate a valid libpcap file with packets rebuilt from the socket list. This is not captured traffic."""
     ts = time.time() if snap_time is None else snap_time
     sec = int(ts)
     usec = int((ts - sec) * 1_000_000)
@@ -587,7 +575,10 @@ def export_snapshot(
     else:
         target = Path(out_dir)
     target.mkdir(parents=True, exist_ok=True)
-    name = stem or time.strftime("kaerunet-%Y%m%d-%H%M%S")
+    raw_stem = (stem or time.strftime("kaerunet-%Y%m%d-%H%M%S")).strip()
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(raw_stem).name).strip(".-")
+    if not name or ".." in raw_stem or "/" in raw_stem or "\\" in raw_stem:
+        raise ValueError("Invalid snapshot name")
     payload = {
         "version": 1,
         "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -599,7 +590,7 @@ def export_snapshot(
     json_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     out = {"json": json_path}
     if include_pcap:
-        pcap_path = target / f"{name}.pcap"
+        pcap_path = target / f"{name}-rebuilt.pcap"
         pcap_path.write_bytes(build_pcap_flow_snapshot(flows))
         out["pcap"] = pcap_path
     return out

@@ -27,7 +27,9 @@ import os
 import re
 import shutil
 import struct
+import select
 import subprocess
+import tempfile
 import uuid
 import wave
 from pathlib import Path
@@ -42,8 +44,9 @@ KVOC_VERSION = 1
 SALT_LEN = 16
 NONCE_LEN = 12
 TAG_LEN = 16
-DEFAULT_ITERATIONS = 120_000
+DEFAULT_ITERATIONS = 600_000
 MIN_ITERATIONS = 1_000
+MAX_ITERATIONS = 10_000_000
 MIN_MODEL_BYTES = 1_048_576
 WHISPER_CANDIDATES = ("ryu-voice", "whisper-cli", "whisper-cpp")
 _HEADER_PREFIX_FMT = ">4sB16sI12sI"
@@ -235,8 +238,8 @@ def peek_kvoc_header(blob: bytes) -> VoiceMetadata:
         raise ValueError("Invalid KVOC magic")
     if version != KVOC_VERSION:
         raise ValueError(f"Unsupported KVOC version {version}")
-    if iterations < MIN_ITERATIONS:
-        raise ValueError("KVOC iteration count too low")
+    if not MIN_ITERATIONS <= iterations <= MAX_ITERATIONS:
+        raise ValueError("Unsafe KVOC iteration count")
     header_end = _HEADER_PREFIX_LEN + header_len
     if header_end + TAG_LEN > len(blob):
         raise ValueError("Truncated KVOC header")
@@ -263,8 +266,8 @@ def decrypt_kvoc(blob: bytes, passphrase: str) -> tuple[VoiceMetadata, bytes]:
         raise ValueError("Invalid KVOC magic")
     if version != KVOC_VERSION:
         raise ValueError(f"Unsupported KVOC version {version}")
-    if iterations < MIN_ITERATIONS:
-        raise ValueError("KVOC iteration count too low")
+    if not MIN_ITERATIONS <= iterations <= MAX_ITERATIONS:
+        raise ValueError("Unsafe KVOC iteration count")
     header_end = _HEADER_PREFIX_LEN + header_len
     if header_end + TAG_LEN > len(blob):
         raise ValueError("Truncated KVOC container")
@@ -382,24 +385,94 @@ def export_transcript_markdown(meta: VoiceMetadata, segments: list[TranscriptSeg
     return "\n".join(lines)
 
 
-def write_shared_export(shared_dir: str | Path, meta: VoiceMetadata, segments: list[TranscriptSegment]) -> Path:
-    inbox = Path(shared_dir) / "inbox" / "from-linux"
-    inbox.mkdir(parents=True, exist_ok=True)
-    body = export_transcript_markdown(meta, segments).encode("utf-8")
-    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", meta.id) or uuid.uuid4().hex[:12]
-    filename = f"voice-{safe_id}.md"
-    (inbox / filename).write_bytes(body)
-    manifest = {
-        "version": 1,
-        "id": safe_id,
-        "created_utc": meta.created_utc or utc_now_iso(),
-        "source_slot": "linux",
-        "kind": "voice_transcript",
-        "title": meta.title or "Voice Memo",
-        "filename": filename,
-        "sha256": hashlib.sha256(body).hexdigest(),
-        "bytes": len(body),
-    }
-    manifest_path = inbox / f"voice-{safe_id}.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    return manifest_path
+def export_name(meta: VoiceMetadata) -> str:
+    """A plain file name for the transcript, readable on both systems."""
+    title = re.sub(r"[^\w .-]", "", meta.title).strip(" .")[:60] or "Voice memo"
+    return f"{title} {meta.created_utc[:10]}.md"
+
+
+def save_kvoc(path: str | Path, blob: bytes) -> None:
+    """Replaces the file only when the new one is complete on the disk."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(blob)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def loudest(pcm: bytes) -> float:
+    """The loudest sample (0..1) of 16-bit little-endian audio."""
+    count = len(pcm) // 2
+    return min(1.0, max(map(abs, struct.unpack(f"<{count}h", pcm[:count * 2])), default=0) / 32768.0)
+
+
+def wav_from_pcm(pcm: bytes, sample_rate: int = 16000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm[:len(pcm) // 2 * 2])
+    return buf.getvalue()
+
+
+RECORD_COMMAND = ("parec", "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=50")
+MAX_RECORD_SECONDS = 600
+
+
+def record_wav(stop, on_level=None, command=RECORD_COMMAND, max_seconds=MAX_RECORD_SECONDS) -> bytes:
+    """Records the microphone until the event `stop` is set. The audio stays in memory. Blocks."""
+    try:
+        mic = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+    except OSError as exc:
+        raise RuntimeError("Could not start the recorder (parec)") from exc
+    pcm = bytearray()
+    limit = max_seconds * 32000
+    try:
+        while not stop.is_set() and len(pcm) < limit:
+            if not select.select([mic.stdout], [], [], 0.1)[0]:
+                continue
+            block = os.read(mic.stdout.fileno(), 3200)
+            if not block:
+                break
+            pcm += block
+            if on_level:
+                on_level(len(pcm) / 32000, loudest(block))
+    finally:
+        mic.kill()
+        mic.wait()
+        mic.stdout.close()
+    if not pcm:
+        raise RuntimeError("Nothing was recorded. Is a microphone available?")
+    return wav_from_pcm(bytes(pcm[:limit]))
+
+
+def play_wav(data: bytes, stop, command=("pacat", "--playback")) -> None:
+    """Plays a PCM16 WAV file until it ends or the event `stop` is set. Blocks."""
+    with wave.open(io.BytesIO(data), "rb") as wf:
+        args = [*command, "--format=s16le", f"--rate={wf.getframerate()}", f"--channels={wf.getnchannels()}"]
+        pcm = wf.readframes(wf.getnframes())
+    with tempfile.TemporaryFile() as audio:
+        audio.write(pcm)
+        audio.seek(0)
+        try:
+            player = subprocess.Popen(args, stdin=audio, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            raise RuntimeError("Could not start playback (pacat)") from exc
+        while player.poll() is None:
+            if stop.wait(0.05):
+                try:
+                    player.kill()
+                except ProcessLookupError:
+                    pass
+                break
+        player.wait()
+    if player.returncode and not stop.is_set():
+        raise RuntimeError("Playback failed")

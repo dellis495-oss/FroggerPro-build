@@ -57,7 +57,7 @@ def test_kpv1_default_200k_iterations():
     blob = core.encrypt_vault(vault, "master-pass")
     version, iters = struct.unpack(">BI", blob[4:9])
     assert version == 1
-    assert iters == 200_000
+    assert iters == 600_000
     assert core.decrypt_vault(blob, "master-pass").entries[0].title == "Default200k"
 
 
@@ -153,3 +153,35 @@ def test_password_diceware_and_entropy():
     strong_bits, strong_tier = core.estimate_entropy("K9!vX2#pQ8$mL4@zR7")
     assert weak_tier == "Weak" and weak_bits < 28
     assert strong_tier in ("Strong", "Very Strong") and strong_bits >= 64
+
+
+def test_generated_phrases_are_rated_by_their_real_randomness():
+    _, bits = core_module().generate_diceware(5)
+    if bits < 45:
+        assert core_module().tier(bits) == "Fair"
+    assert core_module().generate_diceware()[1] > 58
+
+
+def test_existing_vault_is_never_hidden_by_the_shared_folder(tmp_path, monkeypatch):
+    core = core_module()
+    shared, own = tmp_path / "shared", tmp_path / "own"
+    shared.mkdir(), own.mkdir()
+    monkeypatch.setattr(core, "DEFAULT_VAULT_DIR", shared / "vaults")
+    monkeypatch.setattr(core, "DEFAULT_VAULT_FILE", shared / "vaults/kaerupass.kpv")
+    monkeypatch.setattr(core, "FALLBACK_VAULT_DIR", own)
+    assert core.default_vault_path().parent.parent == shared
+    (own / "kaerupass.kpv").write_bytes(b"x")
+    assert core.default_vault_path().parent == own
+
+
+def test_import_keepass_xml_rejects_dtd_and_entities():
+    core = core_module()
+    import pytest
+    for bad in ('<!DOCTYPE x [<!ENTITY a "b">]><KeePassFile/>', '<!ENTITY foo "bar"><KeePassFile/>'):
+        with pytest.raises(ValueError, match="DTD|entity"):
+            core.import_keepass_xml(bad)
+
+
+def core_module():
+    import kaeru_pass_core
+    return kaeru_pass_core

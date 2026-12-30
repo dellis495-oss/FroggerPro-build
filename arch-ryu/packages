@@ -113,5 +113,7 @@ picocom
 flatpak
 # Kaeru Files encryption, Kaeru QR
 python-cryptography
+# Kaeru SDR
+python-numpy
 qrencode
 zxing-cpp

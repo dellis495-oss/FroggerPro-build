@@ -247,7 +247,7 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         for supplied in ("", "kaeru.manual.123"):
             result = subprocess.check_output(["bash", "-c", script, "test", self.fb / "ryukaeru.sh"],
                                              env={"PATH": "/usr/bin:/bin", "BUILD_NUMBER": supplied}, text=True)
-            prefix = "1 /usr/bin/ccache RELEASE RELEASE true aera sandboxed "
+            prefix = "1 /usr/bin/ccache RELEASE RELEASE true ryu sandboxed "
             self.assertTrue(result.startswith(prefix), result)
             number = result[len(prefix):].strip()
             if supplied:
@@ -965,7 +965,7 @@ esac
         bp.write_text('"--version-code", "50", "--version-name", "1.2.3"\n')
         dry = self.run_it("build", "apps", "--recovery", "ryu")
         self.assertEqual(dry.returncode, 0, dry.stdout)
-        self.assertIn("16 standalone Kaeru Suite APKs", dry.stdout)
+        self.assertIn("17 standalone Kaeru Suite APKs", dry.stdout)
         self.assertIn("Recovery:    ryu", dry.stdout)
         self.assertEqual(self.calls(), [])
         go = self.run_it("build", "apps", "--recovery", "ryu", "--go", answer="y")
@@ -1046,7 +1046,7 @@ esac
         st = self.run_it("status")
         self.assertEqual(st.returncode, 0, st.stdout)
         self.assertNotIn("\x1b[", st.stdout)
-        for label in ("frogger-build", "FroggerPro", "SetupWizard", "Recovery", "Standalone", "16 apps", "Phone"):
+        for label in ("frogger-build", "FroggerPro", "SetupWizard", "Recovery", "Standalone", "17 apps", "Phone"):
             self.assertIn(label, st.stdout)
         hp = self.run_it("--help")
         self.assertEqual(hp.returncode, 0, hp.stdout)

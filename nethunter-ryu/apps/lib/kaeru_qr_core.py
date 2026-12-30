@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from urllib.parse import unquote_plus, urlsplit
 
@@ -234,6 +235,8 @@ def encode(text, level="M"):
     """Rows of booleans, True for a dark square. The text goes in on stdin, so other programs can't see it."""
     if not text:
         raise QrError("Type something first")
+    if level not in ("L", "M", "Q", "H"):
+        raise QrError("Invalid error correction level")
     if not shutil.which("qrencode"):
         raise QrError("The qrencode package is missing")
     done = subprocess.run(["qrencode", "-8", "-l", level, "-m", "0", "-t", "ASCII", "-o", "-"], input=text.encode(), capture_output=True,
@@ -262,7 +265,7 @@ def decode(png):
     """[(text, type)] for every code in a PNG or JPEG file."""
     if not shutil.which("ZXingReader"):
         return decode_here(png)
-    done = subprocess.run(["ZXingReader", "-mode", "plain", "-json", str(png)], capture_output=True, text=True, errors="replace", timeout=30)
+    done = subprocess.run(["ZXingReader", "-mode", "plain", "-json", os.path.abspath(png)], capture_output=True, text=True, errors="replace", timeout=30)
     found = []
     for row in done.stdout.splitlines():
         try:
@@ -326,7 +329,14 @@ class History:
 
     def _write(self, items):
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        new = self.path.with_suffix(".new")
-        with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            json.dump(items, f, ensure_ascii=False)
+        fd, tmp_name = tempfile.mkstemp(dir=self.path.parent, prefix=f".{self.path.name}.", suffix=".tmp")
+        new = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(items, f, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+        except BaseException:
+            new.unlink(missing_ok=True)
+            raise
         os.replace(new, self.path)

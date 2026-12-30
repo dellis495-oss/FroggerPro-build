@@ -5,15 +5,16 @@
 from pathlib import Path
 import sys
 import tempfile
+import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
 import kaeru_voice_core as core
+import kaeru_files_core as files
 import kaeru_ui as ui
-from kaeru_pages import Pages, card, entry, refill, run_app, value_text
+from kaeru_pages import Pages, card, entry, new_passphrase_problem, passphrase_fields, refill, run_app, text_box
 from kaeru_ui import GLib, Gtk
 
 VAULT_DIR = Path.home() / ".local/share/kaeru-voice/vault"
-SHARED_DIR = Path("/mnt/ryu_shared")
 
 
 class WaveformView(Gtk.DrawingArea):
@@ -57,195 +58,266 @@ class Window(Pages):
     PAGES = (
         ("record", "Record", "music"),
         ("vault", "Vault", "lock"),
-        ("whisper", "Whisper", "file-text"),
+        ("whisper", "Transcript", "file-text"),
     )
 
     def __init__(self, app):
         super().__init__(app)
-        self.wav_bytes = core.make_test_tone_wav(1.5, 440.0)
-        self.stats = core.analyze_wav(self.wav_bytes)
-        self.current_meta = core.VoiceMetadata(
-            id="demo-memo",
-            title="Field Memo",
-            created_utc=core.utc_now_iso(),
-            duration_ms=self.stats.duration_ms,
-            sample_rate=self.stats.sample_rate,
-            channels=self.stats.channels,
-        )
+        self.passphrase = ""        # checked; empty while locked
+        self.wav, self.stats, self.meta, self.path = None, None, None, None   # path is None until it is saved
         self.segments = []
-        self.passphrase = ""
-        self.memo_title = "Field Memo"
+        self.recording = self.playing = None
+        self.levels = []
         self.model_path = ""
-        self._build_record()
-        self._build_vault()
-        self._build_whisper()
+        self.header.pack_end(ui.icon_button("lock", "Lock vault", self.lock))
+        self.auto_lock(self._auto_lock)
+        self._render()
 
-    def _build_record(self):
+    def _memos(self):
+        return sorted(VAULT_DIR.glob("*.kvoc"), key=lambda p: p.stat().st_mtime, reverse=True) if VAULT_DIR.is_dir() else []
+
+    def _render(self):
+        if self.passphrase:
+            self._render_record()
+            self._render_vault()
+            self._render_whisper()
+            return
+        exists = bool(self._memos())
+        fields, go = passphrase_fields("Passphrase", exists, self._unlock)
+        refill(self.bodies["record"],
+               ui.hero("Voice memos", "Recorded, encrypted and kept on this device.", ui.Icon("music", 32, tile=60, tint="teal")),
+               card(ui.label("Unlock your memos" if exists else "Choose a passphrase", "kaeru-section"), *fields,
+                    ui.main_button("Unlock" if exists else "Set passphrase", go)))
+        for page in ("vault", "whisper"):
+            refill(self.bodies[page], card(ui.label("Unlock on the Record page first.", "kaeru-soft")))
+
+    def _unlock(self, passphrase, repeat):
+        memos = self._memos()
+        if not memos and (problem := new_passphrase_problem(passphrase, repeat)):
+            return self.say(problem)
+
+        def check():    # every memo must open with the same passphrase, so try it on one first
+            if memos:
+                core.decrypt_kvoc(memos[0].read_bytes(), passphrase)
+
+        def done(_):
+            self.passphrase = passphrase
+            self._render()
+        ui.background(check, done, self.fail)
+
+    def _auto_lock(self):
+        if self.recording:          # still listening: stop first, the next check locks
+            self.recording.set()
+            GLib.timeout_add_seconds(1, lambda: self._auto_lock() and False)
+        elif self.wav and not self.path and self.passphrase:
+            self._save(then=self.lock)
+        else:
+            self.lock()
+
+    def lock(self):
+        if self.recording:
+            self.recording.set()
+        if self.playing:
+            self.playing.set()
+        self.passphrase = ""
+        self._show(None, None, None)
+
+    def _show(self, wav, meta, path):
+        self.wav, self.meta, self.path = wav, meta, path
+        self.stats = core.analyze_wav(wav) if wav else None
+        self.segments = []
+        self._render()
+
+    # ------------------------------------------------------------ Record
+
+    def _render_record(self):
         self.wave = WaveformView()
-        self.wave.set_peaks(self.stats.peaks)
+        self.wave.set_peaks(self.stats.peaks if self.stats else [])
         self.vu_label = ui.label(self._stats_text(), "kaeru-soft")
-        self.title_entry = entry("Memo title", self._on_title)
-        self.title_entry.set_text(self.memo_title)
-        self.pass_entry = entry("Vault passphrase (AES-256-GCM)", self._on_pass, secret=True)
-        refill(
-            self.bodies["record"],
-            ui.hero("Offline Voice Memo", "Zero network. Encrypted .kvoc container.", ui.Icon("music", 32, tile=60, tint="teal")),
-            card(ui.label("Live Waveform", "kaeru-section"), self.wave, self.vu_label),
-            card(
-                ui.label("Save to Vault", "kaeru-section"),
-                self.title_entry,
-                self.pass_entry,
-                ui.line(
-                    ui.main_button("Generate Sample", self._new_sample),
-                    ui.main_button("Encrypt & Save", self._save_memo),
-                    homogeneous=True,
-                ),
-            ),
-        )
-
-    def _build_vault(self):
-        self.vault_list = ui.column(spacing=8)
-        self._refresh_vault()
-        refill(
-            self.bodies["vault"],
-            card(
-                ui.label("Encrypted Vault (.kvoc)", "kaeru-section"),
-                ui.label("AES-256-GCM + PBKDF2-HMAC-SHA256. Title and transcript stay encrypted.", "kaeru-soft", wrap=True),
-                ui.main_button("Refresh Vault", self._refresh_vault),
-            ),
-            self.vault_list,
-        )
-
-    def _build_whisper(self):
-        exe = core.detect_whisper_binary()
-        status = f"Detected: {exe}" if exe else "No local whisper binary found (ryu-voice / whisper-cli)"
-        self.model_status = ui.label("Enter a local .bin / .gguf model path.", "kaeru-soft", wrap=True)
-        self.transcript_box = value_text("No transcript loaded yet.")
-        refill(
-            self.bodies["whisper"],
-            card(
-                ui.label("Local Whisper Engine", "kaeru-section"),
-                ui.label(status, "kaeru-soft", wrap=True),
-                entry("Path to ggml-*.bin model", self._on_model),
-                self.model_status,
-                ui.line(
-                    ui.main_button("Transcribe", self._transcribe),
-                    ui.main_button("Export Shared", self._export_shared),
-                    homogeneous=True,
-                ),
-            ),
-            card(ui.label("Transcript", "kaeru-section"), self.transcript_box),
-        )
+        self.record_button = ui.main_button("Record", self._toggle_record)
+        self.play_button = ui.main_button("Play", self._toggle_play)
+        self.play_button.set_sensitive(self.wav is not None)
+        parts = [card(ui.label("Recorder", "kaeru-section"), self.wave, self.vu_label,
+                      ui.line(self.record_button, self.play_button, homogeneous=True))]
+        if self.wav:
+            title = entry("Title", lambda text: setattr(self.meta, "title", text))
+            title.set_text(self.meta.title)
+            parts.append(card(
+                ui.label("Saved memo" if self.path else "Save this recording", "kaeru-section"), title,
+                ui.line(ui.main_button("Close" if self.path else "Discard", self._discard),
+                        ui.main_button("Encrypt and save", self._save), homogeneous=True)))
+        refill(self.bodies["record"], *parts)
 
     def _stats_text(self):
-        return (
-            f"Duration {core.format_ms(self.stats.duration_ms)}  |  "
-            f"RMS {self.stats.rms_dbfs:.1f} dBFS  |  Peak {self.stats.peak_dbfs:.1f} dBFS"
+        if not self.stats:
+            return f"Up to {core.MAX_RECORD_SECONDS // 60} minutes."
+        return (f"{core.format_ms(self.stats.duration_ms)}  |  average {self.stats.rms_dbfs:.1f} dBFS  |  "
+                f"peak {self.stats.peak_dbfs:.1f} dBFS")
+
+    def _discard(self):
+        if self.path:
+            return self._show(None, None, None)
+        ui.ask(self, "Discard this recording?", "It was not saved.", "Discard", lambda: self._show(None, None, None), red=True)
+
+    def _toggle_record(self):
+        if self.recording:
+            return self.recording.set()
+        if self.wav and not self.path:
+            return self.say("Save or discard the new recording first")
+        if self.playing:
+            self.playing.set()
+        stop = self.recording = threading.Event()
+        self.levels = []
+        self.record_button.set_label("Stop")
+
+        def level(seconds, value):
+            GLib.idle_add(show, seconds, value)
+
+        def show(seconds, value):
+            self.levels = (self.levels + [value])[-64:]
+            if self.recording is stop:
+                self.wave.set_peaks(self.levels)
+                self.vu_label.set_text(f"Recording {core.format_ms(int(seconds * 1000))}")
+            return False
+
+        def done(wav):
+            self.recording = None
+            stats = core.analyze_wav(wav)
+            self._show(wav, core.VoiceMetadata(core.uuid.uuid4().hex[:12], "", core.utc_now_iso(), stats.duration_ms,
+                                               stats.sample_rate, stats.channels), None)
+            self.say("Only silence was recorded. Is the microphone muted?" if stats.peak_dbfs <= -90 else "Recorded, not saved yet")
+
+        def failed(exc):
+            self.recording = None
+            self._render()
+            self.fail(exc)
+        ui.background(lambda: core.record_wav(stop, level), done, failed)
+
+    def _toggle_play(self):
+        if self.playing:
+            return self.playing.set()
+        stop, wav = threading.Event(), self.wav
+        self.playing = stop
+
+        def ended(exc=None):
+            self.playing = None
+            if isinstance(exc, Exception):
+                self.fail(exc)
+        ui.background(lambda: core.play_wav(wav, stop), ended, ended)
+
+    def _save(self, then=None):
+        wav, passphrase = self.wav, self.passphrase
+        meta = core.dataclasses.replace(self.meta, title=self.meta.title.strip() or "Voice memo")
+        path = self.path or VAULT_DIR / f"{meta.id}.kvoc"
+
+        def done(_):
+            if self.wav is wav:
+                self.meta, self.path = meta, path
+            self._render()
+            self.say(f"Saved: {meta.title}")
+            if then:
+                then()
+        ui.background(lambda: core.save_kvoc(path, core.encrypt_kvoc(wav, passphrase, meta)), done,
+                      lambda exc: self.say(f"Not saved: {exc}"))
+
+    # ------------------------------------------------------------ Vault
+
+    def _render_vault(self):
+        rows = []
+        for path in self._memos():
+            try:
+                with path.open("rb") as start:
+                    header = core.peek_kvoc_header(start.read(4096))
+            except (OSError, ValueError):
+                rows.append(ui.row(path.name, "Damaged file", "triangle-alert"))
+                continue
+            rows.append(ui.row(header.created_utc, core.format_ms(header.duration_ms), "lock",
+                               lambda path=path: self._open(path), ui.icon_button("eraser", "Delete memo", lambda path=path: self._delete(path))))
+        refill(self.bodies["vault"],
+               ui.group("Encrypted memos", rows or [ui.row("No memos yet", icon="music")],
+                        "AES-256-GCM. Titles and transcripts are encrypted too. Android Kaeru Voice reads the same file format."))
+
+    def _open(self, path):
+        if self.recording or (self.wav and not self.path):
+            return self.say("Save or discard the new recording first")
+        passphrase = self.passphrase
+
+        def done(result):
+            meta, audio = result
+            self._show(audio, meta, path)
+            self.tabs["record"].set_active(True)
+        ui.background(lambda: core.decrypt_kvoc(path.read_bytes(), passphrase), done, self.fail)
+
+    def _delete(self, path):
+        def remove():
+            path.unlink(missing_ok=True)
+            self._show(None, None, None) if self.path == path else self._render()
+        ui.ask(self, "Delete this memo?", "It cannot be brought back.", "Delete", remove, red=True)
+
+    # ------------------------------------------------------------ Transcript
+
+    def _render_whisper(self):
+        exe = core.detect_whisper_binary()
+        box, buffer = text_box("Transcript" if self.wav else "Open or record a memo first", self._on_transcript)
+        self.transcript = buffer
+        buffer.set_text(self.meta.transcript if self.meta else "")
+        model = entry("Path to the ggml-*.bin model", self._on_model)
+        self.model_status = ui.label("", "kaeru-soft", wrap=True)
+        model.set_text(self.model_path)
+        refill(
+            self.bodies["whisper"],
+            card(ui.label("Transcript", "kaeru-section"), box,
+                 ui.line(ui.main_button("Send to Android", self._export), ui.main_button("Save", lambda: self.wav and self._save()),
+                         homogeneous=True)),
+            card(ui.label("Local Whisper", "kaeru-section"),
+                 ui.label(f"Found: {exe}" if exe else "Not installed. Install whisper.cpp to turn speech into text on this device.",
+                          "kaeru-soft", wrap=True),
+                 *([model, self.model_status, ui.main_button("Transcribe", self._transcribe)] if exe else [])),
         )
 
-    def _on_title(self, text):
-        self.memo_title = text.strip() or "Field Memo"
-
-    def _on_pass(self, text):
-        self.passphrase = text
+    def _on_transcript(self, text):
+        if self.meta:
+            self.meta.transcript = text
 
     def _on_model(self, text):
         self.model_path = text.strip()
-        ok, msg = core.validate_model_path(self.model_path)
-        self.model_status.set_text(msg if ok else f"Wait: {msg}")
-
-    def _new_sample(self):
-        self.wav_bytes = core.make_test_tone_wav(1.8, 523.25)
-        self.stats = core.analyze_wav(self.wav_bytes)
-        self.wave.set_peaks(self.stats.peaks)
-        self.vu_label.set_text(self._stats_text())
-        self.say("Generated 16 kHz PCM16 sample")
-
-    def _save_memo(self):
-        if not self.passphrase:
-            return self.say("Enter a passphrase first")
-        VAULT_DIR.mkdir(parents=True, exist_ok=True)
-        meta = core.VoiceMetadata(
-            id=core.uuid.uuid4().hex[:12],
-            title=self.memo_title,
-            created_utc=core.utc_now_iso(),
-            duration_ms=self.stats.duration_ms,
-            sample_rate=self.stats.sample_rate,
-            channels=self.stats.channels,
-            transcript=self.transcript_box.get_text() if self.segments else "",
-        )
-        blob = core.encrypt_kvoc(self.wav_bytes, self.passphrase, meta)
-        out = VAULT_DIR / f"{meta.id}.kvoc"
-        out.write_bytes(blob)
-        self.current_meta = meta
-        self._refresh_vault()
-        self.say(f"Saved encrypted memo ({len(blob):,} bytes)")
-
-    def _refresh_vault(self):
-        files = sorted(VAULT_DIR.glob("*.kvoc"), reverse=True) if VAULT_DIR.is_dir() else []
-        rows = []
-        for f in files:
-            try:
-                hdr = core.peek_kvoc_header(f.read_bytes())
-                rows.append(
-                    ui.row(
-                        hdr.id,
-                        f"{core.format_ms(hdr.duration_ms)}  |  {hdr.created_utc}",
-                        "lock",
-                        lambda path=f: self._unlock_memo(path),
-                        ui.badge(".kvoc", "good"),
-                    )
-                )
-            except Exception:
-                continue
-        refill(
-            self.vault_list,
-            ui.group("Memos", rows or [ui.row("No encrypted memos yet", icon="music")]),
-        )
-
-    def _unlock_memo(self, path):
-        if not self.passphrase:
-            return self.say("Enter your vault passphrase on the Record tab")
-        try:
-            meta, audio = core.decrypt_kvoc(path.read_bytes(), self.passphrase)
-            self.current_meta = meta
-            self.wav_bytes = audio
-            self.stats = core.analyze_wav(audio)
-            self.wave.set_peaks(self.stats.peaks)
-            self.vu_label.set_text(self._stats_text())
-            self.transcript_box.set_text(meta.transcript or "Decrypted memo (no transcript yet).")
-            self.say(f"Unlocked: {meta.title}")
-        except Exception as exc:
-            self.fail(exc)
+        self.model_status.set_text(core.validate_model_path(self.model_path)[1])
 
     def _transcribe(self):
-        exe = core.detect_whisper_binary()
-        if not exe:
-            return self.say("Install ryu-voice or whisper-cli locally")
-        ok, msg = core.validate_model_path(self.model_path)
+        if not self.wav:
+            return self.say("Open or record a memo first")
+        ok, reason = core.validate_model_path(self.model_path)
         if not ok:
-            return self.say(msg)
+            return self.say(reason)
+        wav = self.wav
 
         def job():
-            with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tf:
-                tf.write(self.wav_bytes)
-                tf.flush()
-                return core.run_whisper(tf.name, self.model_path, binary=exe)
+            mem_dir = "/dev/shm" if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK) else None
+            with tempfile.NamedTemporaryFile(suffix=".wav", dir=mem_dir) as audio:   # memory, not the disk
+                audio.write(wav)
+                audio.flush()
+                return core.run_whisper(audio.name, self.model_path, timeout_s=3600)
 
         def done(result):
+            if self.wav is not wav:
+                return
             self.segments, text = result
-            self.transcript_box.set_text(text or "(Empty transcript)")
-            self.current_meta.transcript = text
-            self.say("Transcription complete")
-
+            self.transcript.set_text(text)
+            self.say("Transcription finished" if text else "No speech was found")
+        self.say("Transcribing…")
         ui.background(job, done, self.fail)
 
-    def _export_shared(self):
-        try:
-            out = core.write_shared_export(SHARED_DIR, self.current_meta, self.segments)
-            self.say(f"Exported to {out.name}")
-        except Exception as exc:
-            self.fail(exc)
+    def _export(self):
+        if not self.meta or not self.meta.transcript.strip():
+            return self.say("There is no transcript to send")
+        meta, segments = core.dataclasses.replace(self.meta), self.segments
+
+        def job():
+            with tempfile.TemporaryDirectory() as folder:
+                note = Path(folder) / core.export_name(meta)
+                note.write_text(core.export_transcript_markdown(meta, segments), encoding="utf-8")
+                return files.send_to_android([str(note)])
+        ui.background(job, lambda _: self.say("Sent. It is in RyuHeart's inbox on Android."), self.fail)
 
 
 if __name__ == "__main__":

@@ -120,6 +120,31 @@ class Window(Pages):
         except core.DropError:
             pass
 
+    def ask_and_wait(self, title, body, action):
+        """Called from a transfer thread: shows a question and returns True only for `action`."""
+        answered, answer = threading.Event(), {"yes": False}
+
+        def show():
+            def agreed():
+                answer["yes"] = True
+            dialog = ui.ask(self, title, body, action, agreed)
+            dialog.connect("closed", lambda *_: answered.set())
+            answer["dialog"] = dialog
+            return False
+        GLib.idle_add(show)
+        if not answered.wait(core.CONFIRM_TIMEOUT - 10):
+            GLib.idle_add(lambda: answer["dialog"].force_close() and False)
+            return False
+        return answer["yes"]
+
+    def confirm_code(self, code):
+        return self.ask_and_wait("Compare the code", f"Does the receiving device show {code}? "
+                                 "If not, someone else is on the line.", "Same code")
+
+    def accept_offer(self, offer):
+        return self.ask_and_wait("Receive this file?", f"{offer.name}\n{offer.size:,} bytes\n\n"
+                                 f"Code: {offer.sas_code}. It must match the sender's screen.", "Receive")
+
     def pick_file(self):
         def picked(dialog, result):
             try:
@@ -153,6 +178,7 @@ class Window(Pages):
         if not host:
             return self.say("Enter receiver IP or paste a kaerudrop:// URI")
 
+        source = self.selected_file
         self.send_status.set_label("Connecting…")
         self.send_progress.set_fraction(0.0)
         self.send_progress.set_text("Handshaking…")
@@ -161,9 +187,10 @@ class Window(Pages):
             return core.send_file(
                 host,
                 port,
-                self.selected_file,
+                source,
                 expected_receiver_pub=expected_pub,
                 session_id=sid,
+                confirm_sas=self.confirm_code,
                 on_sas=lambda sas: GLib.idle_add(lambda s=sas: self.send_sas.set_label(f"SAS: {s}") and False),
                 on_progress=lambda sent, total: GLib.idle_add(
                     lambda a=sent, b=total: self._set_prog(self.send_progress, a, b) and False
@@ -178,7 +205,12 @@ class Window(Pages):
             self._render_history()
             self.say("Transfer verified")
 
-        ui.background(work, done, self.fail)
+        def failed(exc):
+            self.send_progress.set_text("Not sent")
+            self.send_status.set_label(str(exc) or type(exc).__name__)
+            self.fail(exc)
+
+        ui.background(work, done, failed)
 
     def start_receive(self):
         if self.recv_stop and not self.recv_stop.is_set():
@@ -191,7 +223,12 @@ class Window(Pages):
         self.recv_progress.set_text("Listening")
 
         def on_listen(_bind, actual_port, pub_raw):
-            host = core.local_lan_addresses()[0]
+            host = next(iter(core.local_lan_addresses()), "")
+            if not host:
+                GLib.idle_add(lambda: self.recv_status.set_label(
+                    "No local network. Connect to Wi-Fi or by USB, then start again.") and False)
+                stop.set()
+                return
             uri = core.format_drop_uri(host, actual_port, pub_raw, sid)
             GLib.idle_add(lambda: (self.recv_uri_label.set_label(uri), self.recv_status.set_label(f"Listening on {host}:{actual_port}")) and False)
 
@@ -206,9 +243,11 @@ class Window(Pages):
                     lambda a=rcv, b=total: self._set_prog(self.recv_progress, a, b) and False
                 ),
                 stop_event=stop,
+                accept=self.accept_offer,
             )
 
         def done(res):
+            self.recv_stop = None
             self.recv_progress.set_fraction(1.0)
             self.recv_progress.set_text("Verified")
             self.recv_status.set_label(f"Saved {res.path.name} ({res.size:,} B) · SHA-256 {res.sha256[:12]}…")
@@ -216,7 +255,12 @@ class Window(Pages):
             self._render_history()
             self.say(f"Received {res.name}")
 
-        ui.background(work, done, lambda e: self.recv_status.set_label(str(e)))
+        def failed(exc):
+            self.recv_stop = None
+            self.recv_progress.set_text("Stopped")
+            self.recv_status.set_label(str(exc) or type(exc).__name__)
+
+        ui.background(work, done, failed)
 
     def stop_receive(self):
         if self.recv_stop:

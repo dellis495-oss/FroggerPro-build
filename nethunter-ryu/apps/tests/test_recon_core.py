@@ -114,7 +114,7 @@ class ReconCoreTests(unittest.TestCase):
             core.WifiAp("DE:AD:BE:EF:00:01", "", 1, 2412, -70, "WPA2", hidden=True), # hidden new
         ]
         live_ble = [
-            core.BleDevice("11:22:33:44:55:66", "TrackerA", -58),                   # persistent
+            core.BleDevice("11:22:33:44:55:66", "TrackerA", -58),                   # known
             core.BleDevice("AA:00:00:00:00:11", "Passerby", -85),
         ]
         diff = core.diff_baseline(loaded, live_aps, live_ble)
@@ -123,8 +123,20 @@ class ReconCoreTests(unittest.TestCase):
         self.assertEqual(len(diff.downgrades), 2)
         self.assertEqual(len(diff.hidden_new), 1)
         self.assertEqual(len(diff.missing_aps), 1)
-        self.assertEqual(len(diff.persistent_ble), 1)
+        self.assertEqual(len(diff.known_ble), 1)
         self.assertEqual(len(diff.new_ble), 1)
+
+    def test_baseline_from_android(self):
+        """As SiteBaseline.toJson writes it on the phone."""
+        phone = {"version": 1, "site": "x", "wifi": [], "ble": [
+            {"address": "11:22:33:44:55:66", "name": "Watch", "rssi": -60, "seenCount": 4}]}
+        diff = core.diff_baseline(phone, [core.WifiAp("AA:BB:CC:DD:EE:01", "Any", 6, 2437, -50, "WPA2")],
+                                  [core.BleDevice("11:22:33:44:55:66", "Watch"), core.BleDevice("22:22:33:44:55:66", "New")])
+        self.assertEqual((len(diff.known_ble), len(diff.new_ble)), (1, 1))
+        self.assertEqual(diff.rogue_aps, [])     # Wi-Fi was never recorded in this baseline
+        self.assertEqual(set(phone["ble"][0]) - set(core.build_baseline("x", [], [core.BleDevice("AA", "b")])["ble"][0]), set())
+        with self.assertRaises(ValueError):
+            core.validate_baseline({"version": 1, "wifi": [1], "ble": []})
 
     def test_freq_to_channel(self):
         self.assertEqual(core.freq_to_channel(2412), 1)
@@ -132,6 +144,12 @@ class ReconCoreTests(unittest.TestCase):
         self.assertEqual(core.freq_to_channel(2484), 14)
         self.assertEqual(core.freq_to_channel(5180), 36)
         self.assertEqual(core.freq_to_channel(5955), 1)
+
+    def test_scan_wifi_rejects_flag_interface(self):
+        with self.assertRaises(ValueError):
+            core.scan_wifi("--help")
+        with self.assertRaises(ValueError):
+            core.scan_wifi("wlan0;id")
 
 
 if __name__ == "__main__":

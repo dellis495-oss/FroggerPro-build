@@ -42,6 +42,45 @@ class Format(unittest.TestCase):
         for old, new in (("lib/a", "usr/lib/a"), ("./sbin/a", "usr/bin/a"), ("usr/sbin/a", "usr/bin/a"), ("usr/lib/a", "usr/lib/a")):
             self.assertEqual(ramdisk.merged(old), new)
 
+    def test_check_origin_rejects_traversal_signature_name(self):
+        import gzip
+        import hashlib
+        import io
+        import tarfile
+
+        def gz(data):
+            buf = io.BytesIO()
+            with gzip.GzipFile(fileobj=buf, mode="wb") as f:
+                f.write(data)
+            return buf.getvalue()
+
+        sig_buf = io.BytesIO()
+        with tarfile.open(fileobj=sig_buf, mode="w") as tf:
+            for member_name in (".SIGN.RSA.../../evil", ".SIGN.BAD", ".SIGN.RSA."):
+                info = tarfile.TarInfo(member_name)
+                info.size = 4
+                tf.addfile(info, io.BytesIO(b"sig!"))
+        ctrl_buf = io.BytesIO()
+        with tarfile.open(fileobj=ctrl_buf, mode="w") as tf:
+            body = b"datahash = " + hashlib.sha256(gz(b"")).hexdigest().encode() + b"\n"
+            info = tarfile.TarInfo(".PKGINFO")
+            info.size = len(body)
+            tf.addfile(info, io.BytesIO(body))
+        apk = gz(sig_buf.getvalue()) + gz(ctrl_buf.getvalue()) + gz(b"")
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            pkg = next(iter(ramdisk.pins()))
+            (t / pkg).write_bytes(apk)
+            (t / "keys").mkdir()
+            (t / "evil").write_bytes(b"not-a-key")
+            old_pins = ramdisk.pins
+            ramdisk.pins = lambda: {pkg: hashlib.sha256(apk).hexdigest()}
+            try:
+                with self.assertRaisesRegex(SystemExit, "no trusted signature"):
+                    ramdisk.check_origin(t, t / "keys", [])
+            finally:
+                ramdisk.pins = old_pins
+
 
 @unittest.skipUnless(APKS.is_dir(), "no pinned packages here")
 class Packages(unittest.TestCase):
@@ -102,6 +141,28 @@ class Build(unittest.TestCase):
 
     def test_a_good_build_passes(self):
         ramdisk.check(self.vendor, self.init)
+
+    def test_android_recovery_can_load_the_drivers(self):
+        """Recovery started from slot b reads /lib/modules (the link) with Android's own loader."""
+        base = "usr/lib/modules/"
+        listed = [Path(n).name for n in self.tree["ryu/modules"][1].decode().split()]
+        load = self.tree[base + "modules.load.recovery"][1].decode().split()
+        # Touch is loaded later by recovery itself; everything else in the order that Linux uses.
+        self.assertEqual(load, [n for n in listed if n not in ("qts.ko", "focaltech_fts.ko")])
+        deps = dict(line.split(":", 1) for line in self.tree[base + "modules.dep"][1].decode().splitlines())
+        self.assertEqual(set(deps), {f"/lib/modules/{n}" for n in listed})
+        for name, rest in deps.items():
+            for d in rest.split():
+                self.assertIn(d, deps, name)
+                self.assertLess(listed.index(Path(d).name), listed.index(Path(name).name))
+        for touch in ("qts.ko", "focaltech_fts.ko"):    # recovery uses insmod, which loads nothing else
+            self.assertTrue({Path(d).name for d in deps[f"/lib/modules/{touch}"].split()} <= set(load), touch)
+
+    def test_recovery_lists_must_match_but_older_images_pass(self):
+        lists = ("usr/lib/modules/modules.load.recovery", "usr/lib/modules/modules.dep")
+        ramdisk.check(self.rebuilt(lambda t: [t.pop(n) for n in lists]), self.init)
+        with self.assertRaisesRegex(SystemExit, "recovery driver lists"):
+            ramdisk.check(self.rebuilt(lambda t: t.update({lists[0]: (FILE, b"gone.ko\n")})), self.init)
 
     def test_sizes_leave_room(self):
         self.assertLess(self.vendor.stat().st_size, 60 * 2**20)

@@ -38,7 +38,7 @@ def test_knv1_default_200k_iterations():
     blob = core.encrypt_notes(vault, "pass-200k")
     version, iters = struct.unpack(">BI", blob[4:9])
     assert version == 1
-    assert iters == 200_000
+    assert iters == 600_000
     assert core.decrypt_notes(blob, "pass-200k").notes[0].title == "Check200k"
 
 
@@ -83,3 +83,11 @@ def test_transcript_and_attachment_hooks(tmp_path):
     assert "KaeruVoice" in note.body
     assert "transcript" in note.tags
     assert len(note.attachments) == 1
+
+
+def test_search_shows_pinned_then_newest_first():
+    import kaeru_notes_core as core
+    vault = core.NotesVault(name="t", notes=[
+        core.NoteEntry(title=day, pinned=pin, updated_utc=f"{day}T00:00:00Z")
+        for day, pin in (("2026-01-01", False), ("2026-03-01", False), ("2025-01-01", True))])
+    assert [n.title for n in vault.search()] == ["2025-01-01", "2026-03-01", "2026-01-01"]

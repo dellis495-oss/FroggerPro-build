@@ -8,7 +8,7 @@ cd "$ROOT" || exit 1
 if ps -eo comm | grep -qx soong_ui; then echo "A build is already running; try again when it ends." >&2; exit 1; fi
 MODULES=("$@")
 [ ${#MODULES[@]} -gt 0 ] || MODULES=(KaeruFiles KaeruFilesTests KaeruTermux_apk KaeruTermuxAPI_apk KaeruGrapheneApps KaeruQRieux kaeru_preinstall_apps)
-export USE_CCACHE=1 CCACHE_EXEC=/usr/bin/ccache RELEASE=RELEASE FROGGER_RECOVERY=aera FROGGER_GAPPS=sandboxed
+export USE_CCACHE=1 CCACHE_EXEC=/usr/bin/ccache RELEASE=RELEASE FROGGER_RECOVERY=ryu FROGGER_GAPPS=sandboxed
 # shellcheck disable=SC1091
 source build/envsetup.sh >/dev/null
 lunch ryukaeruos_FroggerPro-cp2a-user || { echo "lunch failed" >&2; exit 1; }

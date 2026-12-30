@@ -60,7 +60,8 @@ mountpoint_of() {   # echo the mount point of chroot $1, empty if not mounted
 
 step_save() {
     need_adb_root
-    mkdir -p "$DEST"
+    (umask 077; mkdir -p "$DEST")
+    chmod 700 "$DEST"
     say "Quiescing chroots (stop app, remount read-only) so the copy is consistent"
     run_root 'am force-stop org.froggerpro.ryuheart' >/dev/null 2>&1 || true
     sleep 1
@@ -83,8 +84,10 @@ step_save() {
         run_root "$ZSTD -1 --single-thread -q -f -c $img > $TMP/$c.img.zst && chmod 644 $TMP/$c.img.zst" \
             || { run_root "rm -f $TMP/$c.img.zst" >/dev/null 2>&1; die "on-phone zstd failed for $c"; }
         echo "  on-phone size: $(sh_root "du -h $TMP/$c.img.zst | cut -f1")"
-        rm -f "$DEST/$c.img.zst"
-        adb pull "$TMP/$c.img.zst" "$DEST/$c.img.zst" || die "adb pull failed for $c"
+        rm -f "$DEST/$c.img.zst.part"
+        adb pull "$TMP/$c.img.zst" "$DEST/$c.img.zst.part" || { rm -f "$DEST/$c.img.zst.part"; die "adb pull failed for $c"; }
+        chmod 600 "$DEST/$c.img.zst.part"
+        mv -f "$DEST/$c.img.zst.part" "$DEST/$c.img.zst"
         run_root "rm -f $TMP/$c.img.zst" >/dev/null 2>&1 || true
     done
 
@@ -111,7 +114,7 @@ step_verify() {
     done
     [ "$ok" = 1 ] || die "a copy did not verify; do NOT wipe yet"
     echo
-    echo "Verified. Safe to wipe now:  frogger-build/flash-lineage.sh --wipe   (or AERA Format Data),"
+    echo "Verified. Safe to wipe now:  frogger-build/flash-lineage.sh --wipe   (or Wipe > Android in Ryu Recovery),"
     echo "then boot, then:  frogger-build/preserve-chroots.sh restore"
     echo "Deeper check (needs sudo): zstd -dc $DEST/kali.img.zst > /tmp/k.img && sudo e2fsck -nf /tmp/k.img; rm /tmp/k.img"
 }
@@ -207,7 +210,7 @@ step_erase_phone() {
         if [ -n "$mp" ]; then
             run_root "umount -l '$mp' 2>/dev/null || true"
         fi
-        run_root "for lp in \$(losetup -a 2>/dev/null | grep '/data/local/chroots/$c.img' | cut -d: -f1); do losetup -d \"\$lp\" 2>/dev/null || true; done"
+        run_root "for lp in \$(losetup -a 2>/dev/null | grep -F '/data/local/chroots/$c.img' | cut -d: -f1); do losetup -d \"\$lp\" 2>/dev/null || true; done"
         run_root "rm -f /data/local/chroots/$c.img $TMP/$c.img.zst && sync"
         echo "  $c: erased"
     done

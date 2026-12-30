@@ -33,10 +33,14 @@ die() { echo "[ryu-role-install] ERROR: $*" >&2; exit 1; }
 log() { echo "[ryu-role-install] $*"; }
 
 read_role_pkgs() {
-    local role=$1 file="$ROLES_DIR/$role.list"
+    local role=$1 file="$ROLES_DIR/$role.list" pkg
     [[ $role =~ ^[a-z0-9-]+$ ]] || die "invalid role name: $role"
     [[ -r $file ]] || die "unknown role '$role' (missing $file)"
-    grep -vE '^\s*(#|$)' "$file" | xargs -n1
+    grep -vE '^\s*(#|$)' "$file" | tr -s '[:space:]' '\n' | while IFS= read -r pkg; do
+        [[ -n $pkg ]] || continue
+        [[ $pkg =~ ^[a-zA-Z0-9][a-zA-Z0-9@._+-]*$ ]] || die "invalid package name in $role.list: $pkg"
+        printf '%s\n' "$pkg"
+    done
 }
 
 check_preflight() {
@@ -62,7 +66,12 @@ check_preflight() {
     if [[ -n ${RYU_CONNECTION_TYPE:-} ]]; then
         conn_type=$RYU_CONNECTION_TYPE
     elif command -v nmcli >/dev/null 2>&1; then
-        conn_type=$(nmcli -t -f TYPE,STATE dev 2>/dev/null | awk -F: '$2=="connected"{print $1; exit}')
+        nm_devs=$(nmcli -t -f TYPE,STATE dev 2>/dev/null || true)
+        if printf '%s\n' "$nm_devs" | grep -qE '^(802-11-wireless|wifi|802-3-ethernet|ethernet):connected$'; then
+            conn_type="wifi"
+        else
+            conn_type=$(printf '%s\n' "$nm_devs" | awk -F: '$2=="connected"{print $1; exit}')
+        fi
     else
         conn_type=""
     fi
@@ -142,7 +151,7 @@ case "$cmd" in
         for f in "$ROLES_DIR"/*.list; do
             [[ -r $f ]] || continue
             name=$(basename "$f" .list)
-            count=$(grep -cvE '^\s*(#|$)' "$f" || echo 0)
+            count=$(grep -cvE '^\s*(#|$)' "$f" || true)
             printf '%-12s %s packages\n' "$name" "$count"
         done ;;
     status)

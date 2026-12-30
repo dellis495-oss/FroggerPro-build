@@ -38,6 +38,8 @@ def tables(super_path):
         for at in (4096, 8192):
             f.seek(at)
             raw = f.read(52)
+            if len(raw) != 52:
+                continue
             magic, size, digest, max_size, slots, _ = struct.unpack("<II32sIII", raw)
             if magic == GEOMETRY_MAGIC and size == 52 and \
                     hashlib.sha256(raw[:8] + bytes(32) + raw[40:]).digest() == digest:
@@ -64,6 +66,10 @@ def read_slot(raw, device):
     if hashlib.sha256(body).digest() != raw[48:80]:
         return {}
     (p_at, p_count, p_size), (e_at, e_count, e_size) = (struct.unpack_from("<III", raw, at) for at in (80, 92))
+    if p_size < 52 or e_size < 24:
+        return {}
+    if p_at + p_count * p_size > len(body) or e_at + e_count * e_size > len(body):
+        return {}
     result = {}
     for i in range(p_count):
         name, _, first, count, _ = struct.unpack_from("<36sIIII", body, p_at + i * p_size)
@@ -87,9 +93,10 @@ def read_slot(raw, device):
 def partition(label):
     """/dev node by partition label, from sysfs: this runs before udev."""
     for event in BLOCK.glob("*/uevent"):
-        values = dict(line.split("=", 1) for line in event.read_text().splitlines() if "=" in line)
-        if values.get("PARTNAME") == label:
-            return f"/dev/{values['DEVNAME']}"
+        with contextlib.suppress(OSError):
+            values = dict(line.split("=", 1) for line in event.read_text().splitlines() if "=" in line)
+            if values.get("PARTNAME") == label and "DEVNAME" in values:
+                return f"/dev/{values['DEVNAME']}"
     return None
 
 
@@ -104,8 +111,9 @@ def say(text):
 def mapped(name):
     """/dev/dm-N of a device-mapper name. /dev/mapper/NAME is made by udev, which is not running yet."""
     for node in BLOCK.glob("dm-*"):
-        if (node / "dm/name").read_text().strip() == name and (node / "size").read_text().strip() != "0":
-            return f"/dev/{node.name}"
+        with contextlib.suppress(OSError):
+            if (node / "dm/name").read_text().strip() == name and (node / "size").read_text().strip() != "0":
+                return f"/dev/{node.name}"
     return None
 
 
@@ -141,7 +149,10 @@ def vendor(slot):
     name = f"ryu-vendor{slot}"
     run("dmsetup", "create", name, "--readonly", "--noudevrules", "--noudevsync", input=table + "\n")
     try:
-        with mounted(mapped(name), name, "erofs") as where:
+        dev = mapped(name)
+        if not dev:
+            raise Problem(f"device-mapper node {name} did not appear")
+        with mounted(dev, name, "erofs") as where:
             yield where
     finally:
         run("dmsetup", "remove", "--noudevrules", "--noudevsync", "--retry", name)
@@ -171,6 +182,8 @@ def copy(source, root, files):
             continue
         dst.parent.mkdir(parents=True, exist_ok=True)
         new = dst.with_name(dst.name + ".new")
+        if new.is_symlink():
+            new.unlink()
         if src.is_dir():
             shutil.rmtree(new, ignore_errors=True)
             shutil.copytree(src, new, copy_function=shutil.copyfile)

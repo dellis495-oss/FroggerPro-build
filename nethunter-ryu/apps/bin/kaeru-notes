@@ -2,8 +2,10 @@
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
 """Kaeru Notes for Linux: encrypted KNV1 Markdown field notebook with templates & Burn Notes."""
+import copy
 from pathlib import Path
 import sys
+import threading
 import time
 
 _BASE = Path(__file__).resolve().parents[1]
@@ -13,7 +15,8 @@ for _cand in (_BASE / "lib/ryukaeru", _BASE / "lib"):
 
 import kaeru_notes_core as core
 import kaeru_ui as ui
-from kaeru_pages import Pages, card, entry, refill, run_app, text_box, value_text
+from kaeru_pages import Pages, card, entry, new_passphrase_problem, passphrase_fields, refill, run_app, text_box
+from kaeru_ui import GLib
 
 
 class Window(Pages):
@@ -31,6 +34,10 @@ class Window(Pages):
         self.vault = None
         self.filter_query = ""
         self.filter_tag = "All"
+        self.save_lock = threading.Lock()
+        self.keep_draft = None  # stores what the open editor holds
+        self.auto_lock(lambda: self.vault and self.lock_vault())
+        GLib.timeout_add_seconds(10, self._burn_expired)
         self.header.pack_end(ui.icon_button("lock", "Lock notebook", self.lock_vault))
         self.header.pack_end(ui.icon_button("file-plus", "New note", lambda: self.new_note("quick")))
         self._render_notes()
@@ -41,36 +48,41 @@ class Window(Pages):
         body = self.bodies["notes"]
         if self.vault is None:
             exists = self.vault_path.is_file()
-            pw_holder = {"value": ""}
-            pw_field = entry("Notebook passphrase", lambda t: pw_holder.__setitem__("value", t), secret=True)
-            pw_field.connect("activate", lambda *_: self.unlock_or_create(pw_holder["value"]))
+            fields, go = passphrase_fields("Notebook passphrase", exists, self.unlock_or_create)
             refill(
                 body,
                 ui.hero("Notebook locked", f"KNV1 AES-256-GCM · {self.vault_path}", ui.Icon("folder-lock", 34, tile=64, tint="teal")),
                 card(
-                    ui.label("Shared with Android KaeruNotes", "kaeru-section"),
-                    ui.label("Encrypted Markdown field ops notebook stored in ryu_shared/notes when mounted.", "kaeru-soft", wrap=True),
-                    pw_field,
-                    ui.main_button("Unlock notebook" if exists else "Create notebook", lambda: self.unlock_or_create(pw_holder["value"])),
+                    ui.label("Same file format as Android KaeruNotes", "kaeru-section"),
+                    ui.label("PBKDF2-HMAC-SHA256 (600k) and AES-256-GCM.", "kaeru-soft", wrap=True),
+                    *fields,
+                    ui.main_button("Unlock notebook" if exists else "Create notebook", go),
                 ),
             )
             return
 
-        burned = self.vault.prune_expired()
-        if burned:
-            self._persist(f"Burned {len(burned)} expired note(s)")
-            return
-
         tags = ["All"] + self.vault.tags()
-        shown = self.vault.search(self.filter_query, self.filter_tag)
         burn_count = sum(1 for n in self.vault.notes if n.burn_at_epoch > 0)
         hero = ui.hero(
             f"{len(self.vault.notes)} note{'s' if len(self.vault.notes) != 1 else ''}",
             f"{burn_count} burn-timed · {self.vault.name}",
             ui.Icon("file-text", 34, tile=64, tint="green"),
         )
-        search_field = entry("Search title, Markdown, tag or attachment", self._set_search)
+        search_field = entry("Search title, Markdown, tag or attachment")
         search_field.set_text(self.filter_query)
+        search_field.connect("changed", lambda field: self._set_search(field.get_text()))
+        self.results = ui.column()
+        self._render_results()
+        refill(
+            body,
+            hero,
+            search_field,
+            ui.chips(tags, self.filter_tag if self.filter_tag in tags else "All", self._set_tag),
+            self.results,
+        )
+
+    def _render_results(self):
+        """Only the list, so the search field keeps its focus and cursor while typing."""
         rows = [
             ui.row(
                 n.title,
@@ -79,25 +91,26 @@ class Window(Pages):
                 lambda n=n: self.edit_note(n),
                 ui.badge(core.format_remaining(n.remaining_seconds()), "warn") if n.burn_at_epoch > 0 else None,
             )
-            for n in shown
+            for n in self.vault.search(self.filter_query, self.filter_tag)
         ]
-        refill(
-            body,
-            hero,
-            search_field,
-            ui.chips(tags, self.filter_tag if self.filter_tag in tags else "All", self._set_tag),
-            ui.group("Notes", rows or [ui.row("No matching notes", "Pick a template or tap New note.", "search")]),
-        )
+        refill(self.results,
+               ui.group("Notes", rows or [ui.row("No matching notes", "Pick a template or tap New note.", "search")]))
+
+    def _burn_expired(self):
+        burned = self.vault.prune_expired() if self.vault else []
+        if burned:
+            self._persist(f"Burned {len(burned)} expired note(s)")
+        return True
 
     def _set_search(self, text):
         self.filter_query = text
-        self._render_notes()
+        self._render_results()
 
     def _set_tag(self, tag):
         self.filter_tag = tag
         self._render_notes()
 
-    def unlock_or_create(self, passphrase):
+    def unlock_or_create(self, passphrase, repeat=""):
         if not passphrase:
             return self.say("Enter a passphrase")
         if self.vault_path.is_file():
@@ -107,6 +120,8 @@ class Window(Pages):
                 self.fail,
             )
         else:
+            if problem := new_passphrase_problem(passphrase, repeat):
+                return self.say(problem)
             vault = core.NotesVault(name="Field Notebook")
             ui.background(
                 lambda: core.save_notes_file(self.vault_path, vault, passphrase),
@@ -126,8 +141,14 @@ class Window(Pages):
             self._render_burn()
 
     def lock_vault(self):
+        if self.keep_draft:
+            self.keep_draft()
+        while dialog := self.get_visible_dialog():
+            dialog.force_close()
         self.vault = None
         self.passphrase = ""
+        self.filter_query = ""
+        self.filter_tag = "All"
         self.say("Notebook locked")
         self._render_notes()
         self._render_burn()
@@ -135,13 +156,15 @@ class Window(Pages):
     def _persist(self, message="Notebook saved"):
         if self.vault is None or not self.passphrase:
             return
-        vault = self.vault
+        snapshot = copy.deepcopy(self.vault)  # later edits must not change it half-way through a save
         pw = self.passphrase
-        ui.background(
-            lambda: core.save_notes_file(self.vault_path, vault, pw),
-            lambda _p: (self.say(message), self._render_notes(), self._render_burn()),
-            self.fail,
-        )
+
+        def save():
+            with self.save_lock:
+                core.save_notes_file(self.vault_path, snapshot, pw)
+        ui.background(save, lambda _: self.say(message), lambda exc: self.say(f"Not saved: {exc}"))
+        self._render_notes()
+        self._render_burn()
 
     def new_note(self, template_key="quick", burn_seconds=0):
         if self.vault is None:
@@ -165,6 +188,7 @@ class Window(Pages):
         body_box, body_buf = text_box("Markdown body", lambda t: state.__setitem__("body", t))
         body_buf.set_text(state["body"])
 
+        opened = dict(state)
         preset_names = [label for label, _secs in core.BURN_PRESETS]
         preset_map = dict(core.BURN_PRESETS)
 
@@ -172,27 +196,32 @@ class Window(Pages):
             secs = preset_map[name]
             state["burn"] = (int(time.time()) + secs) if secs > 0 else 0
 
-        def save():
+        def store():
             note.title = state["title"].strip() or "Untitled Note"
             note.body = state["body"]
             note.tags = [t.strip() for t in state["tags"].split(",") if t.strip()]
             note.burn_at_epoch = state["burn"]
             self.vault.add_or_update(note)
             self._persist("Note saved")
+
+        def save():
+            store()
             dlg.close()
 
         def burn_now():
-            if not is_new:
-                self.vault.delete(note.id)
-                self._persist("Note burned and wiped")
-            dlg.close()
+            def burn():
+                if not is_new:
+                    self.vault.delete(note.id)
+                    self._persist("Note burned")
+                dlg.close()
+            ui.ask(self, "Burn this note?", "It cannot be brought back.", "Burn", burn, red=True)
 
         groups = [
             card(
                 title_entry,
                 tags_entry,
                 ui.label("Burn timer", "kaeru-soft"),
-                ui.chips(preset_names, "Never" if state["burn"] == 0 else preset_names[1], pick_burn),
+                ui.chips(preset_names, "Never" if state["burn"] == 0 else "", pick_burn),
                 body_box,
             )
         ]
@@ -207,6 +236,8 @@ class Window(Pages):
             homogeneous=True,
         )
         dlg = ui.sheet("New note" if is_new else "Edit note", *groups, footer=footer)
+        self.keep_draft = lambda: state != opened and store()
+        dlg.connect("closed", lambda *_: setattr(self, "keep_draft", None))
         dlg.present(self)
 
     def _render_templates(self):

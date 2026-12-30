@@ -54,6 +54,14 @@ class CheckPublic(unittest.TestCase):
                 if (allowed.indexOf(action.lookup("program")) !== -1) return polkit.Result.YES; } });'''
         self.assertTrue(problems({**GOOD, rules: old}))
         self.assertTrue(problems({**GOOD, rules: old.replace(b'"program"', b'"command_line"')}))
+        # Rules that pass arguments to dangerous root tools must also be refused.
+        for bad_rule in (
+            b'polkit.addRule(function(a, s) { if (a.id == "org.freedesktop.policykit.exec" && a.lookup("command_line") == "/usr/bin/systemctl start x") return polkit.Result.YES; });',
+            b'polkit.addRule(function(a, s) { if (a.id == "org.freedesktop.policykit.exec" && a.lookup("command_line") == "/usr/bin/nft -f /tmp/x") return polkit.Result.YES; });',
+            b'polkit.addRule(function(a, s) { if (a.id == "org.freedesktop.policykit.exec" && a.lookup("command_line") == "/bin/sh -c id") return polkit.Result.YES; });',
+            b'polkit.addRule(function(a, s) { if (a.id == "org.freedesktop.policykit.exec" && a.lookup("command_line") == "/usr/bin/ryu-box run kali id") return polkit.Result.YES; });',
+        ):
+            self.assertTrue(problems({**GOOD, rules: bad_rule}), bad_rule)
         self.assertTrue(problems({**GOOD, "etc/sudoers.d/x": b"ryu ALL=(ALL) NOPASSWD: ALL\n"}))
         self.assertEqual(problems({**GOOD, "etc/sudoers.d/x": b"# NOPASSWD: ALL\n%wheel ALL=(ALL:ALL) ALL\n"}), [])
         if ours.exists():

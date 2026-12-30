@@ -153,14 +153,20 @@ class Window(Pages):
             self.say("No browser could open it")
 
     def join(self, wifi):
+        ssid = wifi["ssid"]
+        if not ssid or ssid.startswith("-") or any(c in ssid for c in "\r\n\0"):
+            return self.say("That network name cannot be used")
+        if any(c in wifi["password"] for c in "\r\n\0"):
+            return self.say("That Wi-Fi password contains unsupported control characters")
+
         def work():
             # The password goes in on stdin, so other programs can't read it from the process list.
-            argv = ["nmcli", "--ask", "device", "wifi", "connect", wifi["ssid"], *(["hidden", "yes"] if wifi["hidden"] else [])]
+            argv = ["nmcli", "--ask", "device", "wifi", "connect", ssid, *(["hidden", "yes"] if wifi["hidden"] else [])]
             done = subprocess.run(argv, input=wifi["password"] + "\n", capture_output=True, text=True, timeout=60)
             if done.returncode:
                 raise core.QrError("Could not join. Check that the network is in range.")
-        ui.ask(self, f"Join {wifi['ssid']}?", "The phone will save this network and use it.", "Join",
-               lambda: (self.say("Joining…"), ui.background(work, lambda _: self.say(f"Joined {wifi['ssid']}"), self.fail)))
+        ui.ask(self, f"Join {ssid}?", "The phone will save this network and use it.", "Join",
+               lambda: (self.say("Joining…"), ui.background(work, lambda _: self.say(f"Joined {ssid}"), self.fail)))
 
     # ------------------------------------------------------------ making
 

@@ -69,7 +69,7 @@ if [[ $mode == --flash ]]; then
     fb() { fastboot -s "${ids[0]}" "$@"; }
     var() { fb getvar "$1" 2>&1 | tr -d '\r' | sed -n "s/^$1: *//p" | head -n1; }
     product=$(var product)
-    [[ ${product,,} == *froggerpro* ]] || fail "bootloader reports product '${product:-none}', not FroggerPro"
+    [[ ${product,,} == froggerpro ]] || fail "bootloader reports product '${product:-none}', not FroggerPro"
     [[ $(var unlocked) == yes ]] || fail "bootloader is locked"
     size=$(var "partition-size:$PART")
     if [[ $PART == ryu_linux ]]; then
@@ -115,6 +115,8 @@ mounts=$(adb shell cat /proc/mounts | tr -d '\r')
 [[ -n $mounts ]] || fail "cannot read the mount list"
 awk -v d="$DEV" -v p="$PART" '$1 == d || (p == "userdata" && $2 == "/data") {f = 1} END {exit !f}' <<< "$mounts" && fail "$PART is mounted in recovery"
 hash_phone() {
+    local idx
+    for idx in "$@"; do [[ $idx =~ ^[0-9]+$ ]] || fail "invalid chunk index: $idx"; done
     adb shell "for n in $*; do printf '%s ' \$n; dd if=$DEV bs=4194304 skip=\$((n*16)) count=16 2>/dev/null | sha256sum | cut -d' ' -f1; done" </dev/null | tr -d '\r'
 }
 # Empty chunks are never written and never read by the filesystem: skip them.

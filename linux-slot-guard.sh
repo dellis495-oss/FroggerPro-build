@@ -8,7 +8,7 @@
 # the boot image's kernel command line; Android's boot image does not. So the first 4 KiB of
 # the target slot's boot image is enough, wherever the Linux root filesystem lives.
 #
-# Reads only. Needs root over adb: AERA recovery has it, Android only if su is granted.
+# Reads only. Needs root over adb: Ryu Recovery has it once USB debugging is on there, Android only if su is granted.
 
 # ota_target_slot <current suffix>: prints the other slot's suffix.
 ota_target_slot() {
@@ -38,6 +38,10 @@ else:
 
 # target_slot_kind <target suffix> <recovery|device>: prints linux, android or unknown.
 target_slot_kind() {
+    case "${1:-}" in
+        _a|_b) ;;
+        *) echo unknown; return 0 ;;
+    esac
     local read_cmd="dd if=/dev/block/by-name/boot$1 bs=4096 count=1 2>/dev/null | base64"
     [ "$2" = recovery ] || read_cmd="su -c '$read_cmd'"
     { timeout 20 adb shell "$read_cmd" 2>/dev/null </dev/null || true; } | tr -d '\r' | boot_header_kind

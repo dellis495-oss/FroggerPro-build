@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
-"""Kaeru SDR for Linux: tactical RF spectrum analyzer and waterfall viewer."""
+"""Kaeru SDR for Linux: spectrum and waterfall from an RTL-SDR stick (rtl_tcp), with a demo signal when none is connected."""
 from pathlib import Path
 import sys
 
@@ -125,33 +125,96 @@ class Window(Pages):
         self.wf = core.WaterfallBuffer(512, rows=64)
         self.frame_idx = 0
         self.running = True
+        self.radio = None            # None: only the demo signal is shown
+        self.connecting = False
+        self.address = "127.0.0.1:1234"
         self.bookmarks = core.load_bookmarks(BOOKMARKS_FILE)
-        self.last_bins = []
-        self.last_peaks = []
+        self.last_bins, self.last_demo = [], True
         self._build_spectrum()
         self._build_bands()
         self._build_bookmarks()
         self._step()
-        GLib.timeout_add(160, self._tick)
+        timer = GLib.timeout_add(160, self._tick)
+        self.connect("close-request", lambda *_: self._closing(timer))
+
+    def _closing(self, timer):
+        GLib.source_remove(timer)
+        if self.radio:
+            self.radio.close()
+        return False
 
     def _build_spectrum(self):
         self.view = SpectrumWaterfallView()
         self.freq_label = ui.label(self._freq_title(), "kaeru-section")
+        self.source_label = ui.label("", "kaeru-soft", wrap=True)
         self.peak_list = ui.column(spacing=6)
+        address = entry("Address of rtl_tcp", lambda text: setattr(self, "address", text))
+        address.set_text(self.address)
+        self.radio_button = ui.main_button("Connect radio", self._toggle_radio)
+        self._show_source()
         refill(
             self.bodies["spectrum"],
-            card(
-                self.freq_label,
-                ui.label(f"{self.preset.modulation}  |  Synthetic Offline IQ", "kaeru-soft"),
-                self.view,
-                ui.line(
-                    ui.main_button("Pause / Run", self._toggle_run),
-                    ui.main_button("Export CSV", self._export_csv),
-                    homogeneous=True,
-                ),
-            ),
+            card(self.freq_label, self.source_label, self.view,
+                 ui.line(ui.main_button("Pause / Run", self._toggle_run), ui.main_button("Export CSV", self._export_csv),
+                         homogeneous=True)),
             self.peak_list,
+            card(ui.label("Radio", "kaeru-section"),
+                 ui.label("Plug in an RTL-SDR stick and start rtl_tcp in the terminal, then connect.", "kaeru-soft", wrap=True),
+                 address, self.radio_button),
         )
+
+    def _show_source(self):
+        self.source_label.set_text(f"{self.preset.modulation}  |  Live from the radio" if self.radio else
+                                   "DEMO SIGNAL. No radio is connected, so nothing here was received.")
+        self.radio_button.set_label("Connecting…" if self.connecting else "Disconnect radio" if self.radio else "Connect radio")
+
+    def _toggle_radio(self):
+        if self.connecting:
+            return
+        if self.radio:
+            return self._drop_radio("Radio disconnected")
+        try:
+            host, port = core.parse_address(self.address)
+        except ValueError as exc:
+            return self.fail(exc)
+        self.connecting = True
+        self._show_source()
+        preset = self.preset
+
+        def done(radio):
+            self.connecting = False
+            self.radio = radio
+            if self.preset is not preset:
+                self._retune()
+            self._clear()
+            self._show_source()
+            self.say("Radio connected")
+
+        def failed(exc):
+            self.connecting = False
+            self._show_source()
+            self.say("No radio server there. Start rtl_tcp first." if isinstance(exc, ConnectionRefusedError) else str(exc))
+        ui.background(lambda: core.RtlTcpSource(host, port, preset.center_hz, preset.sample_rate_hz), done, failed)
+
+    def _drop_radio(self, message):
+        self.radio.close()
+        self.radio = None
+        self._clear()
+        self._show_source()
+        self.say(message)
+
+    def _retune(self):
+        try:
+            self.radio.tune(self.preset.center_hz, self.preset.sample_rate_hz)
+        except OSError:
+            self._drop_radio("The radio connection was lost")
+
+    def _clear(self):
+        """Demo and received signals never share one waterfall."""
+        self.wf = core.WaterfallBuffer(512, rows=64)
+        self.last_bins = []
+        self.view.update([], [], [])
+        refill(self.peak_list)
 
     def _build_bands(self):
         rows = [
@@ -164,7 +227,7 @@ class Window(Pages):
             )
             for p in core.PRESETS
         ]
-        refill(self.bodies["bands"], ui.group("Tactical Presets", rows))
+        refill(self.bodies["bands"], ui.group("Bands", rows))
 
     def _build_bookmarks(self):
         self.bm_label = ""
@@ -185,30 +248,42 @@ class Window(Pages):
 
     def _select_preset(self, preset):
         self.preset = preset
-        self.wf = core.WaterfallBuffer(512, rows=64)
+        self._clear()
+        if self.radio:
+            self._retune()
         self.freq_label.set_text(self._freq_title())
-        self._step()
+        self._show_source()
         self.tabs["spectrum"].set_active(True)
-        self.say(f"Tuned to {preset.name}")
+
+    def _open_bookmark(self, mark):
+        near = min(core.PRESETS, key=lambda p: abs(p.center_hz - mark.freq_hz))
+        self._select_preset(core.dataclasses.replace(near, id=f"{mark.freq_hz}", name=mark.label, center_hz=mark.freq_hz,
+                                                     modulation=mark.modulation))
 
     def _toggle_run(self):
         self.running = not self.running
-        self.say("Live sweep resumed" if self.running else "Sweep paused")
+        self.say("Running" if self.running else "Paused")
 
     def _step(self):
-        iq = core.generate_synthetic_iq(512, self.preset.center_hz, self.preset.sample_rate_hz, self.frame_idx)
-        psd = core.compute_psd_db(iq, 512)
+        if self.radio:
+            if self.radio.error:
+                return self._drop_radio(self.radio.error)
+            iq = self.radio.latest()
+            if iq is None:
+                return
+            psd = core.average_psd_db(iq, 512)
+        else:
+            psd = core.compute_psd_db(core.generate_synthetic_iq(512, self.preset.center_hz, self.preset.sample_rate_hz, self.frame_idx), 512)
+            self.frame_idx += 1
         self.wf.push(psd)
         peaks = core.detect_peaks(psd, self.preset.center_hz, self.preset.sample_rate_hz, threshold_above_floor_db=10.0)
-        self.last_bins = psd
-        self.last_peaks = peaks
+        self.last_bins, self.last_demo = psd, not self.radio
         self.view.update(psd, self.wf.matrix(), peaks)
         rows = [
-            ui.row(core.format_freq_mhz(pk.freq_hz), f"{pk.power_db:.1f} dBFS  |  SNR +{pk.snr_db:.1f} dB", "activity")
+            ui.row(core.format_freq_mhz(pk.freq_hz), f"{pk.power_db:.1f} dBFS  |  {pk.snr_db:.1f} dB above noise", "activity")
             for pk in peaks[:5]
         ]
-        refill(self.peak_list, ui.group("Detected Peaks", rows or [ui.row("No peaks above threshold")]))
-        self.frame_idx += 1
+        refill(self.peak_list, ui.group("Peaks" if self.radio else "Peaks in the demo signal", rows or [ui.row("No peaks above threshold")]))
 
     def _tick(self):
         if self.running:
@@ -216,24 +291,39 @@ class Window(Pages):
         return True
 
     def _export_csv(self):
+        if not len(self.last_bins):
+            return self.say("Nothing to export yet")
         out_dir = Path.home() / ".local/share/kaeru-sdr"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out = out_dir / f"spectrum-{self.preset.id}.csv"
-        out.write_text(core.export_spectrum_csv(self.last_bins, self.preset.center_hz, self.preset.sample_rate_hz), encoding="utf-8")
+        kind = "demo" if self.last_demo else "spectrum"
+        out = out_dir / f"{kind}-{self.preset.id}-{GLib.DateTime.new_now_local().format('%Y%m%d-%H%M%S')}.csv"
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out.write_text(core.export_spectrum_csv(self.last_bins, self.preset.center_hz, self.preset.sample_rate_hz), encoding="utf-8")
+        except OSError as exc:
+            return self.fail(exc)
         self.say(f"Saved {out.name}")
 
     def _on_bm_label(self, text):
         self.bm_label = text.strip()
 
-    def _add_bookmark(self):
-        self.bookmarks.append(core.Bookmark(self.bm_label or self.preset.name, self.preset.center_hz, self.preset.modulation))
-        BOOKMARKS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        core.save_bookmarks(BOOKMARKS_FILE, self.bookmarks)
+    def _store_bookmarks(self, marks, message):
+        try:
+            core.save_bookmarks(BOOKMARKS_FILE, marks)
+        except OSError as exc:
+            return self.fail(exc)
+        self.bookmarks = marks
         self._refresh_bookmarks()
-        self.say("Bookmark saved")
+        self.say(message)
+
+    def _add_bookmark(self):
+        mark = core.Bookmark(self.bm_label or self.preset.name, self.preset.center_hz, self.preset.modulation)
+        self._store_bookmarks([*self.bookmarks, mark], "Bookmark saved")
 
     def _refresh_bookmarks(self):
-        rows = [ui.row(b.label, f"{core.format_freq_mhz(b.freq_hz)}  |  {b.modulation}", "save") for b in self.bookmarks]
+        def remove(mark):
+            self._store_bookmarks([b for b in self.bookmarks if b is not mark], "Bookmark deleted")
+        rows = [ui.row(b.label, f"{core.format_freq_mhz(b.freq_hz)}  |  {b.modulation}", "save", lambda b=b: self._open_bookmark(b),
+                       ui.icon_button("eraser", "Delete bookmark", lambda b=b: remove(b))) for b in self.bookmarks]
         refill(self.bm_list, ui.group("Saved Frequencies", rows or [ui.row("No bookmarks yet")]))
 
 

@@ -46,15 +46,73 @@ class Pages(Adw.ApplicationWindow):
     def copy(self, text, secret=False):
         board = self.get_clipboard()
         board.set(text)
+        gen = getattr(self, "_clip_gen", 0) + 1
+        self._clip_gen = gen
+        prev_timer = getattr(self, "_clip_timer", 0)
+        if prev_timer:
+            GLib.source_remove(prev_timer)
+            self._clip_timer = 0
         if not secret:
             return self.say("Copied")
         self.say("Copied. The clipboard is cleared in 45 seconds.")
+        provider = board.get_content()
 
         def wipe():
-            if board.is_local():        # something copied since then stays
+            self._clip_timer = 0
+            if getattr(self, "_clip_gen", 0) == gen and board.is_local() and board.get_content() is provider:
                 board.set_content(None)
             return False
-        GLib.timeout_add_seconds(45, wipe)
+        self._clip_timer = GLib.timeout_add_seconds(45, wipe)
+
+
+    def auto_lock(self, lock, seconds=120):
+        """Runs `lock` when this window has not been in use for a while, also behind the lock screen."""
+        timer = {"id": 0}
+
+        def cancel():
+            if timer["id"]:
+                GLib.source_remove(timer["id"])
+                timer["id"] = 0
+
+        def fire():
+            timer["id"] = 0
+            lock()
+            return False
+
+        def changed(*_):
+            cancel()
+            if not self.is_active():
+                timer["id"] = GLib.timeout_add_seconds(seconds, fire)
+        self.connect("notify::is-active", changed)
+        self.connect("destroy", lambda *_: cancel())
+
+
+MIN_PASSPHRASE = 12
+
+
+def new_passphrase_problem(passphrase, repeat):
+    """Why this passphrase cannot protect a new file, or None when it can."""
+    if len(passphrase) < MIN_PASSPHRASE:
+        return f"Use at least {MIN_PASSPHRASE} characters. Nobody can reset this passphrase."
+    if passphrase != repeat:
+        return "The two passphrases are not the same."
+    return None
+
+
+def passphrase_fields(hint, exists, submit):
+    """Entries for an existing file, or for a new one with the passphrase asked twice."""
+    typed = {"pass": "", "repeat": ""}
+
+    def go():
+        submit(typed["pass"], typed["repeat"])
+    fields = [entry(hint, lambda t: typed.__setitem__("pass", t), secret=True)]
+    if not exists:
+        fields.append(entry("Repeat passphrase", lambda t: typed.__setitem__("repeat", t), secret=True))
+        fields.append(ui.label(f"At least {MIN_PASSPHRASE} characters. If you forget it, nobody can open this file.",
+                               "kaeru-soft", wrap=True))
+    for field in fields[:1 if exists else 2]:
+        field.connect("activate", lambda *_: go())
+    return fields, go
 
 
 def refill(box, *children):

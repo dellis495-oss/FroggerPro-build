@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import tempfile
 import time
 import uuid
 
@@ -23,7 +24,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 MAGIC = b"KNV1"
 VERSION = 1
-DEFAULT_ITERATIONS = 200_000
+DEFAULT_ITERATIONS = 600_000
 MIN_ITERATIONS = 1_000
 SALT_LEN = 16
 NONCE_LEN = 12
@@ -85,9 +86,13 @@ def _new_id() -> str:
 
 
 def default_notes_path() -> Path:
-    if DEFAULT_NOTES_DIR.parent.exists():
+    """A file that is already there wins, so mounting the shared vault never hides existing notes."""
+    own = FALLBACK_NOTES_DIR / "kaerunotes.knv"
+    if DEFAULT_NOTES_FILE.is_file():
         return DEFAULT_NOTES_FILE
-    return FALLBACK_NOTES_DIR / "kaerunotes.knv"
+    if not own.is_file() and any(os.access(d, os.W_OK) for d in (DEFAULT_NOTES_DIR, DEFAULT_NOTES_DIR.parent)):
+        return DEFAULT_NOTES_FILE
+    return own
 
 
 @dataclass
@@ -193,12 +198,21 @@ def new_from_template(template_key: str, title: str = "", burn_seconds: int = 0,
 
 def build_attachment_from_file(path: Path | str, kind: str = "attachment", preview_chars: int = 240) -> Attachment:
     p = Path(path)
-    data = p.read_bytes()
-    digest = hashlib.sha256(data).hexdigest()
+    hasher = hashlib.sha256()
+    size = 0
+    head = bytearray()
+    head_limit = max(0, preview_chars * 4)
+    with p.open("rb") as fh:
+        while chunk := fh.read(65536):
+            hasher.update(chunk)
+            size += len(chunk)
+            if len(head) < head_limit:
+                head.extend(chunk[: head_limit - len(head)])
+    digest = hasher.hexdigest()
     preview = ""
     if kind in ("transcript", "markdown", "text") or p.suffix.lower() in (".txt", ".md", ".json", ".log", ".csv"):
-        preview = data.decode("utf-8", errors="replace")[:preview_chars]
-    return Attachment(name=p.name, kind=kind, sha256=digest, bytes=len(data), preview=preview)
+        preview = head.decode("utf-8", errors="replace")[:preview_chars]
+    return Attachment(name=p.name, kind=kind, sha256=digest, bytes=size, preview=preview)
 
 
 def build_transcript_note(title: str, transcript: str, source: str = "KaeruVoice", burn_seconds: int = 0) -> NoteEntry:
@@ -300,7 +314,7 @@ class NotesVault:
                 if q not in hay:
                     continue
             out.append(n)
-        out.sort(key=lambda x: (not x.pinned, x.updated_utc), reverse=False)
+        out.sort(key=lambda x: (x.pinned, x.updated_utc), reverse=True)  # pinned, then newest first
         return out
 
 
@@ -394,8 +408,8 @@ def save_notes_file(path: Path | str, vault: NotesVault, passphrase: str, iterat
     dest = Path(path)
     dest.parent.mkdir(parents=True, exist_ok=True)
     blob = encrypt_notes(vault, passphrase, iterations=iterations)
-    tmp = dest.with_suffix(dest.suffix + ".tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(blob)

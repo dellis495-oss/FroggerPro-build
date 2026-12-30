@@ -9,8 +9,8 @@
 #   frogger-build/finish-chroots.sh apps       # install NetHunter, NetHunter Terminal, KeX, Store
 #   frogger-build/finish-chroots.sh verify     # enter both chroots, check pacman/apt, fix image modes
 #   frogger-build/finish-chroots.sh online     # phone needs internet: pacman -Syu + BlackArch strap.sh, apt upgrade
-#   frogger-build/finish-chroots.sh recovery   # reboot to bootloader, flash AERA recovery to the active slot
-#   frogger-build/finish-chroots.sh check-ota [recovery.img]  # verify AERA in an extracted or locally built recovery
+#   frogger-build/finish-chroots.sh recovery   # reboot to bootloader, flash Ryu Recovery to the active slot
+#   frogger-build/finish-chroots.sh check-ota [recovery.img]  # verify Ryu Recovery in an extracted or locally built recovery
 #   frogger-build/finish-chroots.sh all        # kali + apps + verify
 #
 # Every image step skips an image that already exists (a flash without --wipe keeps /data).
@@ -45,14 +45,14 @@ need_adb_root() {
     [ "$(sh_root 'id -u')" = 0 ] || die "adb root failed (userdebug build needed)"
 }
 
-# True if a boot/recovery image's ramdisk is AERA (TWRP-based), not Lineage recovery.
-is_aera() (
+# True if a recovery image's ramdisk is Ryu Recovery, not Lineage recovery.
+is_ryu() (
     local img=$1 t
     t=$(mktemp -d) || return 1
     trap 'rm -rf -- "$t"' EXIT
     "$HOSTBIN/unpack_bootimg" --boot_img "$img" --out "$t/u" >/dev/null 2>&1 || return 1
     { lz4 -dc "$t/u/ramdisk" 2>/dev/null || cat "$t/u/ramdisk"; } > "$t/rd" || return 1
-    grep -iaq aera "$t/rd"
+    grep -aq res/ryu/home.png "$t/rd"
 )
 
 step_blackarch() {
@@ -125,11 +125,13 @@ step_apps() {
     need_adb_root
     say "NetHunter apps (StorePrivilegedExtension skipped: it only works as a ROM system app)"
     local t; t=$(mktemp -d)
+    trap 'rm -rf -- "$t"' RETURN
     unzip -o -q "$ZIP" 'data/app/*.apk' -d "$t"
     for a in NetHunter NetHunterTerminal NetHunterKeX NetHunterStore; do
         printf '  %-20s ' "$a"; adb install -r -g "$t/data/app/$a.apk" 2>&1 | tail -1
     done
-    rm -rf "$t"
+    rm -rf -- "$t"
+    trap - RETURN
     echo "Open NetHunter once and grant it root in KernelSU-Next (Superuser tab)."
 }
 
@@ -169,35 +171,44 @@ step_online() {
 step_recovery() {
     local img=$OUT/recovery.img
     [ -f "$img" ] || die "no $img"
-    is_aera "$img" || die "$img is not AERA; rebuild first"
+    is_ryu "$img" || die "$img is not Ryu Recovery; rebuild first"
     say "Rebooting to the bootloader"
     if [ "$(adb get-state 2>/dev/null)" = device ]; then adb reboot bootloader; fi
     echo "Waiting for fastboot (from Lineage recovery: Advanced -> Reboot to bootloader)..."
     for _ in $(seq 1 120); do fastboot devices | grep >/dev/null fastboot && break; sleep 2; done
     fastboot devices | grep >/dev/null fastboot || die "no fastboot device"
-    local s; s=$(fastboot getvar current-slot 2>&1 | awk '/current-slot:/{print $2}')
-    [ -n "$s" ] || die "could not read current slot"
-    say "Flashing AERA to recovery_$s"
-    fastboot flash "recovery_$s" "$img"
-    fastboot reboot
+    local serials
+    mapfile -t serials < <(fastboot devices | awk '$2 == "fastboot" { print $1 }')
+    [ "${#serials[@]}" -eq 1 ] || die "expected exactly one fastboot device, found ${#serials[@]}"
+    local fb_serial=${serials[0]}
+    local prod unlocked s
+    prod=$(fastboot -s "$fb_serial" getvar product 2>&1 | tr -d '\r' | awk '/^product:/{print $2; exit}')
+    [[ ${prod,,} == froggerpro ]] || die "bootloader reports product '${prod:-none}', not FroggerPro"
+    unlocked=$(fastboot -s "$fb_serial" getvar unlocked 2>&1 | tr -d '\r' | awk '/^unlocked:/{print $2; exit}')
+    [ "$unlocked" = yes ] || die "bootloader is not unlocked (got '${unlocked:-unknown}')"
+    s=$(fastboot -s "$fb_serial" getvar current-slot 2>&1 | tr -d '\r' | awk '/^current-slot:/{print $2; exit}')
+    [[ "$s" = a || "$s" = b ]] || die "invalid current slot: '${s:-unknown}'"
+    say "Flashing Ryu Recovery to recovery_$s"
+    fastboot -s "$fb_serial" flash "recovery_$s" "$img"
+    fastboot -s "$fb_serial" reboot
     echo "Done. Test with: adb reboot recovery"
 }
 
 step_check_ota() {
     if [ "$#" -gt 0 ]; then
         [ "$#" -eq 1 ] || die "usage: $0 check-ota [recovery.img]"
-        is_aera "$1" || die "$1 does not contain AERA recovery"
-        echo "OK: selected OTA carries AERA recovery."
+        is_ryu "$1" || die "$1 does not contain Ryu Recovery"
+        echo "OK: selected OTA carries Ryu Recovery."
         return 0
     fi
     local tf=$OUT/obj/PACKAGING/target_files_intermediates/ryukaeruos_FroggerPro-target_files/IMAGES/recovery.img
     say "Recovery inside the OTA's target files"
     [ -f "$tf" ] || die "no $tf (build first)"
     ls -l --time-style=+%F_%T "$tf" "$OUT/recovery.img"
-    if is_aera "$tf" && cmp -s "$tf" "$OUT/recovery.img"; then
-        echo "OK: OTAs now carry AERA (patches/0013 + BOARD_COPY_RECOVERY_IMAGE_TO_TARGET_FILES)."
+    if is_ryu "$tf" && cmp -s "$tf" "$OUT/recovery.img"; then
+        echo "OK: OTAs now carry Ryu Recovery (patches/0013 + BOARD_COPY_RECOVERY_IMAGE_TO_TARGET_FILES)."
     else
-        echo "NOT AERA: the OTA would still install Lineage recovery. Check that patches/0013 is applied"
+        echo "NOT Ryu Recovery: the OTA would still install Lineage recovery. Check that patches/0013 is applied"
         echo "(./patches/apply-patches.sh) and BoardConfig.mk has BOARD_COPY_RECOVERY_IMAGE_TO_TARGET_FILES := true."
         exit 1
     fi

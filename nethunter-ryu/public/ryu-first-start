@@ -15,6 +15,10 @@ login() {
         make-ssl-cert generate-default-snakeoil || true
     fi
     user=$(id -nu 1000)
+    if [[ ! -f $SLOT || -L $SLOT ]]; then
+        echo "No login slot file present; $user stays locked" >&2
+        return 0
+    fi
     hash=$(head -n 1 "$SLOT")
     if [[ $hash =~ ^\$6\$[./a-zA-Z0-9]{1,16}\$[./a-zA-Z0-9]{86}$ ]]; then
         printf '%s:%s\n' "$user" "$hash" | chpasswd -e
@@ -30,15 +34,19 @@ sensors() {
     [[ -b $PERSIST ]] || { echo "no persist partition; sensors stay uncalibrated" >&2; exit 0; }
     mkdir -p "$mnt"
     # noload: never replay the journal, so Android's partition is not written.
-    mount -o ro,noload "$PERSIST" "$mnt"
+    mount -o ro,noload,nodev,nosuid,noexec "$PERSIST" "$mnt"
     trap 'umount "$mnt"' EXIT
     [[ -d $mnt/sensors/registry ]] || { echo "persist has no sensor registry" >&2; exit 0; }
-    rm -rf "$SENSORS.new"
+    rm -rf "$SENSORS.new" "$SENSORS.old"
     mkdir -p "$SENSORS.new"
-    cp -r "$mnt/sensors" "$SENSORS.new/"
-    if getent passwd fastrpc >/dev/null; then chown -R fastrpc:fastrpc "$SENSORS.new"; fi
-    rm -rf "$SENSORS"
-    mv "$SENSORS.new" "$SENSORS"
+    cp -rP "$mnt/sensors" "$SENSORS.new/"
+    if getent passwd fastrpc >/dev/null; then chown -hR fastrpc:fastrpc "$SENSORS.new"; fi
+    if [[ -e $SENSORS ]]; then mv "$SENSORS" "$SENSORS.old"; fi
+    if ! mv "$SENSORS.new" "$SENSORS"; then
+        [[ ! -e $SENSORS.old ]] || mv "$SENSORS.old" "$SENSORS"
+        exit 1
+    fi
+    rm -rf "$SENSORS.old"
 }
 
 case ${1:-} in

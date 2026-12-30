@@ -102,14 +102,26 @@ def test_parse_nft_ruleset():
     assert chains[1].rule_count == 1
 
 
-def test_block_rule_and_mode_preview():
-    assert "ip daddr 172.217.16.4 tcp dport 443 counter drop" in net.generate_nft_block_rule("172.217.16.4", 443, "tcp")
-    assert "ip6 daddr 2a03:2880::1 counter drop" in net.generate_nft_block_rule("2a03:2880::1")
+def test_block_rule_and_modes():
+    rule = net.generate_nft_block_rule("172.217.16.4", 443, "tcp").splitlines()
+    assert rule[0].endswith("add table inet kaeru_net") and "add chain" in rule[1]
+    assert rule[2].endswith("ip daddr 172.217.16.4 tcp dport 443 counter reject")
+    assert "ip6 daddr 2a03:2880::1 counter reject" in net.generate_nft_block_rule("2a03:2880::1")
+    assert "ip daddr 10.0.0.0/8 counter" in net.generate_nft_block_rule("10.1.2.3/8")
+    for bad in ("not-an-ip", "10.0.0.0/33", "1.2.3.4; reboot"):
+        with pytest.raises(ValueError):
+            net.generate_nft_block_rule(bad)
     with pytest.raises(ValueError):
-        net.generate_nft_block_rule("not-an-ip")
-    cmds = net.generate_kaeru_mode_preview("dark")
-    assert cmds[0] == "kaeru-mode dark"
-    assert any("policy drop" in c for c in cmds)
+        net.generate_nft_block_rule("1.2.3.4", 70000)
+
+
+def test_mode_commands_exist_in_ryu_mode():
+    found = (p / "ryu-linux/ryu-linux-base/bin/ryu-mode" for p in Path(__file__).resolve().parents)
+    tool = next((p for p in found if p.is_file()), None)
+    if tool is None:
+        pytest.skip("Ryu Arch source not present")
+    assert f"set <{'|'.join(('ops', 'dark', 'hardened', 'lab', 'rf'))}>" in tool.read_text()
+    assert set(net.MODES) == {"ops", "dark", "hardened", "lab", "rf"}
 
 
 def test_pcap_header_and_export(tmp_path):
@@ -130,3 +142,14 @@ def test_classify_process_hint_and_loopback():
     assert cls == net.CLASS_TRACKER
     cls2, _ = net.classify_endpoint("127.0.0.1", 8080)
     assert cls2 == net.CLASS_LOCAL
+
+
+def test_export_snapshot_rejects_path_traversal(tmp_path):
+    flows = net.parse_proc_net_text(SAMPLE_PROC_TCP, "tcp")
+    for bad in ("../escape", "sub/name", "a\\b", ".."):
+        with pytest.raises(ValueError):
+            net.export_snapshot(flows, out_dir=tmp_path, stem=bad)
+
+
+def test_split_ss_addr_handles_malformed_zone_port():
+    assert net._split_ss_addr("[fe80::1%wlan0]:badport") == ("fe80::1", 0)

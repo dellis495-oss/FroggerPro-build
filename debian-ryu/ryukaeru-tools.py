@@ -225,7 +225,7 @@ def main():
             try:
                 info.launch([], win.get_display().get_app_launch_context())
             except GLib.Error as exc:
-                toast.add_toast(Adw.Toast(title=exc.message))
+                toast.add_toast(Adw.Toast(title=exc.message, use_markup=False))
 
         def shortcuts(parent, title, entries):
             available = list(installed_shortcuts(entries, Gio.DesktopAppInfo.new))
@@ -290,7 +290,7 @@ def main():
             def organize(row, action):
                 row.set_sensitive(False)
                 def done(message):
-                    toast.add_toast(Adw.Toast(title=message))
+                    toast.add_toast(Adw.Toast(title=message, use_markup=False))
                     row.set_sensitive(True)
                 def worker():
                     try:

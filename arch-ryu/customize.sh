@@ -100,7 +100,7 @@ fi
 # qemu-aarch64 on x86_64 cannot load aarch64 seccomp BPF (EINVAL 22), so pass --disable-sandbox
 # only at build time; the shipped /etc/pacman.conf keeps only DisableSandboxFilesystem.
 pacman -Syu --noconfirm --disable-sandbox
-pacman -S --noconfirm --needed --disable-sandbox ${PKGS[*]}
+pacman -S --noconfirm --needed --disable-sandbox "${PKGS[@]}"
 if [[ $HAS_RYU_REPO == 1 ]]; then
     pacman -Sy --noconfirm --disable-sandbox
     mapfile -t step6_pkgs < <(pacman -Slq ryu 2>/dev/null || true)
@@ -532,6 +532,14 @@ install -d -m 755 "$r/etc/skel/.config"
 install -d -m 755 -o 1000 -g 1000 "$r/home/$LINUX_USER/.config"
 printf '[KSplash]\nEngine=KSplashQML\nTheme=org.froggerpro.ryuarch\n' > "$r/etc/skel/.config/ksplashrc"
 install -m 644 -o 1000 -g 1000 "$r/etc/skel/.config/ksplashrc" "$r/home/$LINUX_USER/.config/ksplashrc"
+
+# A missing Python package shows up only on the phone, as an app that never opens.
+chroot "$r" /usr/bin/python3 -B -c '
+import importlib, pathlib, sys
+sys.path.insert(0, "/usr/lib/ryukaeru")
+for core in sorted(pathlib.Path("/usr/lib/ryukaeru").glob("kaeru_*_core.py")):
+    importlib.import_module(core.stem)
+'
 
 # Record installed package manifest for release tracking and rollback.
 chroot "$r" pacman -Q > "$r/usr/share/ryu-arch-packages.tsv"

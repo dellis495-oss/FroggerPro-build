@@ -225,7 +225,7 @@ class Window(Pages):
         self.site_entry.set_text(self.site_name)
         refill(
             self.bodies["baseline"],
-            ui.hero("Site Baselines", "Diff rogue APs, encryption downgrades, hidden SSIDs & persistent BLE trackers.",
+            ui.hero("Site Baselines", "Diff rogue APs, encryption downgrades, hidden SSIDs & new Bluetooth devices.",
                     ui.Icon("shield-check", 32, tile=62, tint="teal")),
             card(
                 ui.label("Active site", "kaeru-section"),
@@ -311,15 +311,20 @@ class Window(Pages):
         refill(self.ble_list, ui.group("Nearby BLE", rows or [ui.row("No devices observed", icon="info")]))
 
     def save_baseline(self):
+        if not self.aps and not self.ble:
+            return self.say("Scan first")
         data = core.build_baseline(self.site_name, self.aps, self.ble)
         safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in data["site"]) or "default"
         path = BASELINE_DIR / f"{safe}.json"
         try:
+            if path.is_file():      # a half that was not scanned now keeps its saved entries
+                old = core.load_baseline(path)
+                data = {**data, "wifi": data["wifi"] or old["wifi"], "ble": data["ble"] or old["ble"]}
             core.save_baseline(path, data)
             self.baseline = data
             self.say(f"Saved baseline {path.name}")
             self._render_diff()
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self.fail(exc)
 
     def load_baseline(self):
@@ -345,7 +350,7 @@ class Window(Pages):
             "rogue_aps": diff.rogue_aps,
             "downgrades": diff.downgrades,
             "hidden_new": diff.hidden_new,
-            "persistent_ble": diff.persistent_ble,
+            "new_ble": diff.new_ble,
         }
         sections = [
             ui.group("Diff summary", [
@@ -355,8 +360,8 @@ class Window(Pages):
                        suffix=ui.badge(str(len(diff.downgrades)), "danger" if diff.downgrades else "good")),
                 ui.row("New hidden SSIDs", f"{len(diff.hidden_new)} seen", "eye",
                        suffix=ui.badge(str(len(diff.hidden_new)), "warn" if diff.hidden_new else "good")),
-                ui.row("Persistent BLE trackers", f"{len(diff.persistent_ble)} matched baseline", "activity",
-                       suffix=ui.badge(str(len(diff.persistent_ble)), "warn" if diff.persistent_ble else "good")),
+                ui.row("New Bluetooth devices", f"{len(diff.known_ble)} known ones are here too", "activity",
+                       suffix=ui.badge(str(len(diff.new_ble)), "warn" if diff.new_ble else "good")),
             ]),
         ]
         if diff.downgrades:

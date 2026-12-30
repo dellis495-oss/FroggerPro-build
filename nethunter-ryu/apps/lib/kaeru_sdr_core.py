@@ -9,7 +9,11 @@ import dataclasses
 import io
 import json
 import math
+import os
+import socket
 import struct
+import tempfile
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -135,7 +139,7 @@ def compute_psd_db(iq: np.ndarray, fft_size: int = 1024) -> np.ndarray:
     window = np.hanning(fft_size).astype(np.float32)
     win_norm = float(np.sum(window)) or 1.0
     spec = np.fft.fftshift(np.fft.fft(buf * window))
-    mag = np.abs(spec) / (win_norm * 0.5)
+    mag = np.abs(spec) / win_norm       # a full-scale carrier reads 0 dBFS
     psd = 20.0 * np.log10(np.maximum(mag, 1e-6))
     return np.clip(psd, -120.0, 0.0).astype(np.float32)
 
@@ -225,15 +229,115 @@ def export_spectrum_csv(bins_db: np.ndarray | list[float], center_hz: float, sam
 
 
 def save_bookmarks(path: str | Path, bookmarks: list[Bookmark]) -> None:
-    Path(path).write_text(
-        json.dumps([dataclasses.asdict(b) for b in bookmarks], indent=2) + "\n",
-        encoding="utf-8",
-    )
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump([dataclasses.asdict(b) for b in bookmarks], fh, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    os.replace(tmp, target)
 
 
 def load_bookmarks(path: str | Path) -> list[Bookmark]:
-    p = Path(path)
-    if not p.is_file():
+    """Skips entries that are damaged, so one bad entry never keeps the app from starting."""
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return []
-    raw = json.loads(p.read_text(encoding="utf-8"))
-    return [Bookmark(**item) for item in raw]
+    marks = []
+    for item in raw if isinstance(raw, list) else []:
+        try:
+            marks.append(Bookmark(str(item["label"]), int(item["freq_hz"]), str(item.get("modulation", "NFM")), str(item.get("note", ""))))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    return marks
+
+
+def average_psd_db(iq: np.ndarray, fft_size: int = 512) -> np.ndarray:
+    """Average power of all whole blocks in iq. Steadier than one block, which is mostly random."""
+    blocks = len(iq) // fft_size
+    if blocks < 2:
+        return compute_psd_db(iq, fft_size)
+    window = np.hanning(fft_size).astype(np.float32)
+    spec = np.fft.fft(iq[:blocks * fft_size].reshape(blocks, fft_size) * window, axis=1)
+    power = np.mean(np.abs(spec) ** 2, axis=0) / float(np.sum(window)) ** 2
+    return np.clip(10.0 * np.log10(np.maximum(np.fft.fftshift(power), 1e-12)), -120.0, 0.0).astype(np.float32)
+
+
+def parse_address(text: str, default_port: int = 1234) -> tuple[str, int]:
+    host, _, port = text.strip().partition(":")
+    number = int(port) if port.isdecimal() else default_port if not port else 0
+    if not host or not 0 < number < 65536:
+        raise ValueError("Write the address like 127.0.0.1:1234")
+    return host, number
+
+
+class RtlTcpSource:
+    """A real receiver behind `rtl_tcp`. A thread reads all samples and keeps only the newest block."""
+    BLOCK = 512 * 16 * 2      # bytes: 16 spectra of 512 samples
+
+    def __init__(self, host: str, port: int, center_hz: int, sample_rate_hz: int, timeout: float = 5.0):
+        self._lock = threading.Lock()
+        self._block = b""
+        self.error = ""
+        self._closed = False
+        self._sock = socket.create_connection((host, port), timeout)
+        try:
+            header = b""
+            while len(header) < 12:
+                part = self._sock.recv(12 - len(header))
+                if not part:
+                    raise ConnectionError("The radio server closed the connection. Is another app using it?")
+                header += part
+            _, self.tuner, _ = parse_rtl_tcp_header(header)
+            self._sock.sendall(build_rtl_tcp_cmd(0x03, 0))     # automatic gain
+            self.tune(center_hz, sample_rate_hz)
+        except BaseException:
+            self._sock.close()
+            raise
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def tune(self, center_hz: int, sample_rate_hz: int) -> None:
+        self._sock.sendall(build_rtl_tcp_cmd(0x02, sample_rate_hz) + build_rtl_tcp_cmd(0x01, center_hz))
+        with self._lock:
+            self._block = b""
+
+    def _read(self) -> None:
+        pending = bytearray()
+        try:
+            while not self._closed:
+                part = self._sock.recv(65536)
+                if not part:
+                    raise ConnectionError("The radio stopped sending")
+                pending += part
+                whole = len(pending) // self.BLOCK * self.BLOCK
+                if whole:
+                    with self._lock:
+                        self._block = bytes(pending[whole - self.BLOCK:whole])
+                    del pending[:whole]
+        except TimeoutError:
+            self.error = "The radio stopped sending"
+        except OSError as exc:
+            self.error = str(exc) or "The radio connection was lost"
+        finally:
+            self._sock.close()
+
+    def latest(self) -> Optional[np.ndarray]:
+        """The newest samples, or None when nothing new has arrived since the last call."""
+        with self._lock:
+            block, self._block = self._block, b""
+        return parse_u8_iq(block) if block else None
+
+    def close(self) -> None:
+        self._closed = True
+        try:
+            self._sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass

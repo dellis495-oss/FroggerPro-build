@@ -2,8 +2,10 @@
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
 """Kaeru Pass for Linux: encrypted KPV1 vault, RFC 6238 TOTP ring, SSH key inspector, generator."""
+import copy
 from pathlib import Path
 import sys
+import threading
 import time
 
 _BASE = Path(__file__).resolve().parents[1]
@@ -13,7 +15,8 @@ for _cand in (_BASE / "lib/ryukaeru", _BASE / "lib"):
 
 import kaeru_pass_core as core
 import kaeru_ui as ui
-from kaeru_pages import Pages, card, entry, refill, run_app, text_box, value_text
+from kaeru_pages import (Pages, card, entry, new_passphrase_problem, passphrase_fields, refill, run_app,
+                         text_box, value_text)
 from kaeru_ui import GLib, Gtk
 
 
@@ -34,7 +37,9 @@ class Window(Pages):
         self.filter_group = "All"
         self.gen_mode = "Password"
         self.gen_length = 20
-        self.gen_words = 5
+        self.gen_words = 8
+        self.save_lock = threading.Lock()
+        self.auto_lock(lambda: self.vault and self.lock_vault())
         self.header.pack_end(ui.icon_button("lock", "Lock vault", self.lock_vault))
         self.header.pack_end(ui.icon_button("plus", "New entry", self.new_entry_dialog))
         self._render_vault()
@@ -53,22 +58,19 @@ class Window(Pages):
                 f"KPV1 AES-256-GCM · {self.vault_path}",
                 ui.Icon("folder-lock", 34, tile=64, tint="teal"),
             )
-            pw_holder = {"value": ""}
-            pw_field = entry("Master passphrase", lambda t: pw_holder.__setitem__("value", t), secret=True)
-            btn_label = "Unlock vault" if exists else "Create vault"
-            pw_field.connect("activate", lambda *_: self.unlock_or_create(pw_holder["value"]))
+            fields, go = passphrase_fields("Master passphrase", exists, self.unlock_or_create)
             refill(
                 body,
                 hero,
                 card(
-                    ui.label("Shared with Android KaeruPass", "kaeru-section"),
+                    ui.label("Same file format as Android KaeruPass", "kaeru-section"),
                     ui.label(
-                        "Stored in ryu_shared/vaults when mounted. Uses PBKDF2-HMAC-SHA256 (200k) and AES-256-GCM.",
+                        "PBKDF2-HMAC-SHA256 (600k) and AES-256-GCM.",
                         "kaeru-soft",
                         wrap=True,
                     ),
-                    pw_field,
-                    ui.main_button(btn_label, lambda: self.unlock_or_create(pw_holder["value"])),
+                    *fields,
+                    ui.main_button("Unlock vault" if exists else "Create vault", go),
                 ),
             )
             return
@@ -82,9 +84,29 @@ class Window(Pages):
             ui.Icon("shield-check", 34, tile=64, tint="green"),
         )
         groups = ["All"] + self.vault.groups()
-        search_field = entry("Search title, username, URL or tag", self._set_search)
+        search_field = entry("Search title, username, URL or tag")
         search_field.set_text(self.filter_query)
-        filtered = self.vault.search(self.filter_query, self.filter_group)
+        search_field.connect("changed", lambda field: self._set_search(field.get_text()))
+        actions = ui.line(
+            ui.main_button("New entry", self.new_entry_dialog),
+            ui.main_button("Export CSV", self._export_csv_sheet),
+            ui.main_button("KeePass XML", self._export_xml_sheet),
+            homogeneous=True,
+        )
+        self.results = ui.column()
+        self._render_results()
+        refill(
+            body,
+            hero,
+            search_field,
+            ui.chips(groups, self.filter_group if self.filter_group in groups else "All", self._set_group),
+            actions,
+            ui.main_button("Import CSV or KeePass XML", self._pick_import),
+            self.results,
+        )
+
+    def _render_results(self):
+        """Only the list, so the search field keeps its focus and cursor while typing."""
         rows = [
             ui.row(
                 e.title,
@@ -93,32 +115,45 @@ class Window(Pages):
                 lambda e=e: self.open_entry(e),
                 ui.badge("2FA", "good") if e.totp_uri else (ui.badge("SSH", "") if e.ssh_key else None),
             )
-            for e in filtered
+            for e in self.vault.search(self.filter_query, self.filter_group)
         ]
-        actions = ui.line(
-            ui.main_button("New entry", self.new_entry_dialog),
-            ui.main_button("Export CSV", self._export_csv_sheet),
-            ui.main_button("KeePass XML", self._export_xml_sheet),
-            homogeneous=True,
-        )
-        refill(
-            body,
-            hero,
-            search_field,
-            ui.chips(groups, self.filter_group if self.filter_group in groups else "All", self._set_group),
-            actions,
-            ui.group("Entries", rows or [ui.row("No matching entries", "Tap New entry to add one.", "search")]),
-        )
+        refill(self.results,
+               ui.group("Entries", rows or [ui.row("No matching entries", "Tap New entry to add one.", "search")]))
+
+    def _pick_import(self):
+        def read(path):
+            if path.stat().st_size > 8 * 1024 * 1024:
+                raise ValueError("The file is too large")
+            text = path.read_text(encoding="utf-8-sig")
+            found = core.import_keepass_xml(text) if text.lstrip().startswith("<") else core.import_csv(text)
+            if not found:
+                raise ValueError("No entries found in this file")
+            return found
+
+        def add(found):
+            if self.vault is None:
+                return self.say("The vault is locked. Nothing was imported.")
+            for item in found:
+                self.vault.add_or_update(item)
+            self._persist(f"Imported {len(found)} entries")
+
+        def picked(dialog, result):
+            try:
+                path = Path(dialog.open_finish(result).get_path())
+            except GLib.Error:
+                return
+            ui.background(lambda: read(path), add, self.fail)
+        Gtk.FileDialog(title="Import passwords").open(self, None, picked)
 
     def _set_search(self, text):
         self.filter_query = text
-        self._render_vault()
+        self._render_results()
 
     def _set_group(self, group):
         self.filter_group = group
         self._render_vault()
 
-    def unlock_or_create(self, passphrase):
+    def unlock_or_create(self, passphrase, repeat=""):
         if not passphrase:
             return self.say("Enter a master passphrase")
         if self.vault_path.is_file():
@@ -128,6 +163,8 @@ class Window(Pages):
                 self.fail,
             )
         else:
+            if problem := new_passphrase_problem(passphrase, repeat):
+                return self.say(problem)
             vault = core.PassVault(name="Field Vault")
             ui.background(
                 lambda: core.save_vault_file(self.vault_path, vault, passphrase),
@@ -143,6 +180,8 @@ class Window(Pages):
         self._render_totp()
 
     def lock_vault(self):
+        while dialog := self.get_visible_dialog():
+            dialog.force_close()
         self.vault = None
         self.passphrase = ""
         self.filter_query = ""
@@ -154,13 +193,15 @@ class Window(Pages):
     def _persist(self, message="Vault saved"):
         if self.vault is None or not self.passphrase:
             return
-        vault = self.vault
+        snapshot = copy.deepcopy(self.vault)  # later edits must not change it half-way through a save
         pw = self.passphrase
-        ui.background(
-            lambda: core.save_vault_file(self.vault_path, vault, pw),
-            lambda _p: (self.say(message), self._render_vault(), self._render_totp()),
-            self.fail,
-        )
+
+        def save():
+            with self.save_lock:
+                core.save_vault_file(self.vault_path, snapshot, pw)
+        ui.background(save, lambda _: self.say(message), lambda exc: self.say(f"Not saved: {exc}"))
+        self._render_vault()
+        self._render_totp()
 
     def open_entry(self, item):
         parts = [ui.label(f"Group: {item.group}", "kaeru-soft")]
@@ -275,14 +316,14 @@ class Window(Pages):
         if self.vault is None:
             return
         text = core.export_csv(self.vault)
-        ui.sheet("Export CSV", card(ui.label("KeePass-compatible CSV", "kaeru-section"), value_text(text)),
+        ui.sheet("Export CSV", card(ui.label("Not encrypted: every password is readable", "kaeru-section"), value_text(text)),
                  footer=ui.main_button("Copy CSV (45s)", lambda: self.copy(text, secret=True))).present(self)
 
     def _export_xml_sheet(self):
         if self.vault is None:
             return
         text = core.export_keepass_xml(self.vault)
-        ui.sheet("Export KeePass XML", card(ui.label("KeePass 2.x XML", "kaeru-section"), value_text(text)),
+        ui.sheet("Export KeePass XML", card(ui.label("Not encrypted: every password is readable", "kaeru-section"), value_text(text)),
                  footer=ui.main_button("Copy XML (45s)", lambda: self.copy(text, secret=True))).present(self)
 
     # ------------------------------------------------------------ TOTP tab
@@ -365,9 +406,8 @@ class Window(Pages):
             secret, bits = core.generate_password(self.gen_length, symbols=False)
         else:
             secret, bits = core.generate_password(self.gen_length, symbols=True)
-        est, tier = core.estimate_entropy(secret)
         self.gen_out.set_text(secret)
-        self.gen_meta.set_text(f"{len(secret)} chars · {bits:.0f} bits pool · {est:.0f} bits est. ({tier})")
+        self.gen_meta.set_text(f"{len(secret)} characters · {bits:.0f} bits of randomness ({core.tier(bits)})")
 
     def _inspect_ssh(self, text):
         if not text.strip():

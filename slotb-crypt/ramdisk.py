@@ -47,6 +47,7 @@ MOUNTS = ("dev", "proc", "sys", "run", "sysroot", "etc", "tmp")
 # same files in the root's /etc win. The source is the NetHunter overlay, so there is one copy.
 UNITS_FROM = HERE.parent / "nethunter-ryu/hw/rootfs/etc/systemd/system"
 UNITS = ("ryu-modem-ready.service", *(f"{unit}.service.d/zz-ryu-modem-ready.conf" for unit in ("rmtfs", "ryu-modem", "pd-mapper")))
+TOUCH = ("qts.ko", "focaltech_fts.ko")
 FORBIDDEN = ("telnetd", "busybox-extras", "unudhcpd", "dropbear", "sshd", "getty", "login", "debug-shell", "nc")
 LZ4_LEGACY = b"\x02\x21\x4c\x18"
 
@@ -92,7 +93,9 @@ def package_files(directory):
         require(path.is_file(), f"missing package {path}")
         raw = path.read_bytes()
         require(hashlib.sha256(raw).hexdigest() == digest, f"{name} is not the pinned file")
-        data = b"".join(text for _, text in segments(raw)[2:])
+        parts = segments(raw)
+        require(len(parts) >= 3, f"{name} is not a valid apk archive")
+        data = b"".join(text for _, text in parts[2:])
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             for m in tar:
                 if m.isfile():
@@ -107,7 +110,15 @@ def check_origin(directory, keys, indexes):
     def signed(signature, body):
         with tarfile.open(fileobj=io.BytesIO(signature + bytes(1024))) as tar, tempfile.TemporaryDirectory() as tmp:
             for m in tar:
-                algo, key = ("sha256" if ".RSA256." in m.name else "sha1"), keys / m.name.split(".", 3)[3]
+                if not m.isfile():
+                    continue
+                name_parts = m.name.split(".", 3)
+                if len(name_parts) < 4:
+                    continue
+                key_name = name_parts[3]
+                if not key_name or "/" in key_name or key_name in (".", ".."):
+                    continue
+                algo, key = ("sha256" if ".RSA256." in m.name else "sha1"), keys / key_name
                 if not key.is_file():
                     continue
                 (Path(tmp) / "sig").write_bytes(tar.extractfile(m).read())
@@ -215,6 +226,20 @@ def module_paths(hw):
     return modules, [depends[n][0] for n in order]
 
 
+def recovery_lists(modules, order):
+    """What Android's loader (libmodprobe) needs when recovery is started from slot b, where its own
+    ramdisk lies on top of this one. Linux itself reads ryu/modules. Recovery loads touch later."""
+    key = lambda name: Path(name).name.removesuffix(".ko").replace("-", "_")     # noqa: E731
+    names = {key(p): f"/lib/modules/{Path(p).name}" for p in order}
+    depends = {}
+    for line in (modules / "modules.dep").read_text().splitlines():
+        path, _, rest = line.partition(":")
+        depends[key(path)] = " ".join(names[key(d)] for d in rest.split()) if key(path) in names else ""
+    load = [Path(p).name for p in order if Path(p).name not in TOUCH]
+    return {"usr/lib/modules/modules.load.recovery": "".join(f"{n}\n" for n in load).encode(),
+            "usr/lib/modules/modules.dep": "".join(f"{names[k]}: {depends[k]}\n" for k in names).encode()}
+
+
 # --- images -------------------------------------------------------------------------------
 
 def cpio(tree):
@@ -268,6 +293,8 @@ def build(directory, hw):
     listing = "".join(f"/usr/lib/modules/{Path(p).name}\n" for p in order)
     require(len(set(listing.split())) == len(order), "two modules with one file name")
     tree["ryu/modules"] = (stat.S_IFREG | 0o644, listing.encode())
+    for name, data in recovery_lists(modules, order).items():
+        tree[name] = (stat.S_IFREG | 0o644, data)
     init = {"init": (stat.S_IFREG | 0o755, (HERE / "init").read_bytes())}
     return lz4(cpio(tree)), lz4(cpio(init))
 
@@ -297,6 +324,13 @@ def check(vendor, init):
         require(name not in names, f"vendor_boot contains {name}")
     listed = tree["ryu/modules"][1].decode().split()
     require({n for n in names if n.endswith(".ko")} == {Path(n).name for n in listed}, "module list and files differ")
+    # Images built before Ryu Recovery have no lists; recovery then can't start from slot b.
+    load, dep = (tree.get(f"usr/lib/modules/{n}", (0, None))[1] for n in ("modules.load.recovery", "modules.dep"))
+    files = [Path(n).name for n in listed]
+    require(load is dep is None or load is not None and dep is not None
+            and load.decode().split() == [n for n in files if n not in TOUCH]
+            and [Path(line.split(":")[0]).name for line in dep.decode().splitlines()] == files,
+            "the recovery driver lists do not match the drivers")
     for name in ("msm_drm.ko", "qcom-amoled-regulator.ko", "focaltech_fts.ko", "spi-msm-geni.ko", "qti-fixed-regulator.ko", "ufs_qcom.ko"):
         require(name.replace("_", "-") in {n.replace("_", "-") for n in names}, f"vendor_boot has no {name}")
     print(f"Early boot OK: {len(tree)} files, {len(listed)} modules, no telnet, no login, no second stage")

@@ -5,7 +5,7 @@
 # Unified Build & Publish Pipeline for Ryū KaeruOS (Android 17) + Ryu Linux (Mobile Phosh + Arch PC):
 #   0. Pre-flight check-kaeru-packaging.py (Blueprints, XMLs, dependencies)
 #   1. Android ROM release (Slot A) -> upload-r2-release.sh (feed switched last)
-#   2. All 16 standalone Kaeru Suite apps -> publish-fdroid-r2.sh
+#   2. All 17 standalone Kaeru Suite apps -> publish-fdroid-r2.sh
 #   3. Optional Ryu Linux Mobile Phosh rebuild (--rebuild-linux) + Lock-Safe Dual-Boot Bundle
 #      (Slot A Android + Slot B Ryu Linux + sparse super-dualboot.img + pkmd.bin + install-dualboot.sh)
 #      -> uploaded to R2 alongside FroggerPro releases + dualboot-latest.json
@@ -15,12 +15,12 @@
 # Nothing is published if any build or cryptographic lock-safety check fails.
 #
 # Usage:
-#   frogger-build/build-and-publish.sh [-j N] [--apps x.y.z]                 # ROM + 16 apps + Dual-Boot bundle
+#   frogger-build/build-and-publish.sh [-j N] [--apps x.y.z]                 # ROM + 17 apps + Dual-Boot bundle
 #   frogger-build/build-and-publish.sh --rebuild-linux [-j N]                # also rebuild Ryu Linux Phosh first
 #   frogger-build/build-and-publish.sh --rebuild-linux --with-pc-iso [-j N]  # full ecosystem (Android + Mobile Linux + PC ISO)
 #   frogger-build/build-and-publish.sh --dualboot-only                       # pack & publish Dual-Boot bundle only
-#   frogger-build/build-and-publish.sh --apps-only [-j N] [--apps x.y.z]     # rebuild & publish all 16 standalone apps only
-#   frogger-build/build-and-publish.sh --no-dualboot                         # Android ROM + 16 apps only
+#   frogger-build/build-and-publish.sh --apps-only [-j N] [--apps x.y.z]     # rebuild & publish all 17 standalone apps only
+#   frogger-build/build-and-publish.sh --no-dualboot                         # Android ROM + 17 apps only
 #   SKIP_BUILD=1 frogger-build/build-and-publish.sh --apps 1.0.6             # publish already-built outputs only
 #   PUBLISH=0    frogger-build/build-and-publish.sh                          # build + verify only, no upload
 
@@ -56,6 +56,7 @@ EXPECTED_STANDALONE_APPS=(
   KaeruDrop
   KaeruVoice
   KaeruSDR
+  KaeruAssistant
 )
 
 while [[ $# -gt 0 ]]; do

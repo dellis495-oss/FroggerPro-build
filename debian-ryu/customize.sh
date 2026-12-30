@@ -89,7 +89,7 @@ rm -rf -- "$r/tmp/ryukaeru-input"
 systemctl --root="$r" mask systemd-repart.service
 systemctl --root="$r" enable phosh.service seatd.service NetworkManager.service systemd-resolved.service \
     bluetooth.service msm-firmware-loader.service msm-firmware-loader-unpack.service \
-    froggerpro-wifi.service ryu-adsp.service ryu-ids.timer
+    froggerpro-wifi.service ryu-adsp.service ryu-ids.timer ryu-posture.service ryu-shared-shutdown.service
 systemctl --root="$r" set-default graphical.target
 ln -sfn ../run/systemd/resolve/stub-resolv.conf "$r/etc/resolv.conf"
 : > "$r/etc/machine-id"

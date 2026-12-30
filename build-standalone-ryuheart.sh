@@ -81,7 +81,7 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 cp -f "$BUILT" "$STAGE/unsigned.apk"
 mkdir -p "$STAGE/lib/arm64-v8a"
-for so_dir in "$BUILT_DIR/lib/arm64" "$APP_DIR/prebuilt-proot/arm64-v8a"; do
+for so_dir in "$BUILT_DIR/lib/arm64" "$APP_DIR/prebuilt-proot/arm64-v8a" "$APP_DIR/prebuilt-adb/arm64-v8a"; do
     if [ -d "$so_dir" ]; then
         for f in "$so_dir"/*.so; do
             [ -e "$f" ] || continue
@@ -95,7 +95,7 @@ TERMUX_SO="$ROOT/out/soong/.intermediates/device/nothing/FroggerPro/apps/RyuHear
 [ -f "$TERMUX_SO" ] || { echo "ERROR: libtermux.so not found" >&2; exit 1; }
 cp -Lf "$TERMUX_SO" "$STAGE/lib/arm64-v8a/libtermux.so"
 chmod 0755 "$STAGE/lib/arm64-v8a/"*.so
-for req in libtermux.so libkaeru_proot.so libkaeru_loader.so libktalloc.so libkshmem.so libkaeru_xz.so libklzma.so; do
+for req in libtermux.so libkaeru_proot.so libkaeru_loader.so libktalloc.so libkshmem.so libkaeru_xz.so libklzma.so libryuadb.so libryupty.so; do
     [ -f "$STAGE/lib/arm64-v8a/$req" ] || { echo "ERROR: missing required $req in APK" >&2; exit 1; }
 done
 

@@ -1,6 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
 """Host tests for kaeru_sdr_core (DSP PSD, peaks, presets, IQ/CSV/rtl_tcp, waterfall, bookmarks)."""
+import socket
+import threading
+import time
 import struct
 import sys
 from pathlib import Path
@@ -72,3 +75,91 @@ def test_rtl_power_waterfall_csv_and_bookmarks(tmp_path):
     core.save_bookmarks(bm_path, bms)
     loaded = core.load_bookmarks(bm_path)
     assert loaded == bms
+
+
+def test_bookmarks_survive_damage(tmp_path):
+    path = tmp_path / "new/bookmarks.json"
+    core.save_bookmarks(path, [core.Bookmark("A", 1)])
+    assert core.load_bookmarks(path) == [core.Bookmark("A", 1)]
+    path.write_text('[{"label":"B","freq_hz":2,"later":true}, {"label":"no frequency"}, 7]')
+    assert core.load_bookmarks(path) == [core.Bookmark("B", 2)]
+    path.write_text("[{")
+    assert core.load_bookmarks(path) == []
+
+
+def test_address():
+    assert core.parse_address("127.0.0.1") == ("127.0.0.1", 1234)
+    assert core.parse_address("radio.lan:99") == ("radio.lan", 99)
+    for bad in ("", ":1", "a:0", "a:70000", "a:b"):
+        with pytest.raises(ValueError):
+            core.parse_address(bad)
+
+
+def fake_rtl_tcp(rate_hz, tone_hz, magic=b"RTL0"):
+    """Speaks rtl_tcp: header, then a tone; it notes the commands it was given."""
+    server, commands = socket.create_server(("127.0.0.1", 0)), []
+    t = np.arange(32768) / rate_hz
+    wave = np.exp(2j * np.pi * round(tone_hz * 32768 / rate_hz) * rate_hz / 32768 * t) * 0.5
+    raw = np.empty(65536, np.uint8)
+    raw[0::2], raw[1::2] = np.round(wave.real * 127.5 + 127.5), np.round(wave.imag * 127.5 + 127.5)
+
+    def serve():
+        with server, server.accept()[0] as client:
+            client.sendall(struct.pack(">4sII", magic, 5, 29))
+            client.settimeout(0.01)
+            for _ in range(200):
+                try:
+                    got = client.recv(4096)
+                    commands.extend(struct.iter_unpack(">BI", got))
+                except TimeoutError:
+                    pass
+                except OSError:
+                    return
+                try:
+                    client.sendall(raw.tobytes()[50001:] if _ % 2 else raw.tobytes()[:50001])   # odd pieces
+                except OSError:
+                    return
+    threading.Thread(target=serve, daemon=True).start()
+    return server.getsockname()[1], commands
+
+
+def newest(source):
+    end = time.monotonic() + 5
+    while time.monotonic() < end:
+        if (iq := source.latest()) is not None:
+            return iq
+        time.sleep(0.01)
+    raise AssertionError("no samples: " + source.error)
+
+
+def test_real_receiver_over_rtl_tcp():
+    port, commands = fake_rtl_tcp(2_048_000, 400_000)
+    source = core.RtlTcpSource("127.0.0.1", port, 433_920_000, 2_048_000)
+    peak = core.detect_peaks(core.average_psd_db(newest(source), 512), 433_920_000, 2_048_000)[0]
+    assert abs(peak.freq_hz - 434_320_000) <= 4000 and -8 < peak.power_db < -4
+    source.tune(98_100_000, 2_048_000)
+    newest(source)
+    time.sleep(0.1)
+    assert commands == [(3, 0), (2, 2_048_000), (1, 433_920_000), (2, 2_048_000), (1, 98_100_000)]
+    source.close()
+
+
+def test_receiver_that_is_not_a_radio():
+    port, _ = fake_rtl_tcp(2_048_000, 0, magic=b"HTTP")
+    with pytest.raises(ValueError, match="magic"):
+        core.RtlTcpSource("127.0.0.1", port, 1, 2_048_000)
+
+
+def test_radio_that_goes_away():
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        source = []
+        maker = threading.Thread(target=lambda: source.append(core.RtlTcpSource("127.0.0.1", server.getsockname()[1], 1, 2_048_000)))
+        maker.start()
+        client = server.accept()[0]
+        client.sendall(struct.pack(">4sII", b"RTL0", 5, 29))
+        maker.join()
+        client.close()
+    end = time.monotonic() + 5
+    while not source[0].error and time.monotonic() < end:
+        time.sleep(0.01)
+    assert source[0].error

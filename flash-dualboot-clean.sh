@@ -237,7 +237,7 @@ if "$ADB" get-state >/dev/null 2>&1; then
     [ -n "$adb_serial" ] && [ "$adb_serial" != unknown ] || fail "adb returned unknown serial"
     [ -z "$SERIAL" ] || [ "$SERIAL" = "$adb_serial" ] || fail "adb device does not match ANDROID_SERIAL"
     SERIAL="$adb_serial"
-    adb_product=$("$ADB" -s "$SERIAL" shell getprop ro.product.device | tr -d '\r') ||
+    adb_product=$("$ADB" -s "$SERIAL" shell getprop ro.product.device </dev/null | tr -d '\r') ||
         fail "cannot identify Android device before reboot"
     [[ ${adb_product,,} == froggerpro ]] || fail "connected phone is not FroggerPro"
     echo "  adb device $SERIAL found, rebooting to bootloader..."
@@ -260,14 +260,14 @@ wait_fastboot() {
 wait_fastboot
 fb() { "$FB" -s "$SERIAL" "$@"; }
 
-PRODUCT="$(fb getvar product 2>&1 | tr -d '\r' | awk '/product:/{print $2; exit}')"
+PRODUCT="$(fb getvar product 2>&1 | tr -d '\r' | awk '/^product:/{print $2; exit}')"
 [[ ${PRODUCT,,} == froggerpro ]] || fail "bootloader reports product '${PRODUCT:-none}', not FroggerPro"
-UNLOCKED="$(fb getvar unlocked 2>&1 | tr -d '\r' | awk '/unlocked:/{print $2; exit}')"
+UNLOCKED="$(fb getvar unlocked 2>&1 | tr -d '\r' | awk '/^unlocked:/{print $2; exit}')"
 [ "$UNLOCKED" = yes ] || fail "bootloader is not unlocked (got '${UNLOCKED:-unknown}')"
 TARGET_ACTIVE=a
 [ "$BOOT_LINUX" -eq 1 ] && TARGET_ACTIVE=b
 if [[ $LAYOUT == ryu_linux ]]; then
-    part_size="$(fb getvar partition-size:ryu_linux 2>&1 | tr -d '\r' | awk '/partition-size:ryu_linux:/{print $2; exit}')"
+    part_size="$(fb getvar partition-size:ryu_linux 2>&1 | tr -d '\r' | awk '/^partition-size:ryu_linux:/{print $2; exit}')"
     [[ $part_size =~ ^(0[xX][a-fA-F0-9]{1,16}|[1-9][0-9]{0,17})$ && $((part_size)) -eq $RYU_LINUX_BYTES ]] \
         || fail "phone has no $RYU_LINUX_GIB GiB ryu_linux partition (got '${part_size:-none}'); repartition first (dualboot-45g/grow-55g/README.md)"
 fi

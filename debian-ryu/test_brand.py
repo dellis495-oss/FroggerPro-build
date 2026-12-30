@@ -1,4 +1,5 @@
 """Exercise just branding in a disposable fixture, without creating an image."""
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -7,7 +8,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import brand
+_brand_spec = importlib.util.spec_from_file_location("debian_ryu_brand", Path(__file__).with_name("brand.py"))
+brand = importlib.util.module_from_spec(_brand_spec)
+_brand_spec.loader.exec_module(brand)
 
 TOP = Path(os.environ.get("ANDROID_ROOT", Path(__file__).resolve().parents[2]))
 LINUX = Path(os.environ.get("RYU_ROOT", TOP.parents[1] / "ryu-linux"))

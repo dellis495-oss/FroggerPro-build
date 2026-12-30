@@ -613,7 +613,9 @@ def grid(items, columns=2, spacing=10):
 
 def row(title, subtitle="", icon=None, activated=None, suffix=None, red=False):
     # File names and model output are data, never Pango markup.
-    item = Adw.ActionRow(use_markup=False, title=title, subtitle=subtitle)
+    item = Adw.ActionRow(use_markup=False)     # must be set before the texts
+    item.set_title(title)
+    item.set_subtitle(subtitle)
     if icon:
         item.add_prefix(Icon(icon, 20, tile=38, tint="red" if red else None, margin_top=6, margin_bottom=6))
     if suffix:
@@ -687,9 +689,15 @@ def background(work, done, failed):
         try:
             result = work()
         except Exception as exc:  # shown to the person by failed
-            GLib.idle_add(lambda exc=exc: failed(exc) and False)
+            def _fail(e=exc):
+                failed(e)
+                return False
+            GLib.idle_add(_fail)
         else:
-            GLib.idle_add(lambda: done(result) and False)
+            def _done(r=result):
+                done(r)
+                return False
+            GLib.idle_add(_done)
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
     return thread

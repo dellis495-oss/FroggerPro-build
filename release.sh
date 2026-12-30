@@ -189,8 +189,8 @@ cp -f "$DT/LICENSE" "$REL_DIR/LICENSE"
 cp -f "$DT/TRADEMARK.md" "$REL_DIR/TRADEMARK.md"
 cp -f "$DT/CREDITS.md" "$REL_DIR/CREDITS.md"
 
-# Fastboot images for people coming from stock: the stock kernel can't load the AERA recovery's
-# modules, so they flash our boot chain first, then reboot to recovery and sideload the zip.
+# Fastboot images for people coming from stock: Ryu Recovery needs our kernel and drivers,
+# so they flash our boot chain first, then reboot to recovery and sideload the zip.
 # Extracted from this zip's payload (out/*.img are unpadded and may be from a later build), and
 # each image's SHA-256 is checked against the payload manifest.
 KIT_PARTS=(boot recovery vendor_boot vbmeta init_boot dtbo)
@@ -215,7 +215,8 @@ Only needed when coming from stock firmware. The bootloader must be unlocked.
   fastboot flash dtbo dtbo.img
   fastboot reboot recovery
 
-Then in Ryū AERA: Format data, start ADB Sideload, and run
+Then in Ryu Recovery: Wipe > Android and slide to erase, go back, choose
+Install > Over USB, from a PC, and run
   adb sideload $ZIP_NAME
 EOF
     (

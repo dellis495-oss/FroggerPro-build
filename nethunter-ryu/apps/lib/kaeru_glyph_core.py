@@ -43,7 +43,7 @@ assert len(PHYSICAL_COORDS) == PHYSICAL_LEDS
 POSTURE_INFO = {
     "dark": {
         "label": "Dark (Tor)",
-        "subtitle": "Soft emerald breathing pulse",
+        "subtitle": "Soft breathing pulse",
         "accent": "emerald",
         "default_brightness": 140,
         "red_led": False,
@@ -75,7 +75,7 @@ POSTURE_INFO = {
     },
     "voice_rec": {
         "label": "Voice Rec VU",
-        "subtitle": "Live symmetrical audio level meter",
+        "subtitle": "Audio level meter, shown with a made-up level",
         "accent": "amber",
         "default_brightness": 210,
         "red_led": False,
@@ -490,6 +490,10 @@ def import_profile_json(raw: str) -> GlyphProfile:
     if data.get("grid_size", GRID_SIZE) != GRID_SIZE:
         raise ValueError(f"Expected grid_size={GRID_SIZE}")
     raw_frames = data.get("frames")
+    raw_triggers = data.get("triggers")
+    if isinstance(raw_triggers, list):      # Android's "Copy JSON" lists the patterns and has no picture
+        raw_triggers = {t["id"]: t for t in raw_triggers if isinstance(t, dict) and isinstance(t.get("id"), str)}
+        raw_frames = raw_frames or [render_stamp("ring", 220)]
     if not isinstance(raw_frames, list) or not raw_frames:
         raise ValueError("Profile must include at least one frame")
     frames = []
@@ -498,7 +502,6 @@ def import_profile_json(raw: str) -> GlyphProfile:
             raise ValueError(f"Each frame must be a list of {GRID_CELLS} brightness values")
         frames.append(normalize_grid(item))
     triggers = default_triggers()
-    raw_triggers = data.get("triggers")
     if isinstance(raw_triggers, dict):
         for pid in POSTURE_IDS:
             entry = raw_triggers.get(pid)
@@ -551,50 +554,12 @@ def probe_hardware(
     }
 
 
-def emit_frame_sysfs(
-    grid: Iterable[int],
-    sysfs_dir: Path = DEFAULT_MATRIX_SYSFS,
-    state_file: Path | None = DEFAULT_STATE_FILE,
-    dry_run: bool = False,
-) -> dict:
-    """Safely emit a frame's effective brightness to AW20144 sysfs (no shell)."""
-    phys = grid_to_physical(grid)
-    level = avg_brightness(phys)
-    active = sum(1 for v in phys if v > 0)
-    result = {
-        "level": level,
-        "active_leds": active,
-        "dry_run": dry_run,
-        "written": False,
-    }
-    if dry_run:
-        return result
-    base = Path(sysfs_dir)
-    if not base.is_dir():
-        raise FileNotFoundError(f"Glyph matrix sysfs missing: {base}")
-    op_file = base / "operating_mode"
-    br_file = base / "all_white_brightness"
-    if level > 0:
-        op_file.write_text("1\n")
-        br_file.write_text(f"{level}\n")
-    else:
-        br_file.write_text("0\n")
-        op_file.write_text("0\n")
-    if state_file is not None:
-        try:
-            Path(state_file).write_text(f"{level}\n")
-        except OSError:
-            pass
-    result["written"] = True
-    return result
-
-
 def build_cli_command(action: str, value: int | None = None, binary: str = DEFAULT_RYU_GLYPH) -> list[str]:
-    """Validate and construct an arg-list command for /usr/bin/ryu-glyph."""
+    """The command for the lights. They belong to root, so pkexec asks for permission."""
     cmd = action.strip().lower()
     if cmd not in ALLOWED_CLI_CMDS:
         raise ValueError(f"Unsupported ryu-glyph action: {action}")
-    argv = [binary, cmd]
+    argv = ["pkexec", binary, cmd] if binary == DEFAULT_RYU_GLYPH else [binary, cmd]
     if cmd == "on" and value is not None:
         argv.append(str(clamp_byte(value)))
     elif cmd == "pulse" and value is not None:
@@ -610,8 +575,8 @@ def run_cli_action(
 ) -> tuple[bool, str]:
     argv = build_cli_command(action, value=value, binary=binary)
     try:
-        proc = runner(argv, capture_output=True, text=True, timeout=6, check=False)
-    except OSError as exc:
+        proc = runner(argv, capture_output=True, text=True, timeout=90, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
         return False, str(exc)
     out = (proc.stdout or proc.stderr or "").strip()
     return proc.returncode == 0, out or ("OK" if proc.returncode == 0 else f"exit {proc.returncode}")

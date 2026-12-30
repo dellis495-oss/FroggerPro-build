@@ -53,6 +53,20 @@ class Vendor(unittest.TestCase):
         V.say("vendor_a: went wrong")
         self.assertIn("vendor_a: went wrong", V.LOG.read_text())
 
+    def test_malformed_slot_table_bounds_rejected(self):
+        import hashlib, struct
+        raw = bytearray(256)
+        struct.pack_into("<IHHI", raw, 0, V.HEADER_MAGIC, 0, 0, 128)
+        struct.pack_into("<I", raw, 44, 64)
+        body = bytes(64)
+        raw[48:80] = hashlib.sha256(body).digest()
+        # partition count=1, size=100 (> len(body)=64)
+        struct.pack_into("<III", raw, 80, 0, 1, 100)
+        struct.pack_into("<III", raw, 92, 0, 0, 24)
+        raw[12:44] = hashlib.sha256(bytes(raw[:12]) + bytes(32) + bytes(raw[44:128])).digest()
+        raw[128:192] = body
+        self.assertEqual(V.read_slot(bytes(raw), "/dev/null"), {})
+
 
 if __name__ == "__main__":
     unittest.main()

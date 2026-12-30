@@ -81,16 +81,23 @@ pkg_local_deps() {
 }
 
 verify_tarball() {
-    local tarball=$1 sig=$2 gpgdir
-    [[ -r $tarball && -r $sig ]] || die "missing tarball or signature: $tarball / $sig"
+    local tarball=$1 sig=$2 gpgdir rc=0
+    if [[ ! -r $tarball || ! -r $sig ]]; then
+        echo "[ryu-pkgs] ERROR: missing tarball or signature: $tarball / $sig" >&2
+        return 1
+    fi
     gpgdir=$(mktemp -d)
     chmod 0700 "$gpgdir"
-    trap 'rm -rf "$gpgdir"' RETURN
-    GNUPGHOME="$gpgdir" gpg -q --keyserver hkps://keyserver.ubuntu.com --recv-keys "$ALARM_KEY" \
-        || die "could not fetch Arch Linux ARM signing key $ALARM_KEY"
-    GNUPGHOME="$gpgdir" gpg --status-fd 1 --verify "$sig" "$tarball" 2>/dev/null \
-        | grep -q "VALIDSIG $ALARM_KEY" \
-        || die "Arch Linux ARM tarball signature check failed"
+    if ! GNUPGHOME="$gpgdir" gpg -q --keyserver hkps://keyserver.ubuntu.com --recv-keys "$ALARM_KEY"; then
+        echo "[ryu-pkgs] ERROR: could not fetch Arch Linux ARM signing key $ALARM_KEY" >&2
+        rc=1
+    elif ! GNUPGHOME="$gpgdir" gpg --status-fd 1 --verify "$sig" "$tarball" 2>/dev/null \
+        | grep -q "VALIDSIG $ALARM_KEY"; then
+        echo "[ryu-pkgs] ERROR: Arch Linux ARM tarball signature check failed" >&2
+        rc=1
+    fi
+    rm -rf "$gpgdir"
+    return "$rc"
 }
 
 mode=""
@@ -218,7 +225,7 @@ if [[ ! -r $TARBALL || ! -r $SIG ]]; then
     mv "$TARBALL.partial" "$TARBALL"
     mv "$SIG.partial" "$SIG"
 fi
-verify_tarball "$TARBALL" "$SIG"
+verify_tarball "$TARBALL" "$SIG" || exit 1
 
 TMP_ROOT=$(mktemp -d "${RYU_BOOTSTRAP_TMP:-/var/tmp}/ryu-pkgbuild.XXXXXX")
 cleanup_outer() {

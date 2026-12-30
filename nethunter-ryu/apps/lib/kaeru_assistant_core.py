@@ -18,6 +18,7 @@ import signal
 import socket
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -50,11 +51,16 @@ def data_dir():
 
 
 def write_private(path, text):
-    tmp = path.with_name(path.name + ".tmp")
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as out:
-        out.write(text)
-        out.flush()
-        os.fsync(out.fileno())
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     os.replace(tmp, path)
 
 
@@ -520,8 +526,11 @@ class LocalEngine(Engine):
         heat = battery_temperature()
         if heat is not None and heat >= self.HOT:
             return Reply("The phone is hot. Let it cool down before using the on-phone model.", False)
+        info = inspect_gguf(model)
+        if info is None:
+            return Reply("The selected model file could not be read. Open Setup to check it.", False)
         try:
-            prompt = build_prompt(template_for(inspect_gguf(model).architecture), PERSONAS[settings["persona"]],
+            prompt = build_prompt(template_for(info.architecture), PERSONAS[settings["persona"]],
                                   previous, question)
         except AssistantError as exc:
             return Reply(str(exc), False)
@@ -866,7 +875,7 @@ class OpenAiEngine(Engine):
                     return Reply("Stopped.", False)
             try:
                 while not self.stopped:
-                    raw = resp.readline()
+                    raw = resp.readline(262_144)
                     if not raw:
                         break
                     kind, data = parse_sse_line(raw.decode("utf-8", "replace"))

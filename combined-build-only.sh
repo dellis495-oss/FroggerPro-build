@@ -19,7 +19,7 @@ RYU_VOICE_STAGE=${RYU_VOICE_STAGE:-$(dirname "$(dirname "$TOP")")/ryu-voice-arm6
 NH=${NETHUNTER_ROOT:-$FB/archive}
 OVERLAY=$NH/nethunter-pro-bringup/kali-rootfs/device-overlay
 # Kernel, initramfs, drivers, vendor_boot and dtbo from one clean build (ryu-kernel-root.py).
-KVER=6.6.143-4k-ns-ryu-gc622dad65d15
+KVER=6.6.167-rc1-4k-ns-ryu-g11bfc88bd6e1
 HW=$LINUX/kernels/$KVER/hw
 DEVICE=$LINUX/pmaports/device/downstream/device-nothing-froggerpro
 DONOR=$LINUX/images/ryu-linux-20261216-174430

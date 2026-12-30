@@ -55,6 +55,7 @@ DUCKY_COMMANDS = {
     "PRINTSCREEN", "PAUSE", "BREAK", "MENU", "APP", "REPEAT",
     "GUI", "WINDOWS", "COMMAND", "CTRL", "CONTROL", "ALT", "SHIFT", "CTRL-ALT", "CTRL-SHIFT",
     "ALT-SHIFT", "ALT-TAB", "HOLD", "RELEASE", "INJECT_MOD", "WAIT_FOR_BUTTON_PRESS",
+    "ID", "BT_ID", "BLE_ID", "ALTCHAR", "ALTSTRING", "ALTCODE", "GUI-SHIFT", "GUI-CTRL", "CTRL-ALT-SHIFT",
     "LED_OFF", "LED_R", "LED_G", "LED_B", "SYSRQ", "MEDIA", "GLOBE",
 } | {f"F{n}" for n in range(1, 25)}
 
@@ -123,11 +124,40 @@ def strip_cli_echo(raw: str, cmd: str = "") -> str:
     """Strip ANSI escapes, echoed command line, and trailing Flipper prompt."""
     clean = ANSI_RE.sub("", raw or "").replace("\r\n", "\n").replace("\r", "\n")
     lines = clean.splitlines()
-    if lines and cmd and lines[0].strip() == cmd.strip():
+    while lines and cmd and lines[0].strip().removeprefix(">:").strip() in ("", cmd.strip()):
         lines = lines[1:]
-    while lines and re.fullmatch(r">\s*:\s*", lines[-1]):
+    while lines and re.fullmatch(r"(?:\^C|\x07|\s)*(?:>\s*:\s*)?", lines[-1]):
         lines.pop()
     return "\n".join(lines).strip()
+
+
+PROMPT = b">: "
+LISTENING = re.compile(r"^(subghz rx|nfc detect|rfid read|ir rx|ikey read|log)\b")
+
+
+def _talk(read, write, payload: bytes, cmd: str, timeout: float) -> str:
+    """read(seconds) returns what arrived, or b"" when nothing did."""
+    def until_prompt(seconds, limit=65536):
+        got, end = bytearray(), time.monotonic() + seconds
+        while time.monotonic() < end and len(got) < limit:
+            got += read(min(0.1, max(0.0, end - time.monotonic())))
+            if got.rstrip(b"\x07").endswith(PROMPT):
+                break
+        return bytes(got)
+
+    # A Flipper greets with a banner and a prompt when the port opens. Reading on without waiting for
+    # it would take the greeting for the answer. Ctrl+C also ends a command that is still running.
+    write(b"\x03")
+    until_prompt(1.0)
+    while read(0.2):        # the greeting and the Ctrl+C both end in a prompt
+        pass
+    write(payload)
+    listening = LISTENING.match(cmd.strip().lower())
+    raw = until_prompt(max(timeout, 10.0) if listening else timeout)
+    if not raw.endswith(PROMPT):
+        write(b"\x03")          # never leave the radio on after the window stopped listening
+        raw += until_prompt(1.0)
+    return strip_cli_echo(raw.decode("utf-8", errors="replace"), cmd)
 
 
 def send_serial_command(port: str, cmd: str, baud: int = 230400, timeout: float = 2.0) -> str:
@@ -137,18 +167,10 @@ def send_serial_command(port: str, cmd: str, baud: int = 230400, timeout: float 
         raise ValueError("Select a /dev/ttyACM* or /dev/ttyUSB* serial port")
     if serial is not None:
         with serial.Serial(port, baudrate=baud, timeout=0.25, write_timeout=2.0) as ser:
-            ser.reset_input_buffer()
-            ser.write(payload)
-            ser.flush()
-            deadline = time.monotonic() + timeout
-            chunks: list[bytes] = []
-            while time.monotonic() < deadline:
-                waiting = ser.read(4096)
-                if waiting:
-                    chunks.append(waiting)
-                    if b">: " in b"".join(chunks[-2:]):
-                        break
-            return strip_cli_echo(b"".join(chunks).decode("utf-8", errors="replace"), cmd)
+            def read(seconds):
+                ser.timeout = seconds
+                return ser.read(ser.in_waiting or 1)
+            return _talk(read, ser.write, payload, cmd, timeout)
 
     import termios
     baud_map = {
@@ -171,22 +193,29 @@ def send_serial_command(port: str, cmd: str, baud: int = 230400, timeout: float 
         attrs[4] = baud_map[baud]
         attrs[5] = baud_map[baud]
         termios.tcsetattr(fd, termios.TCSANOW, attrs)
-        os.write(fd, payload)
-        deadline = time.monotonic() + timeout
-        buf = bytearray()
-        while time.monotonic() < deadline and len(buf) < 65536:
-            remaining = max(0.0, deadline - time.monotonic())
-            ready, _, _ = select.select([fd], [], [], min(0.25, remaining))
-            if ready:
+
+        def read(seconds):
+            if not select.select([fd], [], [], seconds)[0]:
+                return b""
+            try:
+                return os.read(fd, 4096)
+            except BlockingIOError:
+                return b""
+        def write(data):
+            view = memoryview(data)
+            deadline = time.monotonic() + timeout
+            while view:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([], [fd], [], remaining)[1]:
+                    raise TimeoutError("Serial write timed out")
                 try:
-                    data = os.read(fd, 4096)
+                    wrote = os.write(fd, view)
                 except BlockingIOError:
                     continue
-                if data:
-                    buf.extend(data)
-                    if b">: " in buf[-16:]:
-                        break
-        return strip_cli_echo(buf.decode("utf-8", errors="replace"), cmd)
+                if wrote <= 0:
+                    raise OSError("Serial port closed during write")
+                view = view[wrote:]
+        return _talk(read, write, payload, cmd, timeout)
     finally:
         os.close(fd)
 
@@ -300,8 +329,9 @@ def parse_ducky_script(text: str) -> ParsedFile:
         line = raw.strip()
         if not line:
             continue
-        cmd = line.split(None, 1)[0].upper()
-        arg = line.split(None, 1)[1] if " " in line else ""
+        parts = line.split(None, 1)
+        cmd = parts[0].upper()
+        arg = parts[1].strip() if len(parts) > 1 else ""
         if cmd == "REM":
             continue
         if cmd not in DUCKY_COMMANDS:
@@ -330,11 +360,12 @@ def parse_ducky_script(text: str) -> ParsedFile:
 
 def detect_and_parse(filename: str, text: str) -> ParsedFile:
     """Dispatch parser by file extension or content header."""
-    ext = Path(filename or "").suffix.lower()
-    if ext == ".sub" or "Flipper SubGhz" in text[:120]:
-        return parse_sub_file(text)
-    if ext == ".ir" or "Flipper IR" in text[:120]:
-        return parse_ir_file(text)
-    if ext == ".nfc" or "Flipper NFC" in text[:120]:
-        return parse_nfc_file(text)
+    head = text[:120]       # what the text says about itself counts more than an old file name
+    for mark, parser in (("Flipper SubGhz", parse_sub_file), ("IR signals file", parse_ir_file), ("IR library file", parse_ir_file),
+                         ("Flipper IR", parse_ir_file), ("Flipper NFC", parse_nfc_file)):
+        if mark in head:
+            return parser(text)
+    parser = {".sub": parse_sub_file, ".ir": parse_ir_file, ".nfc": parse_nfc_file}.get(Path(filename or "").suffix.lower())
+    if parser:
+        return parser(text)
     return parse_ducky_script(text)

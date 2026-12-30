@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 
 BASELINE_VERSION = 1
 
@@ -67,7 +68,7 @@ class BaselineDiff:
     downgrades: list[dict]
     hidden_new: list[dict]
     missing_aps: list[dict]
-    persistent_ble: list[dict]
+    known_ble: list[dict]
     new_ble: list[dict]
 
 
@@ -378,9 +379,10 @@ def build_baseline(site: str, aps: list[WifiAp], ble_devices: list[BleDevice]) -
             {
                 "bssid": ap.bssid.upper(),
                 "ssid": ap.ssid,
+                "band": channel_band(ap.freq_mhz, ap.channel).replace("GHz", " GHz"),
                 "channel": ap.channel,
                 "freq_mhz": ap.freq_mhz,
-                "rssi_dbm": ap.rssi_dbm,
+                "rssi": ap.rssi_dbm,
                 "security": normalize_security(ap.security),
                 "hidden": bool(ap.hidden),
             }
@@ -388,9 +390,10 @@ def build_baseline(site: str, aps: list[WifiAp], ble_devices: list[BleDevice]) -
         ],
         "ble": [
             {
-                "mac": dev.mac.upper(),
+                "address": dev.mac.upper(),
                 "name": dev.name,
-                "rssi_dbm": dev.rssi_dbm,
+                "rssi": -90 if dev.rssi_dbm is None else dev.rssi_dbm,
+                "seenCount": 1,
                 "seen_at": dev.seen_at,
             }
             for dev in ble_devices
@@ -401,7 +404,7 @@ def build_baseline(site: str, aps: list[WifiAp], ble_devices: list[BleDevice]) -
 def validate_baseline(data: dict) -> dict:
     if not isinstance(data, dict) or data.get("version") != BASELINE_VERSION:
         raise ValueError("Unsupported baseline format (expected version=1)")
-    if not isinstance(data.get("wifi"), list) or not isinstance(data.get("ble"), list):
+    if not all(isinstance(data.get(k), list) and all(isinstance(x, dict) for x in data[k]) for k in ("wifi", "ble")):
         raise ValueError("Baseline must contain wifi and ble lists")
     return data
 
@@ -410,10 +413,16 @@ def save_baseline(path: Path | str, data: dict) -> Path:
     validate_baseline(data)
     target = Path(path)
     target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    tmp = target.with_suffix(target.suffix + ".tmp")
-    fd = os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2)
+    fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     os.replace(tmp, target)
     return target
 
@@ -432,14 +441,15 @@ def diff_baseline(baseline: dict, aps: list[WifiAp], ble_devices: list[BleDevice
         ssid = str(w.get("ssid", ""))
         if ssid:
             base_by_ssid.setdefault(ssid, []).append(w)
-    base_ble = {str(b.get("mac", "")).upper(): b for b in baseline["ble"] if b.get("mac")}
+    # Android writes "address"; Linux wrote "mac" before the two formats were made the same.
+    base_ble = {str(b.get("address") or b.get("mac")).upper() for b in baseline["ble"] if b.get("address") or b.get("mac")}
 
     rogue_aps: list[dict] = []
     downgrades: list[dict] = []
     hidden_new: list[dict] = []
     seen_bssids: set[str] = set()
 
-    for ap in aps:
+    for ap in aps if base_by_bssid else []:
         bssid = ap.bssid.upper()
         seen_bssids.add(bssid)
         cur_rank = security_rank(ap.security)
@@ -469,13 +479,13 @@ def diff_baseline(baseline: dict, aps: list[WifiAp], ble_devices: list[BleDevice
 
     missing_aps = [w for bssid, w in base_by_bssid.items() if bssid not in seen_bssids]
 
-    persistent_ble: list[dict] = []
+    known_ble: list[dict] = []
     new_ble: list[dict] = []
     for dev in ble_devices:
         mac = dev.mac.upper()
         if mac in base_ble:
-            persistent_ble.append({**asdict(dev), "reason": "Seen in baseline (persistent)"})
-        else:
+            known_ble.append(asdict(dev))
+        elif base_ble:      # a baseline without Bluetooth says nothing about these
             new_ble.append(asdict(dev))
 
     return BaselineDiff(
@@ -483,7 +493,7 @@ def diff_baseline(baseline: dict, aps: list[WifiAp], ble_devices: list[BleDevice
         downgrades=downgrades,
         hidden_new=hidden_new,
         missing_aps=missing_aps,
-        persistent_ble=persistent_ble,
+        known_ble=known_ble,
         new_ble=new_ble,
     )
 
@@ -505,6 +515,8 @@ def detect_monitor_interfaces() -> list[MonitorInterface]:
 
 def scan_wifi(iface: str | None = None) -> tuple[str, list[WifiAp]]:
     """Run live Wi-Fi scan via `iw` (preferred) or `nmcli` fallback."""
+    if iface and (iface.startswith("-") or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", iface)):
+        raise ValueError("Invalid Wi-Fi interface name")
     if shutil.which("iw"):
         dev = iface
         if not dev:

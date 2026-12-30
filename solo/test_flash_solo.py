@@ -86,7 +86,7 @@ class FlashSolo(unittest.TestCase):
         self.assertNotEqual(self.go().returncode, 0)
 
     def test_refusals_write_nothing(self):
-        for env, answer in (({"T_PRODUCT": "other"}, CONFIRM), ({"T_UNLOCKED": "no"}, CONFIRM),
+        for env, answer in (({"T_PRODUCT": "other"}, CONFIRM), ({"T_PRODUCT": "notfroggerpro"}, CONFIRM), ({"T_UNLOCKED": "no"}, CONFIRM),
                             ({"T_SIZE": "0x100000"}, CONFIRM), ({"T_SIZE": ""}, CONFIRM),
                             ({"T_RYU": "0xDC0000000"}, CONFIRM), ({}, "yes\n"), ({}, "")):
             with self.subTest(env=env, answer=answer):

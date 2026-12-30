@@ -40,7 +40,9 @@ WORD_SCAN_SKIP = {"usr/share/kaeru-keyboard/words.tsv"}
 PUBLIC_ADDRESS = re.compile(rb"(?<![\w.+-])reaper@reapingonline\.org(?![\w-]|\.\w)")
 
 # Ways to become root without a password. systemctl, nft -f or a shell in such a rule gives any app the phone.
-ROOT_TOOLS = re.compile(r"""["'/](systemctl|nft|sh|bash|env|python3?|macchanger|podman|ryu-box|cryptsetup|mount)["']""")
+ROOT_TOOLS = re.compile(
+    r"""["'/](?:(?:systemctl|sh|bash|env|python3?|macchanger|podman|ryu-box|cryptsetup|mount)(?=["'/\s])|nft(?=["'/]| (?!list ruleset["'])))"""
+)
 
 
 def free_root(name, text):

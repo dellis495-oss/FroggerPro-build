@@ -56,7 +56,7 @@ AVB="$ROOT/out/host/linux-x86/bin/avbtool"
 [ -x "$AVB" ] || fail "avbtool missing ($AVB)"
 rb_of() { "$AVB" info_image --image "$1" 2>/dev/null | sed -n 's/^ *Rollback Index: *//p' | head -n 1; }
 RB_BOOT=$(rb_of "$OUT/boot.img")
-[ -n "$RB_BOOT" ] && [ "$RB_BOOT" -gt 0 ] || fail "boot.img rollback index is '${RB_BOOT:-none}'"
+[[ "$RB_BOOT" =~ ^[1-9][0-9]*$ ]] || fail "boot.img rollback index is '${RB_BOOT:-none}'"
 for v in recovery vbmeta vbmeta_system vbmeta_vendor; do
     RB=$(rb_of "$OUT/$v.img")
     [ "$RB" = "$RB_BOOT" ] || fail "$v.img rollback index ${RB:-none} != boot.img $RB_BOOT (stale or hand-made image)"
@@ -114,6 +114,7 @@ diff -q <(sed 's/\.ko$//' "$ROOT/device/nothing/FroggerPro/configs/kernel/recove
     || fail "modules.load.recovery differs from configs/kernel/recovery-modules.load (stock order); stale vendor_boot?"
 ok "modules.load.recovery: $(wc -l < "$RL") modules in stock order (recovery/fastbootd)"
 
+shopt -s nullglob  # Ryu Recovery has no drivers of its own
 # Recovery ramdisk lands on top of vendor_ramdisk, so its lib/modules/*.ko win.
 # Walk every concatenated newc segment as the kernel does; the last copy of a path wins.
 RT=$(mktemp -d); trap 'rm -rf "$RT"' EXIT
@@ -137,9 +138,13 @@ while True:
     pos = data.find(b'070701', pos)
     if pos < 0: break
     h = data[pos:pos+110]
+    if len(h) < 110: break
     mode, fsize, nsize = int(h[14:22], 16), int(h[54:62], 16), int(h[94:102], 16)
     name = data[pos+110:pos+110+nsize-1].decode(errors='replace')
     body = (pos + 110 + nsize + 3) & ~3
+    if name == 'TRAILER!!!':
+        pos = (body + fsize + 3) & ~3
+        continue
     if mode & 0o170000 == 0o100000 and (
             (name.startswith('lib/modules/') and name.endswith('.ko'))
             or name in ('prop.default', 'system/etc/prop.default')):
@@ -153,16 +158,17 @@ for n, b in last.items(): open(os.path.join(out, os.path.basename(n)), 'wb').wri
 PY
 for f in "$RT"/ko/*.ko; do
     v=$(modinfo -F vermagic "$f" | awk '{print $1}')
-    [ "$v" = "$KREL" ] || fail "recovery.img lib/modules/$(basename "$f") is built for $v, kernel is $KREL (AERA stale module overlay missing)"
+    [ "$v" = "$KREL" ] || fail "recovery.img lib/modules/$(basename "$f") is built for $v, kernel is $KREL (the module overlay of bootimg.mk is missing)"
 done
 ok "recovery.img lib/modules: $(ls "$RT/ko" | wc -l) modules, all $KREL"
+shopt -u nullglob
 
 # Recovery's KeyMint reports recovery's version/patch to the TEE before anything can fix
 # the props. If any is HIGHER than the ROM's, it upgrades the rollback-resistant /data
 # metadata key and Android can never unlock /data again (INVALID_KEY_BLOB -33; 2026-11-20).
 [ -s "$RT/prop.default" ] || fail "no prop.default in recovery.img ramdisk"
 python3 -I - "$RT/prop.default" "$OUT/system/build.prop" "$OUT/vendor/build.prop" <<'PY' \
-    || fail "AERA recovery reports a newer Android version/patch than the ROM: booting it would break /data encryption keys. Rebuild recovery.img (bootimg.mk pins prebuilt recovery props via recovery/kaeru-recovery-props.py; for a self-built AERA fix PLATFORM_VERSION / *_SECURITY_PATCH in android_device_nothing_froggerpro-AERA/BoardConfig.mk)"
+    || fail "recovery reports a newer Android version/patch than the ROM: booting it would break /data encryption keys. Rebuild recovery.img (bootimg.mk pins prebuilt recovery props via recovery/kaeru-recovery-props.py; for a self-built AERA fix PLATFORM_VERSION / *_SECURITY_PATCH in android_device_nothing_froggerpro-AERA/BoardConfig.mk)"
 import re, sys
 def props(p):
     d = {}
@@ -186,7 +192,7 @@ for key, rom, conv in checks:
         print(f"  ok  {key}: recovery {r} <= ROM {o}")
 sys.exit(bad)
 PY
-ok "AERA recovery version/patch levels do not exceed the ROM's (KeyMint-safe)"
+ok "recovery version/patch levels do not exceed the ROM's (KeyMint-safe)"
 
 IC=$(find "$OUT/vendor_dlkm/lib/modules" -name icnss2.ko | head -1)
 [ -n "$IC" ] && ! strings "$IC" | grep >/dev/null 'ASSERT at line' \
@@ -201,7 +207,7 @@ ok "qrtr.ko present in vendor_boot ramdisk"
 # Standalone `m libc` builds libc.vendor_ramdisk / libc.ramdisk into vendor_ramdisk/system/lib64
 # and ramdisk/system/lib64, which mkbootfs then sweeps into vendor_boot.img / init_boot.img.
 # Neither ramdisk has any dynamically linked executables, and leaked Android 17 bionic libs
-# (hardened_malloc + 16 KiB __stack_chk_guard) collide with AERA recovery's Android 16 init/linker64.
+# (hardened_malloc + 16 KiB __stack_chk_guard) collide with recovery's own init/linker64.
 for rd in vendor_ramdisk ramdisk; do
     STRAY=$(find "$OUT/$rd/system/lib64" -maxdepth 1 -name '*.so' 2>/dev/null || true)
     [ -z "$STRAY" ] || fail "stray shared libs in $rd/system/lib64 (left over from 'm libc'?): $(echo $STRAY) — rm -rf $OUT/$rd/system/lib64 and rebuild"
@@ -248,8 +254,8 @@ for part in ("system", "system_ext", "product"):
                         comp = sum(1 for zi in z.infolist() if zi.filename.startswith("lib/") and zi.filename.endswith(".so") and zi.compress_type != 0)
                     if comp > 0:
                         bad.append(f"{os.path.relpath(p, out)}({comp} compressed .so)")
-                except Exception:
-                    pass
+                except Exception as exc:
+                    bad.append(f"{os.path.relpath(p, out)}(unreadable:{type(exc).__name__})")
 if bad:
     print(" ".join(bad))
 PY
@@ -327,7 +333,7 @@ if "$ADB" get-state >/dev/null 2>&1; then
     [ -n "$adb_serial" ] && [ "$adb_serial" != unknown ] || fail "adb reported an unknown serial"
     [ -z "$SERIAL" ] || [ "$SERIAL" = "$adb_serial" ] || fail "adb device does not match ANDROID_SERIAL"
     SERIAL=$adb_serial
-    adb_product=$("$ADB" -s "$SERIAL" shell getprop ro.product.device | tr -d '\r') ||
+    adb_product=$("$ADB" -s "$SERIAL" shell getprop ro.product.device </dev/null | tr -d '\r') ||
         fail "cannot identify Android device before reboot"
     [[ ${adb_product,,} == froggerpro ]] || fail "connected phone is not FroggerPro"
     echo "  adb device found, rebooting to bootloader"

@@ -180,9 +180,9 @@ class Window(Pages):
         )
 
     def _build_rules(self):
-        self.block_ip = entry("Target IP (e.g. 172.217.16.4)")
+        self.block_ip = entry("IP address or network, e.g. 10.0.0.0/8")
         self.block_port = entry("Port (optional, e.g. 443)")
-        self.block_out = value_text("Enter an IP to preview an nftables drop rule.")
+        self.block_out = value_text("Enter an address to get the command that blocks it.")
 
         def make_rule():
             ip = self.block_ip.get_text().strip()
@@ -194,26 +194,29 @@ class Window(Pages):
             except ValueError as exc:
                 self.fail(exc)
 
+        self.mode_effect = ui.label("", "kaeru-soft", wrap=True)
+
         def pick_mode(mode):
-            cmds = core.generate_kaeru_mode_preview(mode)
-            self.mode_preview_label.set_label("\n".join(cmds))
+            self.mode_effect.set_label(core.MODES[mode])
+            self.mode_preview_label.set_label(core.mode_command(mode))
 
         pick_mode("hardened")
         refill(
             self.bodies["rules"],
             card(
-                ui.label("Posture Preview", "kaeru-section"),
-                ui.chips(("normal", "hardened", "dark", "rf"), "hardened", pick_mode),
+                ui.label("Security modes", "kaeru-section"),
+                ui.chips(tuple(core.MODES), "hardened", pick_mode),
+                self.mode_effect,
                 self.mode_preview_label,
-                ui.main_button("Copy commands", lambda: self.copy(self.mode_preview_label.get_label())),
+                ui.main_button("Copy command", lambda: self.copy(self.mode_preview_label.get_label())),
             ),
             card(
                 ui.label("Block Rule Generator", "kaeru-section"),
                 self.block_ip,
                 self.block_port,
-                ui.main_button("Preview nft rule", make_rule),
+                ui.main_button("Make command", make_rule),
                 self.block_out,
-                ui.main_button("Copy rule", lambda: self.copy(self.block_out.get_label())),
+                ui.main_button("Copy command", lambda: self.copy(self.block_out.get_label())),
             ),
             self.nft_box,
         )
@@ -223,7 +226,7 @@ class Window(Pages):
             self.bodies["export"],
             ui.hero(
                 "Export flow snapshot",
-                "Write JSON summary and synthetic libpcap header snapshot into ryu_shared/net/.",
+                "Saves the socket list as JSON, and as a PCAP file that Wireshark can open. Its packets are rebuilt from the list: it is not captured traffic.",
                 ui.Icon("download", 34, tile=64, tint="green"),
             ),
             card(

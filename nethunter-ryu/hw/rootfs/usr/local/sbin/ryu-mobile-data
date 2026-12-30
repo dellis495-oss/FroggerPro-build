@@ -106,6 +106,7 @@ start_family() { # 4 or 6, apn
     echo "$cid" > "$cf"
     $Q --client-cid="$cid" --client-no-release-cid --wds-bind-mux-data-port="mux-id=$MUX,ep-type=embedded,ep-iface-number=1" >/dev/null 2>&1 || { stop_family "$f"; return 1; }
     $Q --client-cid="$cid" --client-no-release-cid --wds-set-ip-family="$f" >/dev/null 2>&1 || true
+    case "${RYU_PROFILE:-}" in *[!0-9]*) echo "ryu-mobile-data: invalid RYU_PROFILE" >&2; return 1 ;; esac
     out=$($Q --client-cid="$cid" --client-no-release-cid --wds-start-network="apn=$apn,${RYU_PROFILE:+3gpp-profile=$RYU_PROFILE,}ip-type=$f" 2>&1 || true)
     h=$(printf '%s\n' "$out" | sed -n "s/.*handle: '\([0-9]*\)'.*/\1/p")
     if [ -z "$h" ]; then
@@ -179,14 +180,15 @@ addr)
     MTU=""
     [ -s "$LS/settings" ]  && MTU=$(sed -n "s/.*MTU: //p" "$LS/settings"  | head -n1)
     [ -z "$MTU" ] && [ -s "$LS/settings6" ] && MTU=$(sed -n "s/.*MTU: //p" "$LS/settings6" | head -n1)
+    case "$MTU" in ''|*[!0-9]*) MTU=1400 ;; esac
     if [ "$DEV" = rmnet_data1 ]; then
         # No kernel-made address either: it would answer the modem's traffic.
         sysctl -qw net.ipv6.conf.$DEV.accept_ra=0 net.ipv6.conf.$DEV.autoconf=0 net.ipv6.conf.$DEV.addr_gen_mode=1
-        ip link set $DEV mtu "${MTU:-1400}" up
+        ip link set $DEV mtu "$MTU" up
         ipa_ext 20 0 0 >/dev/null
         return 0
     fi
-    ip link set rmnet_data0 mtu "${MTU:-1400}" up
+    ip link set rmnet_data0 mtu "$MTU" up
     DNS=""
     if [ -s "$LS/settings" ]; then
         A=$(sed -n "s/.*IPv4 address: //p" "$LS/settings" | head -n1)
@@ -216,7 +218,7 @@ addr)
     fi
     # NetworkManager does not manage this link, so give systemd-resolved the carrier's
     # DNS here. Without it names stop resolving as soon as Wi-Fi is off.
-    DNS=$(printf '%s' "$DNS" | awk '{$1=$1; print}')
+    DNS=$(printf '%s' "$DNS" | awk '{for (i=1; i<=NF; i++) if ($i ~ /^[0-9a-fA-F.:]+$/) printf "%s%s", (n++ ? " " : ""), $i}')
     if [ -n "$DNS" ]; then
         resolvectl dns rmnet_data0 $DNS && resolvectl default-route rmnet_data0 yes ||
             echo "warning: could not set DNS on rmnet_data0" >&2

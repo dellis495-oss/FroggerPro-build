@@ -21,12 +21,16 @@ state=$(cat state)
 case "$1" in
     get-state) echo "$state" ;;
     get-serialno) echo FAKE ;;
-    reboot) [ "${2:-}" = recovery ] && echo recovery > state || echo device > state ;;
-    sideload) echo "$(cat other-slot)" > active-slot; echo recovery > state; touch installed ;;
+    reboot) [ "${2:-}" = sideload-auto-reboot ] && echo sideload > state || echo device > state ;;
+    sideload)  # Ryu Recovery refuses by itself and restarts Android either way
+        echo device > state; other=$(cat other-slot)
+        grep -aq pmos_root_uuid "boot$other" && exit 1
+        [ "$(head -c 8 "boot$other")" = 'ANDROID!' ] && [ "$(stat -c %s "boot$other")" -ge 4096 ] || exit 1
+        [ -n "$(cat active-slot)" ] || exit 1
+        echo "$other" > active-slot; touch installed ;;
     shell)
         shift
         case "$*" in
-            "twrp sideload") echo sideload > state ;;
             "getprop ro.product.device") echo FroggerPro ;;
             "getprop ro.boot.slot_suffix") cat active-slot ;;
             "getprop ro.build.date.utc") [ -e installed ] && echo 200 || echo 100 ;;
@@ -103,9 +107,15 @@ class SideloadGuard(unittest.TestCase):
     def test_linux_target_refused_in_recovery(self):
         result, installed, calls = self.sideload()
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("booted a different build", result.stderr)
+        self.assertFalse(installed)
+
+    def test_linux_target_refused_from_recovery_shell(self):
+        self.start("_a", header(LINUX), state="recovery")
+        result, installed, calls = self.sideload()
         self.assertIn("slot b holds Linux", result.stderr)
         self.assertFalse(installed)
-        self.assertNotIn("twrp sideload", calls)
+        self.assertNotIn("reboot", calls)
 
     def test_linux_target_refused_before_reboot_with_su(self):
         (self.phone / "su-granted").touch()
@@ -121,7 +131,7 @@ class SideloadGuard(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(installed)
         (self.phone / "installed").unlink()
-        self.start("_b", header(LINUX))
+        self.start("_b", header(LINUX), state="recovery")
         result, installed, _ = self.sideload()
         self.assertIn("slot a holds Linux", result.stderr)
         self.assertFalse(installed)
@@ -129,7 +139,7 @@ class SideloadGuard(unittest.TestCase):
     def test_unreadable_or_unknown_target_refused(self):
         for active, other in (("_a", None), ("_a", b"\0" * 8192), ("_a", b"ANDROID!"), ("", header())):
             with self.subTest(active=active, other=other and other[:8]):
-                self.start(active, other)
+                self.start(active, other, state="recovery")
                 result, installed, _ = self.sideload()
                 self.assertIn("could not tell", result.stderr)
                 self.assertFalse(installed)
@@ -140,11 +150,6 @@ class SideloadGuard(unittest.TestCase):
         self.assertIn("already in sideload mode", result.stderr)
         self.assertFalse(installed)
 
-    def test_override(self):
-        result, installed, _ = self.sideload("--replace-linux")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(installed)
-
     def test_check_only_never_touches_the_phone(self):
         result, installed, calls = self.sideload("--check-only")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -154,6 +159,19 @@ class SideloadGuard(unittest.TestCase):
         result, installed, _ = self.sideload("--force")
         self.assertIn("unknown option", result.stderr)
         self.assertFalse(installed)
+
+    def test_target_slot_kind_rejects_invalid_suffix(self):
+        guard = FB / "linux-slot-guard.sh"
+        env = dict(os.environ, FAKE_PHONE=str(self.phone), PATH=f"{self.bin}:{os.environ['PATH']}")
+        for bad in ("_c", "_a;id", "", "../boot_a"):
+            with self.subTest(suffix=bad):
+                res = subprocess.run(
+                    ["bash", "-c", 'source "$1" && target_slot_kind "$2" recovery', "_", str(guard), bad],
+                    env=env, capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(res.returncode, 0)
+                self.assertEqual(res.stdout.strip(), "unknown")
+        self.assertFalse((self.phone / "calls").exists())
 
 
 if __name__ == "__main__":

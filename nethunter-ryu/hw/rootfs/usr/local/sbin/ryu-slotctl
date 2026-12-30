@@ -335,15 +335,16 @@ def discover_ab_disks(explicit_disks: list[str] | None = None) -> list[str]:
 
 
 def detect_current_slot(disks: list[GptDisk], bsg_path: str | None) -> int:
-    # 1. Check /proc/cmdline if bootloader passed androidboot.slot_suffix
-    try:
-        with open("/proc/cmdline", "r", encoding="utf-8", errors="ignore") as f:
-            cmdline = f.read()
-        m = re.search(r"(?:^|\s)(?:androidboot\.)?slot_suffix=(_[ab])\b", cmdline)
-        if m:
-            return parse_slot(m.group(1))
-    except OSError:
-        pass
+    # 1. Check /proc/cmdline and /proc/bootconfig (Header v4) for androidboot.slot_suffix
+    for source in ("/proc/cmdline", "/proc/bootconfig"):
+        try:
+            with open(source, "r", encoding="utf-8", errors="ignore") as f:
+                text = f.read()
+            m = re.search(r'(?:^|[\s\n])(?:androidboot\.)?slot_suffix\s*=\s*"?(_[ab])"?(?:\b|\s|$)', text)
+            if m:
+                return parse_slot(m.group(1))
+        except OSError:
+            pass
 
     # 2. Check boot_a / boot_b GPT ACTIVE bit
     gpt_slot = None

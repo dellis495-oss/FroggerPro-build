@@ -281,7 +281,7 @@ class Window(Pages):
                 self.trigger_sub,
                 self.trigger_info,
             ),
-            ui.group("Posture Bindings", rows, "Matches Android KaeruGlyph PostureTriggers presets."),
+            ui.group("Security patterns", rows, "Previews only: security modes don't start these patterns yet."),
         )
         self._sync_trigger()
 
@@ -311,30 +311,24 @@ class Window(Pages):
 
     def _build_device(self):
         self.hw_hero = ui.column(spacing=8)
-        self.hw_log = value_text("Ready. Uses /sys/class/leds/matrix-leds or /usr/bin/ryu-glyph.")
-
-        def emit_current():
-            try:
-                res = core.emit_frame_sysfs(self._current_grid())
-                self.hw_log.set_text(f"Emitted avg={res['level']}/255 ({res['active_leds']} active LEDs)")
-                self.say("Sent to AW20144 matrix")
-            except OSError as exc:
-                res = core.emit_frame_sysfs(self._current_grid(), dry_run=True)
-                self.hw_log.set_text(f"Dry-run (no hardware): avg={res['level']}/255 · {exc}")
-                self.say("Previewed (hardware unavailable)")
+        self.hw_log = value_text("Ready")
 
         def run_action(act, val=None):
-            ok, msg = core.run_cli_action(act, value=val)
-            self.hw_log.set_text(f"{act}: {msg}")
-            self.say("Done" if ok else "Command unavailable")
+            def done(result):
+                ok, msg = result
+                self.hw_log.set_text(f"{act}: {msg}")
+                self.say("Done" if ok else "The lights did not change")
+                self.refresh_hw()
+            ui.background(lambda: core.run_cli_action(act, value=val), done, self.fail)
 
         refill(
             self.bodies["device"],
             self.hw_hero,
             card(
-                ui.label("Direct Matrix Actions", "kaeru-section"),
+                ui.label("Lights on the back", "kaeru-section"),
+                ui.label("On Linux this app lights all LEDs together, at the average brightness of your picture.", "kaeru-soft", wrap=True),
                 ui.line(
-                    ui.main_button("Emit Frame", emit_current),
+                    ui.main_button("Light up", lambda: run_action("on", core.avg_brightness(self._current_grid()))),
                     ui.main_button("Matrix Off", lambda: run_action("off")),
                     homogeneous=True,
                 ),
@@ -352,7 +346,7 @@ class Window(Pages):
     def refresh_hw(self):
         info = core.probe_hardware()
         title = f"AW20144 ({info['chip']})" if info["present"] else "Simulation Mode"
-        sub = f"Mode {info['mode']} · Level {info['level']}/255" if info["present"] else "Hardware sysfs absent — live preview active"
+        sub = f"Mode {info['mode']} · Level {info['level']}/255" if info["present"] else "No Glyph lights found. Only the preview works."
         badge = ui.badge("LIVE", "good") if info["present"] else ui.badge("SIM", "")
         refill(
             self.hw_hero,

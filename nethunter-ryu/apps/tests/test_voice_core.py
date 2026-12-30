@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Host tests for kaeru_voice_core (WAV PCM16, AES-256-GCM .kvoc, Whisper parser, shared export)."""
 import json
+import threading
 import sys
 from pathlib import Path
 
@@ -79,10 +80,29 @@ whisper_init_from_file: loading model
     assert text == "Alpha check on channel four. Signal clear."
 
     meta = core.VoiceMetadata("abc-123", "Radio Check", "2026-12-29T12:00:00Z", 5000, transcript=text)
-    manifest_path = core.write_shared_export(tmp_path, meta, segs)
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert manifest["version"] == 1
-    assert manifest["source_slot"] == "linux"
-    assert manifest["kind"] == "voice_transcript"
-    md = (manifest_path.parent / manifest["filename"]).read_text(encoding="utf-8")
-    assert "Alpha check on channel four." in md
+    assert "Alpha check on channel four." in core.export_transcript_markdown(meta, segs)
+    assert core.export_name(meta) == "Radio Check 2026-12-29.md"
+    assert core.export_name(core.VoiceMetadata("x", "../../etc/passwd", "2026-12-29T12:00:00Z", 1)) == "etcpasswd 2026-12-29.md"
+
+
+def test_recording_from_the_microphone_command(tmp_path):
+    """A stand-in for parec: half a second of loud samples, then it keeps quiet."""
+    fake = [sys.executable, "-c", "import sys,time; sys.stdout.buffer.write(b'\\x00\\x40'*8000); sys.stdout.flush(); time.sleep(30)"]
+    stop, levels = threading.Event(), []
+
+    def heard(seconds, level):
+        levels.append(level)
+        if seconds >= 0.5:
+            stop.set()
+    stats = core.analyze_wav(core.record_wav(stop, heard, command=fake))
+    assert stats.duration_ms == 500 and abs(max(levels) - 0.5) < 0.01
+    with pytest.raises(RuntimeError, match="Nothing"):
+        core.record_wav(threading.Event(), command=["true"])
+
+
+def test_save_is_atomic_and_private(tmp_path):
+    target = tmp_path / "vault/a.kvoc"
+    core.save_kvoc(target, b"one")
+    core.save_kvoc(target, b"two")
+    assert target.read_bytes() == b"two" and target.stat().st_mode & 0o077 == 0
+    assert [p.name for p in target.parent.iterdir()] == ["a.kvoc"]

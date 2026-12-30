@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Kaeru SDR
-Comment=Tactical RF spectrum analyzer and waterfall viewer
+Comment=Spectrum and waterfall for RTL-SDR sticks
 Keywords=SDR;RF;Radio;Spectrum;Waterfall;RTL-SDR;
 Exec=kaeru-sdr
 Icon=/usr/share/ryukaeru/icons/org.froggerpro.kaerusdr.svg

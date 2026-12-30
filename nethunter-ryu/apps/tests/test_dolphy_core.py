@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Offline unit tests for kaeru_dolphy_core.py."""
 from pathlib import Path
+import os
+import select
+import unittest.mock
 import sys
 import tempfile
 import unittest
@@ -101,6 +104,68 @@ class DolphyCoreTests(unittest.TestCase):
     def test_send_serial_rejects_unsafe_path(self):
         with self.assertRaises(ValueError):
             core.send_serial_command("/tmp/fake", "device_info")
+
+
+class FlipperOverSerial(unittest.TestCase):
+    """A terminal pair instead of the USB port; the other end behaves like a Flipper."""
+
+    def flipper(self, greet=True):
+        import pty, threading, tty
+        ours, theirs = pty.openpty()
+        tty.setraw(theirs)
+        self.heard = []
+
+        def run():
+            if greet:
+                os.write(ours, b"\r\n  _.-- Welcome to Flipper Zero Command Line Interface!\r\n\r\n>: ")
+            line = b""
+            while True:
+                try:
+                    data = os.read(ours, 1)
+                except OSError:
+                    return
+                if data == b"\x03":
+                    self.heard.append("^C")
+                    os.write(ours, b"\r\n>: ")
+                elif data == b"\r":
+                    self.heard.append(line.decode())
+                    if line == b"subghz rx 433920000":
+                        os.write(ours, line + b"\r\nListening at 433920000\r\n")
+                    else:
+                        os.write(ours, line + b"\r\nhardware_model: Flipper Zero\r\n\r\n>: ")
+                    line = b""
+                elif data != b"\n":
+                    line += data
+        threading.Thread(target=run, daemon=True).start()
+        self.addCleanup(os.close, theirs)
+
+        def read(seconds):
+            return os.read(theirs, 4096) if select.select([theirs], [], [], seconds)[0] else b""
+        return read, lambda data: os.write(theirs, data)
+
+    def test_the_greeting_is_not_the_answer(self):
+        for greet in (True, False):
+            read, write = self.flipper(greet)
+            out = core._talk(read, write, core.frame_cli_command("device_info"), "device_info", 2.0)
+            self.assertEqual(out, "hardware_model: Flipper Zero")
+
+    def test_listening_is_ended(self):
+        read, write = self.flipper()
+        cmd = "subghz rx 433920000"
+        with unittest.mock.patch.object(core, "LISTENING", core.re.compile("never")):
+            out = core._talk(read, write, core.frame_cli_command(cmd), cmd, 0.5)
+        self.assertEqual(out, "Listening at 433920000")
+        self.assertEqual(self.heard, ["^C", cmd, "^C"])
+
+    def test_pasted_text_is_judged_by_its_content(self):
+        nfc = "Filetype: Flipper NFC device\nVersion: 4\nDevice type: NTAG215\nUID: 04 AA\nPage 0: 00"
+        self.assertEqual(core.detect_and_parse("old.sub", nfc).kind, "nfc")
+        self.assertEqual(core.detect_and_parse("", "REM hi\nALTSTRING x\nID 1234:5678").valid, True)
+
+    def test_ducky_tab_separator(self):
+        parsed = core.parse_ducky_script("DELAY\t250\nSTRING\thello\n")
+        self.assertTrue(parsed.valid)
+        self.assertEqual(parsed.fields["Total delay (ms)"], "250")
 
 
 if __name__ == "__main__":

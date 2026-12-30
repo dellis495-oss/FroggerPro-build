@@ -7,7 +7,7 @@
 #
 #   ryukaeru.sh / ryukaeru.bat              interactive menu (also: menu --check for previews only)
 #   ryukaeru.sh status                      what is built, staged and running right now
-#   ryukaeru.sh build android|all|release|apps   Android OTA | OTA + apps + 55 GiB image | versioned release | 16 standalone APKs
+#   ryukaeru.sh build android|all|release|apps   Android OTA | OTA + apps + 55 GiB image | versioned release | 17 standalone APKs
 #   ryukaeru.sh image                       55 GiB Linux image for slot B, reusing built Android
 #   ryukaeru.sh repartition                 first dual boot setup: make the 55 GiB Linux partition.
 #                                           ERASES THE PHONE; run "flash both --wipe" straight after
@@ -27,7 +27,7 @@
 #   --go              Do it. Needs a terminal, because it asks you to type a phrase.
 #   --clean           build android|all: delete out/ first (full rebuild, many hours).
 #   -j N              build release: parallel jobs (default: half the CPUs).
-#   --recovery NAME   build android|all|release|apps: ryu, aera (default), orangefox or lineage.
+#   --recovery NAME   build android|all|release|apps: ryu, the only recovery (kept so old commands work).
 #   --linux NAME      image, build all, repartition, flash, verify: nethunter (default) or arch.
 #   --bundle DIR      image check, repartition, flash, verify: use this slot B image, not the newest one.
 #   --wipe            flash android|both: also erase Android userdata and metadata.
@@ -60,7 +60,7 @@ ryukaeru_build_environment() {
     # nsjail creates an empty file here if the cache directory is missing.
     mkdir -p "$("$CCACHE_EXEC" -k cache_dir)" || return 1
     export RELEASE=RELEASE RELEASE_TYPE=RELEASE KAERU_RELEASE_HARDEN=true
-    export FROGGER_RECOVERY="${FROGGER_RECOVERY:-aera}" FROGGER_GAPPS=sandboxed
+    export FROGGER_RECOVERY=ryu FROGGER_GAPPS=sandboxed
     if [[ -z ${BUILD_NUMBER:-} ]]; then
         BUILD_NUMBER="kaeru.$(date -u +%Y%m%d%H%M%S)" || return 1
     fi
@@ -87,7 +87,7 @@ OWNER=$(stat -c %U "$SELF")
 ARGS=("$@")
 # Every slot B image that the bootloader checks. The root filesystem is flashed after these.
 SLOT_B=(boot init_boot dtbo vendor_boot pvmfw vbmeta recovery vbmeta_system vbmeta_vendor)
-STANDALONE_APPS_COUNT=16
+STANDALONE_APPS_COUNT=17
 # Which Linux goes on slot B. LINUX_SET stays empty until someone chooses with --linux.
 LINUX_OS=nethunter LINUX_SET=""
 RECOVERY_SET=""
@@ -206,7 +206,7 @@ interactive_menu() {
         job=()
         back=Exit
         printf '\n%s%sRyuKaeruOS%s  %s/%s  %sNothing Phone 4a Pro%s  %s(recovery=%s, %s apps)%s\n' \
-            "$C_BD" "$C_GL" "$C_RS" "$C_EM" "$C_RS" "$C_BD" "$C_RS" "$C_DIM" "${FROGGER_RECOVERY:-aera}" "$STANDALONE_APPS_COUNT" "$C_RS"
+            "$C_BD" "$C_GL" "$C_RS" "$C_EM" "$C_RS" "$C_BD" "$C_RS" "$C_DIM" "ryu" "$STANDALONE_APPS_COUNT" "$C_RS"
         if (( preview )); then printf '%sPreview only. Execution is disabled.%s\n' "$C_AM" "$C_RS"
         else printf '%sEvery action starts with a dry run. Enter cancels at the approval prompt.%s\n' "$C_DIM" "$C_RS"; fi
         menu_pick "Main menu" "Build or create a 55 GiB image" "Flash" "Clean" "Publish" "Verify or repair" "Status" "Test suite (read-only)"
@@ -306,8 +306,8 @@ while (( $# )); do
         -j)              JOBS=${2:-}; [[ $JOBS =~ ^[1-9][0-9]*$ ]] || fail "-j needs a number"; shift ;;
         --linux)         [[ ${2:-} == arch || ${2:-} == nethunter ]] || fail "--linux needs arch or nethunter"
                          LINUX_OS=$2 LINUX_SET=1; shift ;;
-        --recovery)      case ${2:-} in ryu|aera|orangefox|lineage) export FROGGER_RECOVERY=$2; RECOVERY_SET=1 ;;
-                         *) fail "--recovery needs ryu, aera, orangefox or lineage" ;; esac; shift ;;
+        --recovery)      case ${2:-} in ryu) export FROGGER_RECOVERY=$2; RECOVERY_SET=1 ;;
+                         *) fail "--recovery: Ryu Recovery (ryu) is the only recovery" ;; esac; shift ;;
         --bundle)        [[ -n ${2:-} && $2 != -* ]] || fail "--bundle needs a directory"; BUNDLE=$2; shift ;;
         -h|--help)       usage; exit 0 ;;
         -*)              fail "Unknown option: $1 (see --help)" ;;
@@ -627,7 +627,7 @@ do_status() {
     memory=$(awk '/^(MemTotal|SwapTotal)/ {s += $2} END {print int(s / 1048576)}' /proc/meminfo 2>/dev/null || echo "?")
     disk=$(df -PB1G "$TOOLS" 2>/dev/null | awk 'NR == 2 {print $4}' || echo "?")
     echo "Resources      $memory GiB memory+swap, $disk GiB free disk"
-    echo "Recovery       ${FROGGER_RECOVERY:-aera}"
+    echo "Recovery       ryu"
     echo "Standalone     ${STANDALONE_APPS_COUNT} apps"
     echo "Phone          $(phone_status_line)"
     say "Source"
@@ -694,18 +694,18 @@ do_build() {
     case "$WHAT" in
         android)
             say "Plan: build the Android user OTA (slot A) at the current source"
-            echo "Recovery: ${FROGGER_RECOVERY:-aera}"
+            echo "Recovery: ryu"
             echo "Runs: $( ((CLEAN)) && echo 'FULL_CLEAN=1 ')combined-build.sh"
             echo "Then: $OUT" ;;
         all)
             say "Plan: build the Android OTA, the standalone apps and the 55 GiB $(linux_name) slot B image"
-            echo "Recovery: ${FROGGER_RECOVERY:-aera}"
+            echo "Recovery: ryu"
             echo "Bundle: $BUILDS/RyuKaeru-FroggerPro-<run>/$LINUX_OS/"
             echo "Runs: combined-build-only.sh --$LINUX_OS --build ${clean_args[*]}"
             "$FB/combined-build-only.sh" "--$LINUX_OS" --check "${clean_args[@]}" ;;
         release)
             say "Plan: build a public release (ROM and ${STANDALONE_APPS_COUNT} apps) without uploading it"
-            echo "Recovery: ${FROGGER_RECOVERY:-aera}"
+            echo "Recovery: ryu"
             if (( ${#release_args[@]} )); then
                 echo "Uses the Android checkout's ROM and app versions without editing it."
             else
@@ -722,7 +722,7 @@ do_build() {
             fi
             say "Plan: build & sign all ${STANDALONE_APPS_COUNT} standalone Kaeru Suite APKs"
             echo "App version: $app_ver"
-            echo "Recovery:    ${FROGGER_RECOVERY:-aera}"
+            echo "Recovery:    ryu"
             echo "Runs:        build-standalone-apps.sh $app_ver --variant user --out-dir $app_out"
             echo "Then:        $app_out" ;;
     esac
@@ -735,7 +735,7 @@ do_build() {
     confirm "BUILD ${WHAT^^}"
     export RYUKAERU_MAIN="$SELF"
     ryukaeru_build_environment
-    echo "Android build number: $BUILD_NUMBER (recovery=${FROGGER_RECOVERY:-aera})"
+    echo "Android build number: $BUILD_NUMBER (recovery=ryu)"
     case "$WHAT" in
         android) FULL_CLEAN=$CLEAN gently bash "$FB/combined-build.sh" ;;
         all)     gently "$FB/combined-build-only.sh" "--$LINUX_OS" --build "${clean_args[@]}" ;;

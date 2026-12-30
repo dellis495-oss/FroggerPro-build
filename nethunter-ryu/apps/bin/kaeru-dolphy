@@ -29,7 +29,7 @@ class Window(Pages):
         self.header.pack_end(ui.icon_button("refresh-cw", "Refresh ports", self.refresh_ports))
         self.ports = []
         self.cmd_text = "device_info"
-        self.file_name = "payload.sub"
+        self.file_name = ""
         self.file_content = ""
         self._build_device()
         self._build_files()

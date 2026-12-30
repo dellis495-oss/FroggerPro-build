@@ -18,10 +18,14 @@ mkdir -p "$SP"
 cp_of() { tr ' ' '\n' < "out/soong/.intermediates/$APPS/$1/$2/android_common/kotlinc/classpath.rsp" | grep -v '^$' | grep -v 'kaeru-common.jar' | paste -sd:; }
 # 1. KaeruCommon
 CCP=$(cp_of KaeruCommon kaeru-common)
+# SKIP_COMMON=1: KaeruCommon was compiled just now, so several apps can be checked side by side.
+if [ "${SKIP_COMMON:-0}" != 1 ]; then
 rm -rf "${SP:?}/common"; mkdir -p "$SP/common"
 mapfile -t COMMON_SRC < <(find "$APPS/KaeruCommon/src" -name '*.kt')
+python3 -I "$ROOT/frogger-build/typecheck-rstub.py" "$APPS/KaeruCommon/res" org.froggerpro.common "$SP/r-common/R.java"
 # shellcheck disable=SC2086  # FLAGS holds several kotlinc options
-external/kotlinc/bin/kotlinc $FLAGS -cp "$CCP" -d "$SP/common" "${COMMON_SRC[@]}"
+external/kotlinc/bin/kotlinc $FLAGS -cp "$CCP" -d "$SP/common" "${COMMON_SRC[@]}" "$SP/r-common/R.java"
+fi
 [ "$1" = "KaeruCommon" ] && exit 0
 # 2. App
 ACP=$(cp_of "$1" "$2" | tr ':' '\n' | grep -v '/busybox/R.jar' | paste -sd:)

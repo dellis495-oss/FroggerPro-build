@@ -89,10 +89,6 @@ class KaeruGlyphCoreTests(unittest.TestCase):
             core.import_profile_json('{"version": 2, "frames": []}')
 
     def test_safe_emitter_and_cli_validation(self):
-        g = core.render_stamp("ring", 200)
-        dry = core.emit_frame_sysfs(g, dry_run=True)
-        self.assertFalse(dry["written"])
-        self.assertGreater(dry["level"], 0)
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
             (t / "operating_mode").write_text("0\n")
@@ -102,17 +98,19 @@ class KaeruGlyphCoreTests(unittest.TestCase):
             hw = core.probe_hardware(t, state)
             self.assertTrue(hw["present"])
             self.assertEqual(hw["chip"], "0x34")
-            res = core.emit_frame_sysfs(g, sysfs_dir=t, state_file=state)
-            self.assertTrue(res["written"])
-            self.assertEqual((t / "operating_mode").read_text().strip(), "1")
-            self.assertEqual(int((t / "all_white_brightness").read_text().strip()), res["level"])
-            core.emit_frame_sysfs(core.empty_grid(), sysfs_dir=t, state_file=state)
-            self.assertEqual((t / "operating_mode").read_text().strip(), "0")
-            self.assertEqual((t / "all_white_brightness").read_text().strip(), "0")
-        self.assertEqual(core.build_cli_command("on", 999), [core.DEFAULT_RYU_GLYPH, "on", "255"])
-        self.assertEqual(core.build_cli_command("pulse", 4), [core.DEFAULT_RYU_GLYPH, "pulse", "4"])
+        self.assertEqual(core.build_cli_command("on", 999), ["pkexec", core.DEFAULT_RYU_GLYPH, "on", "255"])
+        self.assertEqual(core.build_cli_command("pulse", 4), ["pkexec", core.DEFAULT_RYU_GLYPH, "pulse", "4"])
         with self.assertRaises(ValueError):
             core.build_cli_command("rm -rf /")
+
+    def test_import_of_the_android_pattern_list(self):
+        """As PostureTriggers.exportConfigJson writes it on the phone."""
+        raw = '''{ "version": 1, "grid_size": 13, "triggers": [
+            {"id": "rf", "label": "RF Silent", "enabled": false, "red_led": false},
+            {"id": "rogue_ap", "label": "Rogue AP", "enabled": true, "red_led": true} ] }'''
+        parsed = core.import_profile_json(raw)
+        self.assertFalse(parsed.triggers["rf"]["enabled"])
+        self.assertTrue(parsed.triggers["dark"]["enabled"])
 
     def test_svg_and_bin_hygiene(self):
         svg = (APPS / "icons/org.froggerpro.kaeruglyph.svg").read_text()
