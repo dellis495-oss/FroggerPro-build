@@ -8,3 +8,4 @@ network-manager wpasupplicant bluez upower rfkill iproute2 iputils-ping linux-sy
 usbutils picocom tmux curl nftables cryptsetup-bin tor procps util-linux
 e2fsprogs libinput-tools evtest ethtool xz-utils zstd
 gir1.2-vte-3.91 man-db
+yubikey-manager libfido2-1 fido2-tools libpam-u2f pcscd libccid

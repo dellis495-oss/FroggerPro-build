@@ -970,3 +970,141 @@ def to_markup(text):
         else:
             lines.append(inline(re.sub(r"^(\s*)[-*]\s+", r"\1• ", line)))
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- sandboxed offline local tools
+
+LOCAL_TOOLS = {
+    "ryu_health": "Redacted system health summary (CPU/load, memory, disk, battery, failed units).",
+    "recon_diff": "Compare a saved Wi-Fi/BLE baseline JSON against current scan records.",
+    "net_explain": "Summarize socket table counts and notable TOR/TRACKER/WAN endpoints.",
+    "voice_to_notes": "Format a voice transcript into a KaeruNotes Markdown preview (read-only).",
+}
+
+
+def run_local_tool(name, args=None):
+    """Execute a sandboxed, read-only offline local tool. Never runs a shell or writes files."""
+    if name not in LOCAL_TOOLS:
+        raise AssistantError(f"Unknown offline tool: {name}")
+    params = args if isinstance(args, dict) else {}
+
+    if name == "ryu_health":
+        report = device_report()
+        return {"tool": name, "read_only": True, "summary": report}
+
+    if name == "recon_diff":
+        import kaeru_recon_core as recon
+
+        baseline = params.get("baseline")
+        if not isinstance(baseline, dict):
+            raise AssistantError("recon_diff requires a baseline dictionary")
+        raw_aps = params.get("aps") or []
+        raw_ble = params.get("ble") or []
+        if not isinstance(raw_aps, list) or not isinstance(raw_ble, list):
+            raise AssistantError("recon_diff aps and ble must be lists")
+        aps = [
+            recon.WifiAp(
+                bssid=str(a.get("bssid") or ""),
+                ssid=str(a.get("ssid") or ""),
+                channel=int(a.get("channel") or 0),
+                freq_mhz=int(a.get("freq_mhz") or 0),
+                rssi_dbm=int(a.get("rssi_dbm") if a.get("rssi_dbm") is not None else -100),
+                security=str(a.get("security") or "OPEN"),
+                hidden=bool(a.get("hidden", False)),
+            )
+            for a in raw_aps
+            if isinstance(a, dict)
+        ]
+        ble = [
+            recon.BleDevice(
+                mac=str(b.get("mac") or b.get("address") or ""),
+                name=str(b.get("name") or ""),
+                rssi_dbm=int(b["rssi_dbm"]) if b.get("rssi_dbm") is not None else None,
+            )
+            for b in raw_ble
+            if isinstance(b, dict)
+        ]
+        try:
+            diff = recon.diff_baseline(baseline, aps, ble)
+        except ValueError as exc:
+            raise AssistantError(str(exc)) from exc
+        summary = (
+            f"Rogue APs: {len(diff.rogue_aps)}, Downgrades: {len(diff.downgrades)}, "
+            f"New hidden: {len(diff.hidden_new)}, Missing APs: {len(diff.missing_aps)}, "
+            f"New BLE: {len(diff.new_ble)}"
+        )
+        return {
+            "tool": name,
+            "read_only": True,
+            "summary": summary,
+            "diff": {
+                "rogue_aps": diff.rogue_aps,
+                "downgrades": diff.downgrades,
+                "hidden_new": diff.hidden_new,
+                "missing_aps": diff.missing_aps,
+                "known_ble": diff.known_ble,
+                "new_ble": diff.new_ble,
+            },
+        }
+
+    if name == "net_explain":
+        import kaeru_net_core as net
+
+        raw_flows = params.get("flows")
+        if raw_flows is None:
+            flows = net.read_live_proc_flows()
+        elif isinstance(raw_flows, list):
+            flows = [
+                net.NetFlow(
+                    proto=str(f.get("proto") or "tcp"),
+                    local_ip=str(f.get("local_ip") or "0.0.0.0"),
+                    local_port=int(f.get("local_port") or 0),
+                    remote_ip=str(f.get("remote_ip") or "0.0.0.0"),
+                    remote_port=int(f.get("remote_port") or 0),
+                    state=str(f.get("state") or "ESTABLISHED"),
+                    uid=int(f.get("uid") or 0),
+                    inode=int(f.get("inode") or 0),
+                    process=str(f.get("process") or ""),
+                    classification=str(f.get("classification") or net.classify_endpoint(
+                        str(f.get("remote_ip") or "0.0.0.0"),
+                        int(f.get("remote_port") or 0),
+                        str(f.get("process") or ""),
+                        int(f.get("local_port") or 0),
+                    )[0]),
+                )
+                for f in raw_flows
+                if isinstance(f, dict)
+            ]
+        else:
+            raise AssistantError("net_explain flows must be a list")
+        counts = net.summarize_counts(flows)
+        notable = [
+            f"{f.classification} {net.format_endpoint(f.remote_ip, f.remote_port)} ({f.process or f.proto})"
+            for f in flows
+            if f.classification in (net.CLASS_TOR, net.CLASS_TRACKER, net.CLASS_WAN)
+        ][:10]
+        lines = [
+            f"Total sockets: {len(flows)} · LOCAL={counts['LOCAL']} LAN={counts['LAN']} "
+            f"TOR={counts['TOR']} TRACKER={counts['TRACKER']} WAN={counts['WAN']}"
+        ]
+        if notable:
+            lines.append("Notable:")
+            lines.extend(f"- {row}" for row in notable)
+        return {"tool": name, "read_only": True, "counts": counts, "summary": "\n".join(lines)}
+
+    # voice_to_notes (read-only preview; caller decides whether to save)
+    import kaeru_notes_core as notes
+
+    transcript = str(params.get("transcript") or "").strip()
+    if not transcript:
+        raise AssistantError("voice_to_notes requires a non-empty transcript")
+    title = str(params.get("title") or "Voice Memo").strip()[:120] or "Voice Memo"
+    source = str(params.get("source") or "KaeruVoice").strip()[:40] or "KaeruVoice"
+    burn_seconds = max(0, int(params.get("burn_seconds") or 0))
+    entry = notes.build_transcript_note(title, redact(transcript), source=source, burn_seconds=burn_seconds)
+    return {
+        "tool": name,
+        "read_only": True,
+        "note": entry.to_dict(),
+        "summary": entry.body,
+    }

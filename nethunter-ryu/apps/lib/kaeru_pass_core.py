@@ -105,6 +105,9 @@ class PassEntry:
     id: str = field(default_factory=_new_id)
     created_utc: str = field(default_factory=_utc_now)
     updated_utc: str = field(default_factory=_utc_now)
+    updated_at: int = field(default_factory=lambda: int(time.time() * 1000))
+    deleted: bool = False
+    device_id: str = "linux"
 
     def to_dict(self) -> dict:
         return {
@@ -120,6 +123,9 @@ class PassEntry:
             "tags": [str(t).strip() for t in self.tags if str(t).strip()],
             "created_utc": self.created_utc,
             "updated_utc": self.updated_utc,
+            "updatedAt": int(self.updated_at),
+            "deleted": bool(self.deleted),
+            "deviceId": str(self.device_id or "linux"),
         }
 
     @classmethod
@@ -140,6 +146,9 @@ class PassEntry:
             tags=[str(t).strip() for t in tags if str(t).strip()],
             created_utc=str(data.get("created_utc") or _utc_now()),
             updated_utc=str(data.get("updated_utc") or _utc_now()),
+            updated_at=int(data.get("updatedAt") or 0),
+            deleted=bool(data.get("deleted", False)),
+            device_id=str(data.get("deviceId") or "linux"),
         )
 
 
@@ -236,7 +245,11 @@ def encrypt_vault(
     return header + ct
 
 
-def decrypt_vault(blob: bytes, passphrase: str) -> PassVault:
+def decrypt_vault(blob: bytes, passphrase: str, hmac_response: bytes | bytearray | None = None) -> PassVault:
+    if len(blob) < 4:
+        raise ValueError("Vault file is too short or truncated")
+    if blob[:4] == b"KPV2":
+        return decrypt_vault_v2(blob, passphrase, hmac_response=hmac_response)
     if len(blob) < HEADER_LEN + 16:
         raise ValueError("Vault file is too short or truncated")
     magic = blob[:4]
@@ -251,11 +264,104 @@ def decrypt_vault(blob: bytes, passphrase: str) -> PassVault:
     salt = blob[9:9 + SALT_LEN]
     nonce = blob[9 + SALT_LEN:HEADER_LEN]
     ct = blob[HEADER_LEN:]
-    key = derive_key(passphrase, salt, iterations)
+    key = bytearray(derive_key(passphrase, salt, iterations))
     try:
-        plaintext = AESGCM(key).decrypt(nonce, ct, header)
+        plaintext = AESGCM(bytes(key)).decrypt(nonce, ct, header)
     except InvalidTag as exc:
         raise ValueError("Wrong passphrase or tampered vault") from exc
+    finally:
+        for i in range(len(key)):
+            key[i] = 0
+    data = json.loads(plaintext.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Malformed vault payload")
+    return PassVault.from_dict(data)
+
+
+MAGIC_V2 = b"KPV2"
+
+
+def peek_vault_yubikey_header(blob: bytes) -> dict | None:
+    """Return the optional ``yubikey`` header block from a KPV2 vault, or None for KPV1."""
+    if len(blob) < 8 or blob[:4] != MAGIC_V2:
+        return None
+    (hdr_len,) = struct.unpack(">I", blob[4:8])
+    if hdr_len > 65536 or 8 + hdr_len > len(blob):
+        raise ValueError("Corrupted KPV2 header length")
+    meta = json.loads(blob[8 : 8 + hdr_len].decode("utf-8"))
+    yk = meta.get("yubikey") if isinstance(meta, dict) else None
+    return yk if isinstance(yk, dict) else None
+
+
+def encrypt_vault_yubikey(
+    vault: PassVault,
+    passphrase: str,
+    yubikey_header,
+    hmac_response: bytes | bytearray,
+    iterations: int = DEFAULT_ITERATIONS,
+    salt: bytes | None = None,
+    nonce: bytes | None = None,
+) -> bytes:
+    """Encrypt a vault using Contract #27 YubiKey composite KDF inside a KPV2 envelope."""
+    import kaeru_yubikey as yk
+
+    yk_dict = yubikey_header.to_dict() if hasattr(yubikey_header, "to_dict") else dict(yubikey_header)
+    hdr = yk.YubiKeyHeader.from_dict(yk_dict)
+    use_salt = salt if salt is not None else os.urandom(SALT_LEN)
+    use_nonce = nonce if nonce is not None else os.urandom(NONCE_LEN)
+    if len(use_salt) != SALT_LEN or len(use_nonce) != NONCE_LEN:
+        raise ValueError("Invalid salt or nonce length")
+    meta = {
+        "version": 2,
+        "iterations": int(iterations),
+        "salt": base64.b64encode(use_salt).decode("ascii"),
+        "nonce": base64.b64encode(use_nonce).decode("ascii"),
+        "yubikey": hdr.to_dict(),
+    }
+    meta_bytes = json.dumps(meta, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    aad = MAGIC_V2 + struct.pack(">I", len(meta_bytes)) + meta_bytes
+    key_buf = bytearray(yk.derive_composite_key(passphrase, use_salt, iterations, hmac_response=hmac_response, mode=hdr.mode))
+    try:
+        plaintext = json.dumps(vault.to_dict(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ct = AESGCM(bytes(key_buf)).encrypt(use_nonce, plaintext, aad)
+    finally:
+        yk.zeroize(key_buf)
+    return aad + ct
+
+
+def decrypt_vault_v2(blob: bytes, passphrase: str, hmac_response: bytes | bytearray | None = None) -> PassVault:
+    import kaeru_yubikey as yk
+
+    if len(blob) < 8 + 16 or blob[:4] != MAGIC_V2:
+        raise ValueError("Invalid KPV2 KaeruPass vault")
+    (hdr_len,) = struct.unpack(">I", blob[4:8])
+    if hdr_len > 65536 or 8 + hdr_len + 16 > len(blob):
+        raise ValueError("Truncated KPV2 vault header")
+    aad = blob[: 8 + hdr_len]
+    ct = blob[8 + hdr_len :]
+    meta = json.loads(blob[8 : 8 + hdr_len].decode("utf-8"))
+    if not isinstance(meta, dict):
+        raise ValueError("Malformed KPV2 header")
+    iterations = int(meta.get("iterations") or 0)
+    if iterations < MIN_ITERATIONS or iterations > 10_000_000:
+        raise ValueError(f"Unsafe PBKDF2 iteration count: {iterations}")
+    salt = base64.b64decode(meta["salt"])
+    nonce = base64.b64decode(meta["nonce"])
+    yk_raw = meta.get("yubikey")
+    if yk_raw is not None:
+        hdr = yk.YubiKeyHeader.from_dict(yk_raw)
+        if hmac_response is None:
+            raise ValueError("YubiKey response required to unlock this vault")
+        mode = hdr.mode
+    else:
+        mode = "hmac-sha1-composite"
+    key_buf = bytearray(yk.derive_composite_key(passphrase, salt, iterations, hmac_response=hmac_response, mode=mode))
+    try:
+        plaintext = AESGCM(bytes(key_buf)).decrypt(nonce, ct, aad)
+    except InvalidTag as exc:
+        raise ValueError("Wrong passphrase, wrong YubiKey, or tampered vault") from exc
+    finally:
+        yk.zeroize(key_buf)
     data = json.loads(plaintext.decode("utf-8"))
     if not isinstance(data, dict):
         raise ValueError("Malformed vault payload")

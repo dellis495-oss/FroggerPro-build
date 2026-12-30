@@ -117,3 +117,9 @@ python-cryptography
 python-numpy
 qrencode
 zxing-cpp
+# YubiKey / FIDO2 / Smartcard hardware authentication
+yubikey-manager
+libfido2
+pam-u2f
+pcsclite
+ccid

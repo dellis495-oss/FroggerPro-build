@@ -345,11 +345,63 @@ ask_passphrase() {
     done
 }
 
+# --- YubiKey optional hardware unlock (fail-closed; passphrase fallback always kept) ------
+
+yubikey_present() {
+    for _ykv in "${SYS_USB:-/sys/bus/usb/devices}"/*/idVendor; do
+        [ -r "$_ykv" ] || continue
+        [ "$(tr -d ' \t\r\n' < "$_ykv" 2>/dev/null || :)" = "1050" ] && return 0
+    done
+    return 1
+}
+
+# Tries optional enrolled HMAC-SHA1 challenge-response (or FIDO2) unlock when a YubiKey is present
+# AND the matching helper + config exist. Never removes or bypasses the unl0kr passphrase fallback.
+try_yubikey_unlock() {
+    _yk_conf="${YUBIKEY_CONF:-/ryu/yubikey.conf}"
+    [ -f "$_yk_conf" ] && [ ! -L "$_yk_conf" ] || return 1
+    yubikey_present || return 1
+    _yk_slot= _yk_chal= _yk_mode=
+    while IFS='=' read -r _yk_k _yk_v || [ -n "$_yk_k" ]; do
+        case "$_yk_k" in
+            SLOT) case "$_yk_v" in 1|2) _yk_slot="$_yk_v" ;; esac ;;
+            CHALLENGE_HEX)
+                case "$_yk_v" in
+                    *[!0-9a-fA-F]*) ;;
+                    *) [ "${#_yk_v}" -eq 64 ] && _yk_chal="$_yk_v" ;;
+                esac
+                ;;
+            MODE) case "$_yk_v" in hmac-sha1-only|hmac-sha1-composite) _yk_mode="$_yk_v" ;; esac ;;
+        esac
+    done < "$_yk_conf"
+    [ -n "$_yk_slot" ] && [ -n "$_yk_chal" ] || return 1
+    if [ "$_yk_mode" = "hmac-sha1-only" ] && command -v "${YKCHALRESP:-ykchalresp}" >/dev/null 2>&1; then
+        ui_show "Touch your YubiKey to unlock Linux..."
+        P=$("${YKCHALRESP:-ykchalresp}" "-$_yk_slot" -x "$_yk_chal" 2>/dev/null | tr -d ' \t\r\n') || { P=; return 1; }
+        case "$P" in
+            *[!0-9a-fA-F]*) P=; return 1 ;;
+        esac
+        [ "${#P}" -eq 40 ] || { P=; return 1; }
+        if try_passphrase "$1"; then
+            log "unlocked via YubiKey challenge-response"
+            return 0
+        fi
+        P=
+        log "YubiKey unlock did not match; falling back to passphrase"
+        return 1
+    fi
+    return 1
+}
+
 open_root() {
     state=$(root_state "$1")
     log "root is $state"
     case $state in
-        luks) ask_passphrase "$1" "Enter your Linux passphrase." || return 1 ;;
+        luks)
+            if ! try_yubikey_unlock "$1"; then
+                ask_passphrase "$1" "Enter your Linux passphrase." || return 1
+            fi
+            ;;
         encrypting)
             ask_passphrase "$1" "Encryption was interrupted. Enter your Linux passphrase to finish it. Connect the charger." || return 1
             recover "$1" && reencrypt --resume-only "$1" || return 1 ;;

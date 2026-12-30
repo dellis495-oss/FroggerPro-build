@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Reads, checks and makes QR codes offline. The rules follow KaeruQR on Android (QrPayloadParser.kt)."""
 from dataclasses import dataclass, field
+import base64
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -79,7 +82,8 @@ def parse(raw, form="QRCode"):
     upper = text.upper()
     if not text:
         return Payload(raw, "Text", "Empty code", "There is no text in it")
-    for starts, reader in ((("WIFI:",), _wifi), (("OTPAUTH://",), _otp), (("BEGIN:VCARD",), _vcard), (("MECARD:",), _mecard),
+    for starts, reader in ((("WIFI:",), _wifi), (("OTPAUTH://",), _otp), (("RYU-LUKS-RECOVERY://",), _luks_recovery),
+                           (("BEGIN:VCARD",), _vcard), (("MECARD:",), _mecard),
                            (("BEGIN:VEVENT", "BEGIN:VCALENDAR"), _event), (("HTTP://", "HTTPS://"), _url),
                            (("MAILTO:", "MATMSG:"), _email), (("TEL:",), _phone), (("SMSTO:", "SMS:"), _sms), (("GEO:",), _geo),
                            (("BITCOIN:", "ETHEREUM:", "MONERO:", "LIGHTNING:"), _crypto)):
@@ -139,6 +143,77 @@ def _wifi(raw):
         fields.append(("Hidden", "Yes", False))
     return Payload(raw, "Wi-Fi network", name or "Wi-Fi network", f"Security: {security}", fields, warnings,
                    CAUTION if warnings else SAFE, wifi={"ssid": name, "password": password, "security": security, "hidden": hidden})
+
+
+def _luks_recovery_crc(target: str, slot: int, key_b32: str) -> str:
+    return hashlib.sha256(f"{target}:{slot}:{key_b32}".encode("ascii")).hexdigest()[:8]
+
+
+def format_luks_recovery_uri(target: str, slot: int, key_bytes: bytes) -> str:
+    """Encode an offline LUKS2 recovery QR URI (Contract #27)."""
+    if target not in ("ryu-root", "ryu-shared"):
+        raise QrError("Recovery target must be ryu-root or ryu-shared")
+    if not isinstance(slot, int) or isinstance(slot, bool) or slot < 0 or slot > 31:
+        raise QrError("Recovery slot must be an integer between 0 and 31")
+    if not key_bytes or len(key_bytes) > 512:
+        raise QrError("Recovery key length is invalid")
+    key_b32 = base64.b32encode(key_bytes).decode("ascii").rstrip("=")
+    crc = _luks_recovery_crc(target, slot, key_b32)
+    return f"ryu-luks-recovery://v1?target={target}&slot={slot}&key={key_b32}&crc={crc}"
+
+
+def parse_luks_recovery_uri(uri: str) -> dict:
+    """Parse and CRC-verify an offline LUKS2 recovery QR URI (Contract #27)."""
+    raw = (uri or "").strip()
+    parts = urlsplit(raw)
+    if parts.scheme.lower() != "ryu-luks-recovery" or parts.netloc.lower() != "v1":
+        raise QrError("Expected ryu-luks-recovery://v1?... URI")
+    got = query_of(parts.query)
+    target = got.get("target", "").strip()
+    slot_s = got.get("slot", "").strip()
+    key_b32 = got.get("key", "").strip().upper()
+    crc = got.get("crc", "").strip().lower()
+    if target not in ("ryu-root", "ryu-shared"):
+        raise QrError("Invalid recovery target")
+    if not slot_s.isdigit() or not 0 <= int(slot_s) <= 31:
+        raise QrError("Invalid recovery keyslot")
+    slot = int(slot_s)
+    if not key_b32 or not re.fullmatch(r"[A-Z2-7]+", key_b32):
+        raise QrError("Invalid base32 recovery key")
+    if not re.fullmatch(r"[0-9a-f]{8}", crc):
+        raise QrError("Invalid recovery CRC format")
+    expected_crc = _luks_recovery_crc(target, slot, key_b32)
+    if not hmac.compare_digest(crc, expected_crc):
+        raise QrError("Recovery QR CRC check failed — code may be damaged or altered")
+    pad = "=" * ((-len(key_b32)) % 8)
+    try:
+        key_bytes = base64.b32decode(key_b32 + pad, casefold=False)
+    except Exception as exc:
+        raise QrError("Invalid base32 recovery key") from exc
+    return {"target": target, "slot": slot, "key_b32": key_b32, "key_bytes": key_bytes, "crc": crc, "sensitive": True}
+
+
+def _luks_recovery(raw):
+    try:
+        info = parse_luks_recovery_uri(raw)
+    except QrError as exc:
+        return Payload(raw, "LUKS2 recovery", "Invalid recovery QR", str(exc),
+                       [("Recovery data", raw, True)], [str(exc)], HIGH)
+    fields = [
+        ("Target", info["target"], False),
+        ("Keyslot", str(info["slot"]), False),
+        ("CRC", info["crc"], False),
+        ("Recovery key", info["key_b32"], True),
+    ]
+    return Payload(
+        raw,
+        "LUKS2 recovery",
+        f"LUKS2 recovery · {info['target']} slot {info['slot']}",
+        "Sensitive recovery key — hidden from history",
+        fields,
+        ["Contains an offline disk recovery key. Never save to plaintext history or screenshots."],
+        HIGH,
+    )
 
 
 def _otp(raw):

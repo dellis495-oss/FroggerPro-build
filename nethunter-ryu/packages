@@ -22,3 +22,4 @@ gnome-calls chatty alsa-ucm-conf alsa-utils pipewire-pulse wireplumber python3-d
 python3-cryptography llama.cpp-tools shared-mime-info
 ffmpeg pulseaudio-utils qrencode python3-zxing-cpp python3-numpy
 android-libbase android-libcutils android-liblog libtinyalsa2
+yubikey-manager libfido2-1 fido2-tools libpam-u2f pcscd libccid
