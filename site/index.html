@@ -13,7 +13,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="canonical" href="https://reapingonline.org/">
   <link rel="icon" type="image/png" href="/assets/kaeru-emblem-512.png">
-  <link rel="stylesheet" href="/assets/style.css?v=1010">
+  <link rel="stylesheet" href="/assets/style.css?v=1011">
 </head>
 <body>
   <header>
@@ -79,8 +79,100 @@
         <figcaption><strong>Boot animation.</strong> A new samurai sword sequence when Android starts.</figcaption>
       </figure>
       <figure class="shot">
-        <img src="/assets/screens/ryu-recovery.jpg" width="720" height="1600" loading="lazy" alt="Ryu Recovery home screen with buttons to start Android or Ryu Arch">
-        <figcaption><strong>Ryu Recovery.</strong> Our own recovery starts, installs and erases both systems. Design preview.</figcaption>
+        <img src="/assets/screens/recovery-home-1010.jpg" width="720" height="1600" loading="lazy" alt="Ryu Recovery home screen with buttons to start Android or Ryu Arch, install, wipe, rescue, tools and advanced">
+        <figcaption><strong>Ryu Recovery.</strong> Our own recovery replaces AERA. <a href="#recovery">See why</a>.</figcaption>
+      </figure>
+    </div>
+
+    <h2 id="recovery">AERA Recovery Is Out. Ryu Recovery Is In.</h2>
+    <p class="lead mb-md">
+      From 1.0.10, AERA is no longer part of Ryū KaeruOS. It was too unreliable on this phone, and we were not
+      happy with the quality of its code. We wrote our own recovery screens on top of LineageOS recovery instead.
+    </p>
+    <div class="card card-accent">
+      <h3>What went wrong with AERA on our phone</h3>
+      <ul>
+        <li>It crashed and restarted in a loop, with no picture and no touch. Its graphics code failed with this phone's driver, so we had to patch it and turn that part off.</li>
+        <li>Touch sometimes did not work, because it looked for the touchscreen before loading the driver for it.</li>
+        <li>When Android asked it to erase the phone, it asked for the PIN and then kept photos and downloads.</li>
+      </ul>
+    </div>
+    <div class="shots shots-4 mt-sm">
+      <figure class="shot">
+        <img src="/assets/screens/recovery-wipe-1010.jpg" width="720" height="1600" loading="lazy" alt="Wipe screen with Android, Ryu Arch or Both, and a slider to confirm">
+        <figcaption><strong>Clear wipes.</strong> It says what goes and what stays. Nothing happens until you slide.</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="/assets/screens/recovery-stopped-1010.jpg" width="720" height="1600" loading="lazy" alt="Update stopped screen: this update would overwrite Ryu Arch, nothing was changed">
+        <figcaption><strong>Protects Linux.</strong> It stops an update that would overwrite your Linux system.</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="/assets/screens/recovery-install-1010.jpg" width="720" height="1600" loading="lazy" alt="Installing update screen at 64 percent">
+        <figcaption><strong>Installs.</strong> Shows each step and checks the signature.</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="/assets/screens/recovery-terminal-1010.jpg" width="720" height="1600" loading="lazy" alt="Recovery terminal with a full on-screen keyboard">
+        <figcaption><strong>Terminal.</strong> With a full keyboard on the screen.</figcaption>
+      </figure>
+    </div>
+    <p>
+      Pictures drawn on a PC by the recovery's own code, with example text. The recovery starts and its menus work on
+      our phone. Installing the ROM over USB through it is <strong>not confirmed on a phone yet</strong>, so back up first.
+    </p>
+
+    <h2 id="new-apps">New Kaeru Apps</h2>
+    <p class="lead mb-md">
+      Pass, Notes, Net, Drop, Voice and SDR are new on Android and Linux. Glyph is new on Linux.
+    </p>
+    <div class="shots">
+      <figure class="shot">
+        <img src="/assets/screens/app-pass-1010.jpg" width="720" height="1285" loading="lazy" alt="Kaeru Pass showing two example login codes">
+        <figcaption><strong>Pass.</strong> Encrypted passwords and login codes. The clipboard clears itself.</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="/assets/screens/app-notes-1010.jpg" width="720" height="1440" loading="lazy" alt="Kaeru Notes showing four example notes">
+        <figcaption><strong>Notes.</strong> Encrypted notes, with templates and notes that delete themselves.</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="/assets/screens/app-drop-1010.jpg" width="720" height="1440" loading="lazy" alt="Kaeru Drop screen for sending a file to another device">
+        <figcaption><strong>Drop.</strong> Encrypted file sending between your devices, with no cloud.</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="/assets/screens/app-voice-1010.jpg" width="720" height="1440" loading="lazy" alt="Kaeru Voice asking for a new passphrase">
+        <figcaption><strong>Voice.</strong> Encrypted voice memos that stay on the phone.</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="/assets/screens/app-sdr-1010.jpg" width="720" height="1375" loading="lazy" alt="Kaeru SDR showing its built-in demo signal">
+        <figcaption><strong>SDR.</strong> Radio spectrum from an RTL-SDR stick. This picture shows the demo signal.</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="/assets/screens/app-glyph-1010.jpg" width="720" height="1002" loading="lazy" alt="Kaeru Glyph editor with a ring drawn on the light matrix">
+        <figcaption><strong>Glyph.</strong> Draw patterns for the lights on the back.</figcaption>
+      </figure>
+    </div>
+    <p>Pictures show the Linux apps on a PC, with example data.</p>
+
+    <h2 id="wallpapers">New Wallpapers</h2>
+    <div class="shots shots-5">
+      <figure class="shot">
+        <img src="/assets/screens/wall-ronin-rain-1010.jpg" width="540" height="1200" loading="lazy" alt="Frog ronin with a parrot and katana in dark mountain rain">
+        <figcaption><strong>Ronin Rain</strong></figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="/assets/screens/wall-samurai-home-1010.jpg" width="540" height="1200" loading="lazy" alt="Frog samurai with a glowing dragon tattoo in the rain">
+        <figcaption><strong>Samurai</strong></figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="/assets/screens/wall-dragon-home-1010.jpg" width="540" height="1200" loading="lazy" alt="Glowing green dragon around a frog">
+        <figcaption><strong>Dragon</strong></figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="/assets/screens/wall-dragon-obsidian-1010.jpg" width="540" height="1200" loading="lazy" alt="Glowing green dragon around a frog, above the name Ryū KaeruOS">
+        <figcaption><strong>Dragon with name</strong></figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="/assets/screens/wall-tactical-blade-1010.jpg" width="540" height="1200" loading="lazy" alt="Thin glowing green sword on black">
+        <figcaption><strong>Blade</strong></figcaption>
       </figure>
     </div>
 

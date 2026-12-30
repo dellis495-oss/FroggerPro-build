@@ -12,7 +12,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="canonical" href="https://reapingonline.org/downloads">
   <link rel="icon" type="image/png" href="/assets/kaeru-emblem-512.png">
-  <link rel="stylesheet" href="/assets/style.css?v=1010">
+  <link rel="stylesheet" href="/assets/style.css?v=1011">
 </head>
 <body>
   <header>
@@ -508,7 +508,7 @@ fastboot flash dtbo dtbo.img</code></pre></li>
         <ol>
           <li>Reboot to recovery: <code>adb reboot recovery</code></li>
           <li>In Ryu Recovery, choose <strong>Install</strong>, then <strong>Over USB, from a PC</strong>.
-            If your phone still has the old AERA recovery, start <strong>ADB Sideload</strong> there; this update replaces it.</li>
+            If your phone still has the old AERA recovery, start <strong>ADB Sideload</strong> there; this update replaces it. <a href="/#recovery">Why we removed AERA</a>.</li>
           <li>Sideload the ROM zip: <code>adb sideload RyuKaeruOS-1.0.10-20261230-FroggerPro.zip</code></li>
         </ol>
         <p>Your data and chroots (Kali, BlackArch, Alpine &amp; Parrot under <code>/data/local/chroots</code>) are preserved across sideload upgrades. For clean wipes, back up and restore all four images with <code>frogger-build/preserve-chroots.sh</code>.</p>
