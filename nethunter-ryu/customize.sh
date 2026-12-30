@@ -475,7 +475,7 @@ done
 systemctl --root="$r" enable phosh.service seatd.service NetworkManager.service systemd-resolved.service \
     bluetooth.service msm-firmware-loader.service msm-firmware-loader-unpack.service \
     froggerpro-wifi.service ryu-adsp.service kali-full-tools.service
-(( PLAIN )) || systemctl --root="$r" enable ryu-ids.timer ryu-posture.service ryu-shared-shutdown.service ryu-glyph.service
+(( PLAIN )) || systemctl --root="$r" enable ryu-ids.timer ryu-posture.service ryu-shared-shutdown.service ryu-glyph.service ryu-boot-intent.service ryu-buttond.service
 # Hardware kits. ryu-mobile-data itself stays off; the watcher runs it when Mobile Data is on in Settings.
 # A public image must not guess a carrier, so only a private one gets this last-resort APN.
 (( PUBLIC )) || printf 'RYU_APN_FALLBACK=wholesale\n' > "$r/etc/default/ryu-mobile-data"

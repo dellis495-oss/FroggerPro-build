@@ -351,6 +351,12 @@ for img in boot init_boot vendor_boot dtbo pvmfw recovery vbmeta vbmeta_system v
 done
 (cd "$candidate" && "$avb" verify_image --image vbmeta.img --follow_chain_partitions &&
     sha256sum *.img $( [[ $layout == ryu_linux ]] && echo ryu_linux.simg ) > SHA256SUMS && sha256sum -c SHA256SUMS)
+if [[ $layout == ryu_linux && -f $FB/check-ryu-recovery.py ]]; then
+    python3 -I "$FB/check-ryu-recovery.py" "$candidate/recovery.img" \
+        --out "$ROM_OUT" --boot "$ROM_OUT/boot.img" \
+        --vendor-boot "$ROM_OUT/vendor_boot.img" --vendor-boot "$candidate/vendor_boot.img" ||
+        fail "Ryu Recovery check failed against $distro vendor_boot"
+fi
 if [[ $distro == arch ]]; then
     printf 'Ryu Arch · FroggerPro\nArch Linux ARM · Plasma Mobile\nKernel %s\n' "$KVER" > "$candidate/PRODUCT.txt"
 elif [[ $distro == nethunter ]]; then

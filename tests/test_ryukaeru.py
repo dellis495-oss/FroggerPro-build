@@ -997,6 +997,18 @@ esac
         go = self.run_it("flash", "recovery", "--bundle", str(ok_b), "--go", answer="y")
         self.assertEqual(go.returncode, 0, go.stdout)
         self.assertEqual(self.writes(), [f"fastboot flash recovery_a {self.out}/recovery.img"])
+        # Failing check-ryu-recovery.py stops before writing anything.
+        checker = self.fb / "check-ryu-recovery.py"
+        checker.write_text("import sys\nprint('FAIL fake check error')\nsys.exit(1)\n")
+        bad_chk = self.run_it("flash", "recovery", "--bundle", str(ok_b), "--go", answer="y")
+        self.assertNotEqual(bad_chk.returncode, 0)
+        self.assertIn("Ryu Recovery check failed", bad_chk.stdout)
+        self.assertEqual(self.writes(), [f"fastboot flash recovery_a {self.out}/recovery.img"])
+        # Passing check-ryu-recovery.py allows flash recovery to proceed.
+        checker.write_text("import sys\nprint('OK')\nsys.exit(0)\n")
+        ok_chk = self.run_it("flash", "recovery", "--bundle", str(ok_b), "--go", answer="y")
+        self.assertEqual(ok_chk.returncode, 0, ok_chk.stdout)
+        self.assertEqual(len(self.writes()), 2)
 
     def test_publish_site_guards_and_wrangler(self):
         self.assertNotEqual(self.run_it("publish", "site").returncode, 0)

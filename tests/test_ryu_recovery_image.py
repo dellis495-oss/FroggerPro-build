@@ -219,6 +219,17 @@ def test_changed_after_signing(phone, keys):
     assert check.problems(rec, boot, phone, [vendor_boot(phone, "android")])
 
 
+def test_missing_inputs_report_clean_failures(tmp_path):
+    rec = tmp_path / "recovery.img"
+    boot = tmp_path / "boot.img"
+    out = tmp_path / "out"
+    rec.write_bytes(b"rec")
+    found = check.problems(rec, boot, out, [])
+    assert any("boot image missing" in p for p in found)
+    assert any("system build.prop missing" in p for p in found)
+    assert any("vendor build.prop missing" in p for p in found)
+
+
 def test_policy_rights():
     """The real policy question, on a policy small enough to read."""
     cil = "(allow recovery sysfs (file (read open)))\n(typeattributeset disks (userdata misc))\n(allow recovery disks (blk_file (write)))\n"

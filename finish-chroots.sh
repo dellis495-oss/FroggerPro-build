@@ -172,6 +172,10 @@ step_recovery() {
     local img=$OUT/recovery.img
     [ -f "$img" ] || die "no $img"
     is_ryu "$img" || die "$img is not Ryu Recovery; rebuild first"
+    if [ -f "$FB/check-ryu-recovery.py" ]; then
+        python3 -I "$FB/check-ryu-recovery.py" "$img" --out "$OUT" --boot "$OUT/boot.img" --vendor-boot "$OUT/vendor_boot.img" \
+            || die "Ryu Recovery check failed ($img); fix the reported issues before flashing"
+    fi
     say "Rebooting to the bootloader"
     if [ "$(adb get-state 2>/dev/null)" = device ]; then adb reboot bootloader; fi
     echo "Waiting for fastboot (from Lineage recovery: Advanced -> Reboot to bootloader)..."

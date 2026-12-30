@@ -21,6 +21,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT="$ROOT/out/target/product/FroggerPro"
 FB="$(command -v fastboot || echo "$ROOT/out/host/linux-x86/bin/fastboot")"
 ADB="$(command -v adb || echo "$ROOT/out/host/linux-x86/bin/adb")"
@@ -168,7 +169,7 @@ shopt -u nullglob
 # metadata key and Android can never unlock /data again (INVALID_KEY_BLOB -33; 2026-11-20).
 [ -s "$RT/prop.default" ] || fail "no prop.default in recovery.img ramdisk"
 python3 -I - "$RT/prop.default" "$OUT/system/build.prop" "$OUT/vendor/build.prop" <<'PY' \
-    || fail "recovery reports a newer Android version/patch than the ROM: booting it would break /data encryption keys. Rebuild recovery.img (bootimg.mk pins prebuilt recovery props via recovery/kaeru-recovery-props.py; for a self-built AERA fix PLATFORM_VERSION / *_SECURITY_PATCH in android_device_nothing_froggerpro-AERA/BoardConfig.mk)"
+    || fail "recovery reports a newer Android version/patch than the ROM: booting it would break /data encryption keys. Rebuild recovery.img (check recovery/kaeru-recovery-props.py and BoardConfig.mk PLATFORM_VERSION / *_SECURITY_PATCH)"
 import re, sys
 def props(p):
     d = {}
@@ -193,6 +194,12 @@ for key, rom, conv in checks:
 sys.exit(bad)
 PY
 ok "recovery version/patch levels do not exceed the ROM's (KeyMint-safe)"
+
+if [ -f "$SCRIPT_DIR/check-ryu-recovery.py" ]; then
+    python3 -I "$SCRIPT_DIR/check-ryu-recovery.py" "$OUT/recovery.img" --out "$OUT" --boot "$OUT/boot.img" --vendor-boot "$OUT/vendor_boot.img" \
+        || fail "Ryu Recovery check failed ($OUT/recovery.img); fix the reported issues before flashing"
+    ok "Ryu Recovery image check passed"
+fi
 
 IC=$(find "$OUT/vendor_dlkm/lib/modules" -name icnss2.ko | head -1)
 [ -n "$IC" ] && ! strings "$IC" | grep >/dev/null 'ASSERT at line' \

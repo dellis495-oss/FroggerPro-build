@@ -855,6 +855,12 @@ flash_recovery() {
     else
         echo "NOT checked: no slot B image here to compare the rollback index with."
     fi
+    if [[ -f $FB/check-ryu-recovery.py ]]; then
+        local check_args=("$OUT/recovery.img" --out "$OUT" --boot "$OUT/boot.img" --vendor-boot "$OUT/vendor_boot.img")
+        [[ -n $BUNDLE && -f $BUNDLE/vendor_boot.img ]] && check_args+=(--vendor-boot "$BUNDLE/vendor_boot.img")
+        python3 -I "$FB/check-ryu-recovery.py" "${check_args[@]}" ||
+            fail "Ryu Recovery check failed ($OUT/recovery.img). Fix the reported issues before flashing."
+    fi
     dry_run_end
     hold_phone_lock
     require_phone_idle

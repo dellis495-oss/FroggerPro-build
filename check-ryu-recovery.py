@@ -129,6 +129,17 @@ def policy_allows(policy, *needs):
 
 def problems(rec, boot, out, vendor_boots):
     bad = []
+    rec, boot, out = Path(rec), Path(boot), Path(out)
+    for label, path in (
+        ("recovery image", rec),
+        ("boot image", boot),
+        ("system build.prop", out / "system/build.prop"),
+        ("vendor build.prop", out / "vendor/build.prop"),
+    ):
+        if not path.is_file():
+            bad.append(f"{label} missing: {path}")
+    if bad:
+        return bad
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp)
         # Signature, size and rollback index.
