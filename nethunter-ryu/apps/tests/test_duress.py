@@ -171,7 +171,7 @@ def test_update_dual_slot_preserves_sibling_byte_for_byte():
 
     # Overflow fails closed
     with pytest.raises(ValueError, match="capacity"):
-        duress.update_dual_slot(updated, b"KPV2", 0, duress.ROLE_PRIMARY, b"X" * 5000, "real-pw-1234")
+        duress.update_dual_slot(updated, b"KPV2", 0, duress.ROLE_PRIMARY, b"X" * 70_000, "real-pw-1234")
 
 
 def test_open_attempts_all_slots_no_early_exit(monkeypatch):

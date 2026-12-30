@@ -1022,18 +1022,36 @@ def generate_killswitch_rules(
     return _gen_iptables_killswitch(key, wg_interface or None, tor_uid, allow_lan)
 
 
+_KS_LAN = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+# wg-quick marks WireGuard's own encrypted packets with this, so they may leave outside the tunnel.
+_WG_NFT_MARK = "meta mark 0xca6c"
+_WG_IPT_MARK = "0xca6c"
+_KS_TOR_NOTE = "# Tor must run as uid {uid}. Change that number if yours is different, or nothing gets out."
+
+
 def _gen_nft_killswitch(profile: str, wg_iface: str | None, tor_uid: int | None, allow_lan: bool) -> str:
-    lines = [
-        f"# KaeruNet OpSec killswitch ({profile}) — generated offline",
+    airgap = profile == PROFILE_AIRGAP_HARDENED
+    lan = "{ " + ", ".join(_KS_LAN) + " }"
+    nd = "icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept"
+    uid = 9001 if tor_uid is None else int(tor_uid)
+    lines = [f"# KaeruNet OpSec killswitch ({profile}) — generated offline"]
+    if profile == PROFILE_TOR_STRICT:
+        lines.append(_KS_TOR_NOTE.format(uid=uid))
+    lines += [
+        "# Undo: nft delete table inet kaeru_killswitch",
+        "add table inet kaeru_killswitch",
+        "delete table inet kaeru_killswitch",
         "table inet kaeru_killswitch {",
         "    chain input {",
         "        type filter hook input priority 0; policy drop;",
         "        iifname \"lo\" accept",
     ]
-    if profile != PROFILE_AIRGAP_HARDENED:
+    if not airgap:
         lines.append("        ct state established,related accept")
-    if allow_lan and profile != PROFILE_AIRGAP_HARDENED:
-        lines.append("        ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept")
+        if profile != PROFILE_TOR_STRICT:
+            lines.append(f"        {nd}")
+        if allow_lan:
+            lines.append(f"        ip saddr {lan} accept")
     lines += [
         "        counter drop",
         "    }",
@@ -1042,120 +1060,84 @@ def _gen_nft_killswitch(profile: str, wg_iface: str | None, tor_uid: int | None,
         "        counter drop",
         "    }",
         "    chain output {",
+        f"        type filter hook output priority 0; policy {'accept' if profile == PROFILE_NORMAL else 'drop'};",
+        "        oifname \"lo\" accept",
     ]
     if profile == PROFILE_NORMAL:
-        lines += [
-            "        type filter hook output priority 0; policy accept;",
-            "        oifname \"lo\" accept",
-        ]
         if wg_iface:
             lines.append(f"        # Advisory WireGuard interface: {wg_iface}")
     elif profile == PROFILE_STEALTH:
-        lines += [
-            "        type filter hook output priority 0; policy drop;",
-            "        oifname \"lo\" accept",
-            "        ct state established,related accept",
-            "        udp dport 53 counter reject comment \"block plaintext DNS leak\"",
-            "        tcp dport 53 counter reject comment \"block plaintext DNS leak\"",
-        ]
         if wg_iface:
             lines.append(f"        oifname \"{wg_iface}\" accept comment \"allow WireGuard tunnel\"")
-        else:
+            lines.append(f"        meta l4proto udp {_WG_NFT_MARK} accept comment \"WireGuard's own packets\"")
+        lines.append("        udp dport 53 counter reject comment \"block plaintext DNS leak\"")
+        lines.append("        tcp dport 53 counter reject comment \"block plaintext DNS leak\"")
+        if not wg_iface:
             lines.append("        tcp dport 853 accept comment \"allow DNS-over-TLS\"")
             lines.append("        tcp dport 443 accept comment \"allow HTTPS\"")
+        lines.append(f"        {nd}")
         if allow_lan:
-            lines.append("        ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept")
+            lines.append(f"        ip daddr {lan} accept")
         lines.append("        counter drop")
     elif profile == PROFILE_TOR_STRICT:
-        uid = 9001 if tor_uid is None else int(tor_uid)
-        lines += [
-            "        type filter hook output priority 0; policy drop;",
-            "        oifname \"lo\" accept",
-            "        ct state established,related accept",
-            f"        meta skuid {uid} accept comment \"allow Tor daemon egress\"",
-            "        tcp dport { 9040, 9050 } ip daddr 127.0.0.1 accept",
-            "        udp dport 9053 ip daddr 127.0.0.1 accept",
-        ]
+        lines.append(f"        meta skuid {uid} accept comment \"allow Tor daemon egress\"")
         if allow_lan:
-            lines.append("        ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept")
+            lines.append(f"        ip daddr {lan} accept")
         lines.append("        counter reject comment \"drop all non-Tor egress\"")
     else:  # PROFILE_AIRGAP_HARDENED
-        lines += [
-            "        type filter hook output priority 0; policy drop;",
-            "        oifname \"lo\" accept",
-            "        counter drop comment \"airgap loopback only\"",
-        ]
-    lines += [
-        "    }",
-        "}",
-    ]
+        lines.append("        counter drop comment \"airgap loopback only\"")
+    lines += ["    }", "}"]
     return "\n".join(lines) + "\n"
 
 
 def _gen_iptables_killswitch(profile: str, wg_iface: str | None, tor_uid: int | None, allow_lan: bool) -> str:
-    lines = [
-        f"# KaeruNet OpSec killswitch ({profile}) — iptables/ip6tables",
-        "iptables -w -F OUTPUT",
-        "ip6tables -w -F OUTPUT",
-        "iptables -w -P INPUT DROP",
-        "ip6tables -w -P INPUT DROP",
-        "iptables -w -P FORWARD DROP",
-        "ip6tables -w -P FORWARD DROP",
-    ]
-    if profile == PROFILE_NORMAL:
-        lines += [
-            "iptables -w -P OUTPUT ACCEPT",
-            "ip6tables -w -P OUTPUT ACCEPT",
-            "iptables -w -A OUTPUT -o lo -j ACCEPT",
-            "ip6tables -w -A OUTPUT -o lo -j ACCEPT",
-        ]
-    elif profile == PROFILE_STEALTH:
-        lines += [
-            "iptables -w -P OUTPUT DROP",
-            "ip6tables -w -P OUTPUT DROP",
-            "iptables -w -A OUTPUT -o lo -j ACCEPT",
-            "ip6tables -w -A OUTPUT -o lo -j ACCEPT",
-            "iptables -w -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
-            "iptables -w -A OUTPUT -p udp --dport 53 -j REJECT",
-            "iptables -w -A OUTPUT -p tcp --dport 53 -j REJECT",
-            "ip6tables -w -A OUTPUT -p udp --dport 53 -j REJECT",
-            "ip6tables -w -A OUTPUT -p tcp --dport 53 -j REJECT",
-        ]
-        if wg_iface:
-            lines.append(f"iptables -w -A OUTPUT -o {wg_iface} -j ACCEPT")
-            lines.append(f"ip6tables -w -A OUTPUT -o {wg_iface} -j ACCEPT")
-        else:
-            lines.append("iptables -w -A OUTPUT -p tcp --dport 853 -j ACCEPT")
-            lines.append("iptables -w -A OUTPUT -p tcp --dport 443 -j ACCEPT")
-        if allow_lan:
-            lines.append("iptables -w -A OUTPUT -d 192.168.0.0/16 -j ACCEPT")
-            lines.append("iptables -w -A OUTPUT -d 10.0.0.0/8 -j ACCEPT")
-    elif profile == PROFILE_TOR_STRICT:
-        uid = 9001 if tor_uid is None else int(tor_uid)
-        lines += [
-            "iptables -w -P OUTPUT DROP",
-            "ip6tables -w -P OUTPUT DROP",
-            "iptables -w -A OUTPUT -o lo -j ACCEPT",
-            "ip6tables -w -A OUTPUT -o lo -j ACCEPT",
-            "iptables -w -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
-            f"iptables -w -A OUTPUT -m owner --uid-owner {uid} -j ACCEPT",
-            "iptables -w -A OUTPUT -d 127.0.0.1 -p tcp -m multiport --dports 9040,9050 -j ACCEPT",
-            "iptables -w -A OUTPUT -d 127.0.0.1 -p udp --dport 9053 -j ACCEPT",
-        ]
-        if allow_lan:
-            lines.append("iptables -w -A OUTPUT -d 192.168.0.0/16 -j ACCEPT")
-            lines.append("iptables -w -A OUTPUT -d 10.0.0.0/8 -j ACCEPT")
-        lines.append("iptables -w -A OUTPUT -j REJECT")
-        lines.append("ip6tables -w -A OUTPUT -j REJECT")
-    else:  # PROFILE_AIRGAP_HARDENED
-        lines += [
-            "iptables -w -P OUTPUT DROP",
-            "ip6tables -w -P OUTPUT DROP",
-            "iptables -w -A OUTPUT -o lo -j ACCEPT",
-            "ip6tables -w -A OUTPUT -o lo -j ACCEPT",
-            "iptables -w -A OUTPUT -j DROP",
-            "ip6tables -w -A OUTPUT -j DROP",
-        ]
+    """Rules live in chains of their own, so other firewall rules stay as they are and undo is simple.
+
+    Allowed packets RETURN to the rules that were there before; everything else is dropped here.
+    """
+    uid = 9001 if tor_uid is None else int(tor_uid)
+    lines = [f"# KaeruNet OpSec killswitch ({profile}) — iptables/ip6tables"]
+    if profile == PROFILE_TOR_STRICT:
+        lines.append(_KS_TOR_NOTE.format(uid=uid))
+    chains = [("INPUT", "KAERU_KS_IN"), ("FORWARD", "KAERU_KS_FWD")]
+    if profile != PROFILE_NORMAL:
+        chains.append(("OUTPUT", "KAERU_KS_OUT"))
+    for hook, chain in chains:
+        lines.append(f"# Undo: iptables -w -D {hook} -j {chain}; ip6tables -w -D {hook} -j {chain}")
+
+    for tool in ("iptables", "ip6tables"):
+        v4 = tool == "iptables"
+        nd = [] if v4 else [f"-p icmpv6 --icmpv6-type {t} -j RETURN" for t in (133, 134, 135, 136)]
+        lan = _KS_LAN if v4 and allow_lan else ()
+        inbound = ["-i lo -j RETURN"]
+        if profile != PROFILE_AIRGAP_HARDENED:
+            inbound.append("-m conntrack --ctstate ESTABLISHED,RELATED -j RETURN")
+            if profile != PROFILE_TOR_STRICT:
+                inbound += nd
+            inbound += [f"-s {net} -j RETURN" for net in lan]
+        inbound.append("-j DROP")
+        outbound = ["-o lo -j RETURN"]
+        if profile == PROFILE_STEALTH:
+            if wg_iface:
+                outbound.append(f"-o {wg_iface} -j RETURN")
+                outbound.append(f"-p udp -m mark --mark {_WG_IPT_MARK} -j RETURN")
+            outbound += ["-p udp --dport 53 -j REJECT", "-p tcp --dport 53 -j REJECT"]
+            if not wg_iface:
+                outbound += ["-p tcp --dport 853 -j RETURN", "-p tcp --dport 443 -j RETURN"]
+            outbound += nd
+        elif profile == PROFILE_TOR_STRICT:
+            outbound.append(f"-m owner --uid-owner {uid} -j RETURN")
+        if profile != PROFILE_AIRGAP_HARDENED:
+            outbound += [f"-d {net} -j RETURN" for net in lan]
+        outbound.append("-j REJECT" if profile == PROFILE_TOR_STRICT else "-j DROP")
+
+        rules = {"KAERU_KS_IN": inbound, "KAERU_KS_FWD": ["-j DROP"], "KAERU_KS_OUT": outbound}
+        for hook, chain in chains:
+            lines.append(f"{tool} -w -N {chain} 2>/dev/null || {tool} -w -F {chain}")
+            lines += [f"{tool} -w -A {chain} {rule}" for rule in rules[chain]]
+            lines.append(f"{tool} -w -C {hook} -j {chain} 2>/dev/null || {tool} -w -I {hook} 1 -j {chain}")
+        if profile == PROFILE_NORMAL:
+            lines.append(f"{tool} -w -D OUTPUT -j KAERU_KS_OUT 2>/dev/null || true")
     return "\n".join(lines) + "\n"
 
 
@@ -1167,8 +1149,15 @@ def evaluate_killswitch_status(profile: str, chains: Sequence[NftRuleSummary]) -
     spec = OPSEC_PROFILES[key]
     if not spec.requires_killswitch:
         return KillswitchStatus(key, KS_NOT_REQUIRED, "Normal profile does not require a strict egress killswitch.")
-    out_drop = any(c.chain == "output" and c.policy == "drop" for c in chains)
-    in_drop = any(c.chain == "input" and c.policy == "drop" for c in chains)
+    def drops(hook: str, own_chain: str) -> bool:
+        # The iptables ruleset has chains of its own and leaves the hook's policy alone.
+        return any(
+            (c.chain.lower() == hook and c.policy == "drop") or (c.chain == own_chain and c.rule_count > 0)
+            for c in chains
+        )
+
+    out_drop = drops("output", "KAERU_KS_OUT")
+    in_drop = drops("input", "KAERU_KS_IN")
     if out_drop and in_drop:
         return KillswitchStatus(key, KS_ACTIVE, f"Output and input default-drop killswitch detected for {spec.label}.")
     if out_drop or in_drop:

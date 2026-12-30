@@ -66,7 +66,7 @@ NONCE_LEN = 12
 TAG_LEN = 16
 INNER_HEADER_LEN = 5  # role(1) + payload_len(4)
 SLOT_BLOCK_SIZE = 512
-MIN_SLOT_PLAINTEXT = 4096
+MIN_SLOT_PLAINTEXT = 65_536
 MAX_HEADER_BYTES = 65_536
 MAX_SLOT_BYTES = 64 * 1024 * 1024
 DEFAULT_ITERATIONS = 600_000
@@ -134,7 +134,8 @@ def _validate_nonce(nonce: bytes) -> None:
 
 def _padded_inner_len(len_a: int, len_b: int = 0) -> int:
     raw = max(len_a, len_b) + INNER_HEADER_LEN
-    target = max(raw, MIN_SLOT_PLAINTEXT)
+    # A slot cannot grow later without the other passphrase, so leave room for twice the content.
+    target = max(raw, min(raw * 2, MAX_SLOT_BYTES), MIN_SLOT_PLAINTEXT)
     rem = target % SLOT_BLOCK_SIZE
     return target if rem == 0 else target + (SLOT_BLOCK_SIZE - rem)
 

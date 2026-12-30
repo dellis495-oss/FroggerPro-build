@@ -5,9 +5,9 @@
 Provides pure, host-testable wrappers with strict allowlists, symlink/traversal refusal,
 and zero plaintext secret logging for:
 - Managed system services (status / start / stop)
-- kaeru-doctor boot integrity check & status parsing
+- ryu-doctor boot integrity check & status parsing
 - USB ConfigFS gadget profile control
-- YubiKey enrollment metadata & Slot B LUKS2 recovery QR generation
+- YubiKey detection (ryu-yubikey does the enrolling)
 - ryu_shared handoff queue inspection & removal
 - Switch to Android trigger (explicit confirmation required)
 """
@@ -18,19 +18,18 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
 import shutil
 import subprocess
 from typing import Any
 
-import kaeru_qr_core as qr_core
 import kaeru_yubikey as yk
 
 DEFAULT_HANDOFF_DIR = Path("/mnt/ryu-shared/handoff")
-DEFAULT_DOCTOR_BIN = "kaeru-doctor.sh"
-DEFAULT_GADGET_BIN = "kaeru-usb-gadget.sh"
-DEFAULT_RYU_SHARED_BINS = ("ryu-shared.sh", "ryu-shared", "/usr/local/sbin/ryu-shared.sh", "/system_ext/bin/ryu-shared.sh")
-DEFAULT_SWITCH_BINS = ("ryu-switch-android", "kaeru-switch-android", "switch-to-android")
+DOCTOR_BIN = "ryu-doctor"
+GADGET_BIN = "ryu-usb-gadget"
+# Only Android's version has the clip commands so far; Linux's ryu-shared does not.
+DEFAULT_RYU_SHARED_BINS = ("ryu-shared.sh", "/usr/local/sbin/ryu-shared.sh")
+SWITCH_ANDROID = "/usr/libexec/froggerpro-switch-android"
 CLIP_MAX_BYTES = 65536
 CLIP_MIN_TTL = 1
 CLIP_MAX_TTL = 3600
@@ -116,7 +115,7 @@ def toggle_service(name: str, enable: bool, runner=_default_runner, which=shutil
         raise ControlError("systemctl is not available on this host")
     action = "start" if enable else "stop"
     argv = ["pkexec", "systemctl", action, name] if which("pkexec") and os.geteuid() != 0 else ["systemctl", action, name]
-    rc, out, err = runner(argv, timeout=15.0)
+    rc, out, err = runner(argv, timeout=180.0)
     if rc != 0:
         detail = (err or out or f"exit {rc}").strip().splitlines()[-1][:160]
         raise ControlError(f"Failed to {action} {name}: {detail}")
@@ -135,8 +134,9 @@ def parse_doctor_output(text: str, returncode: int = 0) -> DoctorReport:
         if isinstance(obj, dict):
             raw_status = str(obj.get("status") or obj.get("overall") or "").lower()
             checks: list[dict[str, str]] = []
-            for key, val in obj.items():
-                if key in ("status", "overall", "summary"):
+            found = obj["checks"] if isinstance(obj.get("checks"), dict) else obj
+            for key, val in found.items():
+                if key in ("status", "overall", "summary", "failed"):
                     continue
                 if isinstance(val, dict):
                     st = str(val.get("status") or "unknown").lower()
@@ -146,10 +146,10 @@ def parse_doctor_output(text: str, returncode: int = 0) -> DoctorReport:
                     checks.append({"name": str(key), "status": str(val), "detail": ""})
             if raw_status in ("fail", "tamper", "critical", "error") or returncode != 0:
                 status = "fail"
-            elif raw_status in ("warn", "warning", "degraded"):
-                status = "warn"
-            else:
+            elif raw_status == "ok" and not any(c["status"] in ("warn", "fail") for c in checks):
                 status = "ok"
+            else:
+                status = "warn"  # a check could not be made, or the report does not say
             summary = str(obj.get("summary") or f"Boot integrity: {status.upper()}")
             return DoctorReport(status=status, summary=summary, checks=tuple(checks))
 
@@ -168,63 +168,39 @@ def parse_doctor_output(text: str, returncode: int = 0) -> DoctorReport:
         else:
             st = "ok"
         checks_txt.append({"name": ln[:80], "status": st, "detail": ""})
-    overall = "fail" if saw_fail else ("warn" if saw_warn else "ok")
-    summary = lines[0][:120] if lines else ("Boot integrity check failed" if saw_fail else "No kaeru-doctor output")
+    overall = "fail" if saw_fail else ("warn" if saw_warn or not lines else "ok")
+    summary = lines[0][:120] if lines else ("Boot integrity check failed" if saw_fail else "ryu-doctor gave no answer")
     return DoctorReport(status=overall, summary=summary, checks=tuple(checks_txt))
 
 
-def _find_doctor_bin(which=shutil.which) -> str | None:
-    for cand in (DEFAULT_DOCTOR_BIN, "kaeru-doctor", "/usr/local/sbin/kaeru-doctor.sh", "/system_ext/bin/kaeru-doctor.sh"):
-        if os.path.isabs(cand):
-            if os.access(cand, os.X_OK):
-                return cand
-        else:
-            found = which(cand)
-            if found:
-                return found
-    return None
-
-
 def run_doctor_check(runner=_default_runner, which=shutil.which) -> DoctorReport:
-    exe = _find_doctor_bin(which)
+    exe = which(DOCTOR_BIN)
     if not exe:
         return DoctorReport(
             status="warn",
-            summary="kaeru-doctor is not installed on this system",
-            checks=({"name": "kaeru-doctor", "status": "warn", "detail": "Binary not found in PATH"},),
+            summary="ryu-doctor is not installed on this system",
+            checks=({"name": DOCTOR_BIN, "status": "warn", "detail": "Not found"},),
         )
-    rc, out, err = runner([exe, "json"], timeout=20.0)
+    rc, out, err = runner([exe, "--json"], timeout=60.0)
     combined = out if out.strip() else err
     return parse_doctor_output(combined, returncode=rc)
 
 
 # ---------------------------------------------------------------- USB gadget
 
-def _find_gadget_bin(which=shutil.which) -> str | None:
-    for cand in (DEFAULT_GADGET_BIN, "kaeru-usb-gadget", "/usr/local/sbin/kaeru-usb-gadget.sh", "/system_ext/bin/kaeru-usb-gadget.sh"):
-        if os.path.isabs(cand):
-            if os.access(cand, os.X_OK):
-                return cand
-        else:
-            found = which(cand)
-            if found:
-                return found
-    return None
-
-
 def get_usb_gadget_status(runner=_default_runner, which=shutil.which) -> dict[str, str]:
-    exe = _find_gadget_bin(which)
+    exe = which(GADGET_BIN)
     if not exe:
-        return {"gadget": "unavailable", "udc": "none", "funcs": "none"}
+        return {"mode": "unavailable", "udc": "none"}
     rc, out, _ = runner([exe, "status"], timeout=10.0)
     if rc != 0:
-        return {"gadget": "error", "udc": "none", "funcs": "none"}
+        return {"mode": "error", "udc": "none"}
     info: dict[str, str] = {}
     for line in out.splitlines():
         if "=" in line:
             k, v = line.split("=", 1)
             info[k.strip()] = v.strip()
-    return info or {"gadget": "unknown", "udc": "none", "funcs": "none"}
+    return info or {"mode": "unknown", "udc": "none"}
 
 
 def set_usb_gadget_mode(
@@ -248,44 +224,23 @@ def set_usb_gadget_mode(
         if not p.is_file():
             raise ControlError(f"Image file not found: {p}")
         argv.append(str(p))
-    exe = _find_gadget_bin(which)
+    exe = which(GADGET_BIN)
     if not exe:
-        raise ControlError("kaeru-usb-gadget is not installed on this host")
+        raise ControlError("ryu-usb-gadget is not installed on this system")
     cmd = [exe, "set", *argv]
     if which("pkexec") and os.geteuid() != 0:
         cmd = ["pkexec", *cmd]
-    rc, out, err = runner(cmd, timeout=15.0)
+    rc, out, err = runner(cmd, timeout=180.0)
     if rc != 0:
         detail = (err or out or f"exit {rc}").strip().splitlines()[-1][:160]
         raise ControlError(f"USB gadget switch failed: {detail}")
     return {"mode": mode, "status": "ok"}
 
 
-# ---------------------------------------------------------------- YubiKey & Slot B recovery QR
+# ---------------------------------------------------------------- YubiKey
 
 def probe_yubikeys(runner=_default_runner, which=shutil.which) -> dict[str, Any]:
     return yk.detect_yubikeys(runner=runner, which=which)
-
-
-def build_yubikey_enrollment(serial: str, slot: int, mode: str = "hmac-sha1-composite") -> dict[str, Any]:
-    """Create validated public YubiKey enrollment metadata with a fresh 32-byte challenge."""
-    challenge = yk.new_challenge_hex()
-    hdr = yk.YubiKeyHeader(serial=str(serial or "").strip(), slot=int(slot), challenge_hex=challenge, mode=mode)
-    return hdr.to_dict()
-
-
-def build_slot_b_recovery_qr(target: str, slot: int, key_bytes: bytes | None = None) -> dict[str, Any]:
-    """Generate a CRC-verified Slot B ``ryu-luks-recovery://v1`` URI (never persisted or logged)."""
-    raw = key_bytes if key_bytes is not None else secrets.token_bytes(32)
-    uri = qr_core.format_luks_recovery_uri(target, int(slot), raw)
-    parsed = qr_core.parse_luks_recovery_uri(uri)
-    return {
-        "target": parsed["target"],
-        "slot": parsed["slot"],
-        "crc": parsed["crc"],
-        "uri": uri,
-        "sensitive": True,
-    }
 
 
 # ---------------------------------------------------------------- ryu_shared handoff queue
@@ -452,24 +407,21 @@ def clip_clear(
 
 # ---------------------------------------------------------------- Switch to Android
 
-def find_switch_android_bin(which=shutil.which) -> str | None:
-    for cand in DEFAULT_SWITCH_BINS:
-        found = which(cand)
-        if found:
-            return found
-    return None
+def find_switch_android_bin() -> str | None:
+    return SWITCH_ANDROID if os.access(SWITCH_ANDROID, os.X_OK) else None
 
 
 def trigger_switch_to_android(*, confirmed: bool, runner=_default_runner, which=shutil.which) -> dict[str, str]:
     if not confirmed:
         raise ControlError("Explicit confirmation is required before switching to Android")
-    exe = find_switch_android_bin(which)
+    exe = find_switch_android_bin()
     if not exe:
         raise ControlError("Switch-to-Android helper is not installed on this system")
     cmd = [exe]
     if which("pkexec") and os.geteuid() != 0:
         cmd = ["pkexec", *cmd]
-    rc, out, err = runner(cmd, timeout=15.0)
+    # Long enough to type the password.
+    rc, out, err = runner(cmd, timeout=180.0)
     if rc != 0:
         detail = (err or out or f"exit {rc}").strip().splitlines()[-1][:160]
         raise ControlError(f"Switch to Android failed: {detail}")

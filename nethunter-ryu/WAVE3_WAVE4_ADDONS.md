@@ -27,14 +27,14 @@ Operator reference for the cross-OS security, air-gap, tactical field, recovery,
 | `kaeru-sdr` | `org.froggerpro.kaerusdr` | ISM/sub-GHz/aviation/emergency presets, RF burst anomaly detector, `.kcase` export |
 | `kaeru-glyph` | `org.froggerpro.kaeruglyph` | Glyph LED controls and tactical cue preview |
 | `kaeru-osint` | `org.froggerpro.kaeruosint` | Offline dorks/composer, IOC/hash/IP/domain/JWT/JPEG EXIF analyzers, AES-256-GCM casebook, `.kcase` import/export |
-| `kaeru-control` | `org.froggerpro.kaerucontrol` | Services, `kaeru-doctor` audit, USB gadget switcher, YubiKey/Slot B recovery QR wizard, `ryu_shared` handoff & clipboard bridge, Switch to Android |
+| `kaeru-control` | `org.froggerpro.kaerucontrol` | Services, `ryu-doctor` audit, USB gadget switcher (`ryu-usb-gadget`), YubiKey enrollment hint (`sudo ryu-yubikey enroll-luks ryu-shared`), `ryu_shared` handoff, Switch to Android. The clipboard card only shows where `ryu-shared.sh` exists. It makes no recovery QR: the earlier one held a random key that was never enrolled in LUKS |
 
 ## 2. Cross-OS Duress / Decoy Vaults & Panic Handler
 
 - **Dual-slot `KPV2` / `KNV2` wire format** (`lib/kaeru_duress.py`, `KaeruPass/.../DuressEnvelope.kt`, `KaeruNotes/.../NotesDuressEnvelope.kt`):
   - `magic(4) | header_len(4 BE) | sorted_compact_json({"iterations":N,"slots":[{"len":L,"salt":"<b64 16B>"},{"len":L,"salt":"<b64 16B>"}],"version":2,[yubikey]}) | slot0 | slot1`
   - Each slot: `nonce(12) | AES-256-GCM(role(1) | payload_len(4 BE) | utf8_json | 0x00_pad)` with `role` `0x01` (primary) or `0x02` (decoy), and `AAD = header_bytes || u8(slot_idx) || nonce(12)`.
-  - Equal padded slot sizes (min 4096 B, 512 B block), randomized placement, chaff slot mode, constant-flow auth over all slots, zero plaintext duress indicators, uniform failure errors.
+  - Equal padded slot sizes (at least 64 KiB, and room for twice the content, so the decoy can grow; 512 B block). Older files with smaller slots still open, randomized placement, chaff slot mode, constant-flow auth over all slots, zero plaintext duress indicators, uniform failure errors.
   - Backwards-compatible with single-slot `KPV1`/`KPV2` and `KNV1`/`KNV2`.
   - Both Linux and Android UIs silently open the decoy vault, suppress duress setup UI during decoy sessions, check symlinks before reading, and warn with confirmation before binding a single-slot YubiKey envelope over a dual-slot file.
 - **Panic & dead-man's lock** (`FP/security-modes/kaeru-panic.sh`, registered in `Android.bp` as `kaeru_panic`):
@@ -69,7 +69,7 @@ Operator reference for the cross-OS security, air-gap, tactical field, recovery,
 - **Implementations**: `FB/nethunter-ryu/apps/lib/kaeru_net_core.py`, `bin/kaeru-net`, `FP/apps/KaeruNet/core/.../{NetOpSec,PcapLeakInspector}.kt`, `MainActivity.kt`.
 - **Profiles**: `Normal`, `Stealth` (MAC randomization + DoT + plaintext DNS drop), `Tor-Strict` (drop non-Tor egress), `Airgap-Hardened` (loopback-only egress/radios audit).
 - **WireGuard validator**: checks key format, `Address`, `AllowedIPs`, IPv6 leak risk, `Endpoint`, `DNS`, and missing `PostUp` killswitch rules without logging `PrivateKey`/`PresharedKey`.
-- **Killswitch generator**: pure `nftables`/`iptables` rule generator with strict interface/UID validation plus rogue-AP / captive-portal risk scoring (0–100).
+- **Killswitch generator**: pure `nftables`/`iptables` rule generator (own chains `KAERU_KS_IN/FWD/OUT`, so the system firewall stays; it only writes the rules, the user loads them) with strict interface/UID validation plus rogue-AP / captive-portal risk scoring (0–100).
 - **Offline PCAP / PCAPNG leak inspector**: pure binary parser (no root, no external tools; `MAX_PCAP_BYTES = 16 MiB`, `MAX_PCAP_PACKETS = 50_000`) covering classic PCAP (LE/BE, µs/ns) and PCAPNG (SHB/IDB/EPB) for Ethernet/802.1Q, Raw IP, and Linux SLL v1/v2. Flags plaintext DNS (port 53), cleartext HTTP (never emitting `Authorization`/`Cookie`), legacy cleartext ports (FTP/Telnet/SMTP/POP3/IMAP), and non-allowlisted public IPs; outputs risk score (0–100) and optional `.kcase` export.
 
 ## 6. Tactical Field, Forensics, `.kcase`, Glyph & Assistant
@@ -85,7 +85,7 @@ Operator reference for the cross-OS security, air-gap, tactical field, recovery,
 
 ## 7. `ryu-shared.sh` Clipboard Bridge, Encrypted Vault Backups & RyuHeart Hub
 
-In `FP/chroots/ryu-shared.sh` (surfaced in `FP/apps/RyuHeart/` and Linux `kaeru-control` / `kaeru-notes`):
+In `FP/chroots/ryu-shared.sh` (surfaced in `FP/apps/RyuHeart/`; the Linux `ryu-shared` tool has no clipboard commands yet):
 
 - **Ephemeral HMAC clipboard bridge** (`$MNT/handoff/clip-<slot>.json`, key `.clip.key` mode `0600`, stdin-only, max 65536 B, TTL `1..3600` s):
   - `ryu-shared.sh clip-put [--slot <name>] [--ttl <sec>] [--once] [--origin <android|linux>] [--label <label>]`

@@ -188,6 +188,9 @@ def unpack_casebook_bytes(
             for info in infos:
                 if stat.S_ISLNK(info.external_attr >> 16):
                     raise CasebookError("Refusing symlink inside casebook archive")
+                # Before reading: a small archive can unpack to more than the memory.
+                if total + info.file_size > MAX_UNPACK_BYTES:
+                    raise CasebookError("Casebook exceeds maximum unpacked size")
                 if info.filename == "manifest.json":
                     data = zf.read(info)
                 else:

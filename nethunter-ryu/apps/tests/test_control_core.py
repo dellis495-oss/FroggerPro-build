@@ -6,12 +6,12 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 LIB = Path(__file__).resolve().parents[1] / "lib"
 sys.path.insert(0, str(LIB))
 
 import kaeru_control_core as ctrl
-import kaeru_qr_core as qr_core
 
 
 class ControlCoreTests(unittest.TestCase):
@@ -38,6 +38,13 @@ class ControlCoreTests(unittest.TestCase):
         self.assertEqual(len(rep.checks), 1)
         bad = ctrl.parse_doctor_output("TAMPER DETECTED on boot_a", returncode=1)
         self.assertEqual(bad.status, "fail")
+        # What ryu-doctor really prints, and an empty answer, which is no proof that all is well.
+        real = {"overall": "ok", "failed": [], "checks": {"boot_tripwire": {"status": "ok", "detail": "match"}}}
+        rep = ctrl.parse_doctor_output(json.dumps(real))
+        self.assertEqual((rep.status, [c["name"] for c in rep.checks]), ("ok", ["boot_tripwire"]))
+        real["checks"]["ids"] = {"status": "warn", "detail": "active_alerts=unknown"}
+        self.assertEqual(ctrl.parse_doctor_output(json.dumps(real)).status, "warn")
+        self.assertEqual(ctrl.parse_doctor_output("").status, "warn")
 
     def test_usb_gadget_safety(self):
         with self.assertRaises(ctrl.ControlError):
@@ -61,18 +68,17 @@ class ControlCoreTests(unittest.TestCase):
                 seen.append(argv)
                 return 0, "", ""
 
-            ctrl.set_usb_gadget_mode("mass-storage-ro", iso_path=iso, runner=runner, which=lambda c: "/usr/sbin/kaeru-usb-gadget.sh" if "gadget" in c else None)
+            ctrl.set_usb_gadget_mode("mass-storage-ro", iso_path=iso, runner=runner, which=lambda c: "/usr/bin/ryu-usb-gadget" if "gadget" in c else None)
             self.assertEqual(seen[0][-1], str(iso))
 
-    def test_yubikey_enrollment_and_recovery_qr(self):
-        meta = ctrl.build_yubikey_enrollment("12345678", 2, "hmac-sha1-composite")
-        self.assertEqual(meta["slot"], 2)
-        self.assertEqual(len(meta["challenge_hex"]), 64)
-        rec = ctrl.build_slot_b_recovery_qr("ryu-root", 1, b"\x42" * 32)
-        self.assertTrue(rec["sensitive"])
-        parsed = qr_core.parse_luks_recovery_uri(rec["uri"])
-        self.assertEqual(parsed["target"], "ryu-root")
-        self.assertEqual(parsed["slot"], 1)
+    def test_helpers_exist_in_the_linux_image(self):
+        build = LIB.parents[2]
+        self.assertTrue((build / "nethunter-ryu/hw/rootfs" / ctrl.SWITCH_ANDROID.lstrip("/")).is_file())
+        tools = build.parents[2] / "ryu-linux/ryu-linux-base/bin"
+        if not tools.is_dir():
+            self.skipTest("ryu-linux is not next to this repository")
+        for name in (ctrl.DOCTOR_BIN, ctrl.GADGET_BIN):
+            self.assertTrue((tools / name).is_file(), name)
 
     def test_handoff_queue_safety(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -154,12 +160,13 @@ class ControlCoreTests(unittest.TestCase):
         with self.assertRaises(ctrl.ControlError):
             ctrl.trigger_switch_to_android(confirmed=False)
         calls = []
-        ctrl.trigger_switch_to_android(
-            confirmed=True,
-            runner=lambda argv, timeout=15.0: (calls.append(argv), (0, "", ""))[1],
-            which=lambda c: "/usr/local/bin/ryu-switch-android" if c == "ryu-switch-android" else None,
-        )
-        self.assertEqual(calls, [["/usr/local/bin/ryu-switch-android"]])
+        with mock.patch.object(ctrl.os, "access", return_value=True), mock.patch.object(ctrl.os, "geteuid", return_value=1000):
+            ctrl.trigger_switch_to_android(
+                confirmed=True,
+                runner=lambda argv, timeout=15.0: (calls.append(argv), (0, "", ""))[1],
+                which=lambda c: "/usr/bin/pkexec" if c == "pkexec" else None,
+            )
+        self.assertEqual(calls, [["pkexec", ctrl.SWITCH_ANDROID]])
 
 
 if __name__ == "__main__":

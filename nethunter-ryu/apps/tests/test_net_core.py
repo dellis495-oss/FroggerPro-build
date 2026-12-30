@@ -240,6 +240,29 @@ def test_killswitch_rule_generator_and_status():
     assert net.evaluate_killswitch_status(net.PROFILE_TOR_STRICT, drop_chains).state == net.KS_ACTIVE
 
 
+def test_killswitch_keeps_the_tunnel_and_replies_working():
+    nft = net.generate_killswitch_rules(net.PROFILE_STEALTH, backend="nftables", wg_interface="wg0")
+    out = nft[nft.index("chain output"):]
+    # DNS inside the tunnel is fine, so the tunnel comes first; WireGuard's own packets must get out.
+    assert out.index('oifname "wg0" accept') < out.index("udp dport 53")
+    assert "meta mark 0xca6c accept" in out
+    assert "established" not in out  # connections from before the switch must not keep leaking
+
+    ipt = net.generate_killswitch_rules(net.PROFILE_STEALTH, backend="iptables", wg_interface="wg0")
+    lines = ipt.splitlines()
+    assert "iptables -w -A KAERU_KS_IN -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN" in lines
+    assert "iptables -w -A KAERU_KS_IN -i lo -j RETURN" in lines
+    assert lines.index("iptables -w -A KAERU_KS_OUT -o wg0 -j RETURN") < lines.index(
+        "iptables -w -A KAERU_KS_OUT -p udp --dport 53 -j REJECT")
+    assert "-F OUTPUT" not in ipt and "-P " not in ipt  # other firewall rules stay as they are
+
+    own = [
+        net.NftRuleSummary("ip", "filter", "KAERU_KS_IN", "", 3),
+        net.NftRuleSummary("ip", "filter", "KAERU_KS_OUT", "", 3),
+    ]
+    assert net.evaluate_killswitch_status(net.PROFILE_STEALTH, own).state == net.KS_ACTIVE
+
+
 def test_rogue_ap_and_profile_audit():
     clean = net.score_ap_risk("HomeLab", "aa:bb:cc:dd:ee:01", encryption="WPA3", known_bssids=["aa:bb:cc:dd:ee:01"])
     assert clean.level == "LOW" and clean.score == 0

@@ -12,10 +12,9 @@ for _cand in (_BASE / "lib/ryukaeru", _BASE / "lib"):
         sys.path.insert(0, str(_cand))
 
 import kaeru_control_core as core
-import kaeru_qr_core as qr_core
 import kaeru_ui as ui
-from kaeru_pages import Pages, card, entry, refill, run_app, value_text
-from kaeru_ui import Gdk, GLib, Gtk
+from kaeru_pages import Pages, card, entry, refill, run_app
+from kaeru_ui import GLib, Gtk
 
 
 class Window(Pages):
@@ -50,7 +49,7 @@ class Window(Pages):
         rep = self.doctor_report
         badge_kind = "good" if (rep and rep.status == "ok") else "warn"
         badge_text = rep.status.upper() if rep else "CHECKING"
-        hero_sub = rep.summary if rep else "Running kaeru-doctor boot integrity audit…"
+        hero_sub = rep.summary if rep else "Running ryu-doctor…"
         doc_rows = [
             ui.row(
                 c["name"],
@@ -81,7 +80,7 @@ class Window(Pages):
                 ui.badge(f"Doctor: {badge_text}", badge_kind),
                 ui.main_button("Re-check doctor", lambda: ui.background(core.run_doctor_check, lambda r: (setattr(self, "doctor_report", r), self._render_status()), self.fail)),
             ),
-            ui.group("kaeru-doctor checks", doc_rows or [ui.row("No check details", icon="info")]),
+            ui.group("ryu-doctor checks", doc_rows or [ui.row("No check details", icon="info")]),
             ui.group("Managed services", svc_rows),
         )
 
@@ -109,7 +108,7 @@ class Window(Pages):
             self.bodies["usb"],
             ui.hero(
                 "USB Gadget",
-                f"State: {self.usb_status.get('gadget', 'unknown')} · funcs: {self.usb_status.get('funcs', 'none')}",
+                f"Mode: {self.usb_status.get('mode', 'unknown')} · controller: {self.usb_status.get('udc', 'none')}",
                 ui.Icon("usb", 34, tile=64, tint="teal"),
             ),
             ui.group("USB gadget modes", usb_rows),
@@ -119,11 +118,8 @@ class Window(Pages):
                     ui.badge("Present" if yk_present else "Absent", "good" if yk_present else "warn"),
                 ),
                 ui.label(f"Serials: {yk_serials}", "kaeru-soft", wrap=True),
-                ui.line(
-                    ui.main_button("Enrollment wizard", self._yubikey_wizard),
-                    ui.main_button("Slot B Recovery QR", self._recovery_qr_wizard),
-                    homogeneous=True,
-                ),
+                ui.label("To open the shared storage with the key, run this in a terminal: sudo ryu-yubikey enroll-luks ryu-shared. "
+                         "Your passphrase keeps working.", "kaeru-soft", wrap=True),
             ),
         )
 
@@ -156,67 +152,6 @@ class Window(Pages):
             )
 
         ui.ask(self, f"Switch USB to {mode}?", "This updates ConfigFS gadget functions immediately.", "Switch", go, red=mode == "adb")
-
-    def _yubikey_wizard(self):
-        serials = self.yk_status.get("serials") or []
-        state = {"serial": serials[0] if serials else "", "slot": 2, "mode": "hmac-sha1-composite"}
-        serial_e = entry("YubiKey serial (optional)", lambda t: state.__setitem__("serial", t.strip()))
-        serial_e.set_text(state["serial"])
-        out_lbl = value_text("")
-
-        def generate():
-            try:
-                meta = core.build_yubikey_enrollment(state["serial"], state["slot"], state["mode"])
-            except Exception as exc:
-                return self.fail(exc)
-            out_lbl.set_text(f"slot={meta['slot']} · mode={meta['mode']}\nchallenge_hex={meta['challenge_hex']}")
-            self.say("Enrollment challenge generated")
-
-        ui.sheet(
-            "YubiKey enrollment",
-            card(
-                serial_e,
-                ui.chips(("Slot 1", "Slot 2"), "Slot 2", lambda s: state.__setitem__("slot", 1 if s == "Slot 1" else 2)),
-                ui.chips(("hmac-sha1-composite", "hmac-sha1-only"), state["mode"], lambda m: state.__setitem__("mode", m)),
-                ui.main_button("Generate enrollment metadata", generate),
-                out_lbl,
-            ),
-            footer=ui.main_button("Copy metadata", lambda: out_lbl.get_text() and self.copy(out_lbl.get_text(), secret=True)),
-        ).present(self)
-
-    def _recovery_qr_wizard(self):
-        state = {"target": "ryu-root", "slot": "1"}
-        preview = Gtk.Picture(height_request=240, content_fit=Gtk.ContentFit.CONTAIN, visible=False)
-        info = ui.label("Generated in memory only. Never saved to disk or history.", "warning", wrap=True)
-        slot_e = entry("LUKS2 keyslot (0-31)", lambda t: state.__setitem__("slot", t.strip()))
-        slot_e.set_text("1")
-
-        def generate():
-            if not state["slot"].isdigit():
-                return self.say("Keyslot must be a number (0-31)")
-            try:
-                rec = core.build_slot_b_recovery_qr(state["target"], int(state["slot"]))
-                side, data = qr_core.pixels(qr_core.encode(rec["uri"]))
-                from gi.repository import GdkPixbuf
-                pb = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(data), GdkPixbuf.Colorspace.RGB, False, 8, side, side, side * 3)
-                preview.set_paintable(Gdk.Texture.new_for_pixbuf(pb))
-                preview.set_visible(True)
-                info.set_text(f"{rec['target']} slot {rec['slot']} · crc={rec['crc']} (ephemeral, redacted from logs)")
-            except Exception as exc:
-                self.fail(exc)
-
-        dlg = ui.sheet(
-            "Slot B Recovery QR",
-            card(
-                ui.chips(("ryu-root", "ryu-shared"), state["target"], lambda t: state.__setitem__("target", t)),
-                slot_e,
-                info,
-                ui.main_button("Generate recovery QR", generate),
-                preview,
-            ),
-        )
-        dlg.connect("closed", lambda *_: preview.set_paintable(None))
-        dlg.present(self)
 
     # ------------------------------------------------------------ ryu_shared handoff queue tab
 
@@ -276,27 +211,27 @@ class Window(Pages):
                 self.fail,
             )
 
-        has_shared = bool(core.find_ryu_shared_bin())
+        bridge = [card(
+            ui.line(
+                ui.label("Ephemeral clipboard bridge", "kaeru-section"),
+                ui.badge("Ready", "good"),
+            ),
+            ui.label("HMAC-authenticated, TTL-bounded cross-OS snippets via stdin.", "kaeru-soft", wrap=True),
+            slot_e,
+            ttl_e,
+            ui.chips(("Burn on read", "Reusable"), "Burn on read", lambda c: bridge_state.__setitem__("once", c == "Burn on read")),
+            clip_e,
+            ui.line(
+                ui.main_button("Send clip", do_clip_put),
+                ui.main_button("Fetch (45s)", do_clip_get),
+                ui.main_button("Clear", do_clip_clear, red=True),
+                homogeneous=True,
+            ),
+        )] if core.find_ryu_shared_bin() else []
         refill(
             self.bodies["handoff"],
             ui.hero("Handoff Queue", f"{core.DEFAULT_HANDOFF_DIR} · {len(items)} item(s)", ui.Icon("files", 34, tile=64, tint="violet")),
-            card(
-                ui.line(
-                    ui.label("Ephemeral clipboard bridge", "kaeru-section"),
-                    ui.badge("Ready" if has_shared else "No ryu-shared.sh", "good" if has_shared else "warn"),
-                ),
-                ui.label("HMAC-authenticated, TTL-bounded cross-OS snippets via stdin.", "kaeru-soft", wrap=True),
-                slot_e,
-                ttl_e,
-                ui.chips(("Burn on read", "Reusable"), "Burn on read", lambda c: bridge_state.__setitem__("once", c == "Burn on read")),
-                clip_e,
-                ui.line(
-                    ui.main_button("Send clip", do_clip_put),
-                    ui.main_button("Fetch (45s)", do_clip_get),
-                    ui.main_button("Clear", do_clip_clear, red=True),
-                    homogeneous=True,
-                ),
-            ),
+            *bridge,
             ui.main_button("Refresh queue", self._render_handoff),
             ui.group("Queued transfers", rows or [ui.row("Queue empty", icon="check")]),
         )
