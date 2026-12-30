@@ -396,6 +396,7 @@ MAGIC_V2 = b"KNV2"
 
 
 def peek_notes_yubikey_header(blob: bytes) -> dict | None:
+    """Return the optional ``yubikey`` header block from a KNV2 vault (single or dual-slot), or None for KNV1."""
     if len(blob) < 8 or blob[:4] != MAGIC_V2:
         return None
     (hdr_len,) = struct.unpack(">I", blob[4:8])
@@ -404,6 +405,188 @@ def peek_notes_yubikey_header(blob: bytes) -> dict | None:
     meta = json.loads(blob[8 : 8 + hdr_len].decode("utf-8"))
     yk = meta.get("yubikey") if isinstance(meta, dict) else None
     return yk if isinstance(yk, dict) else None
+
+
+def has_dual_slots(blob: bytes) -> bool:
+    """Return True if ``blob`` uses the dual-slot KNV2 envelope."""
+    import kaeru_duress as duress
+
+    return duress.is_dual_slot_envelope(blob, MAGIC_V2)
+
+
+def encrypt_notes_with_duress(
+    vault: NotesVault,
+    passphrase: str,
+    decoy_vault: NotesVault,
+    decoy_passphrase: str,
+    *,
+    iterations: int = DEFAULT_ITERATIONS,
+    yubikey_header=None,
+    hmac_response: bytes | bytearray | None = None,
+    swap: bool | None = None,
+    salt0: bytes | None = None,
+    nonce0: bytes | None = None,
+    salt1: bytes | None = None,
+    nonce1: bytes | None = None,
+) -> bytes:
+    """Encrypt real and decoy notebooks into an indistinguishable dual-slot KNV2 envelope."""
+    import kaeru_duress as duress
+
+    primary_bytes = json.dumps(vault.to_dict(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    decoy_bytes = json.dumps(decoy_vault.to_dict(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return duress.seal_dual_slot(
+        MAGIC_V2,
+        primary_bytes,
+        passphrase,
+        decoy_bytes,
+        decoy_passphrase,
+        iterations=iterations,
+        yubikey_header=yubikey_header,
+        hmac_response=hmac_response,
+        swap=swap,
+        salt0=salt0,
+        nonce0=nonce0,
+        salt1=salt1,
+        nonce1=nonce1,
+    )
+
+
+def encrypt_notes_with_chaff(
+    vault: NotesVault,
+    passphrase: str,
+    *,
+    iterations: int = DEFAULT_ITERATIONS,
+    yubikey_header=None,
+    hmac_response: bytes | bytearray | None = None,
+    swap: bool | None = None,
+    salt0: bytes | None = None,
+    nonce0: bytes | None = None,
+    salt1: bytes | None = None,
+    nonce1: bytes | None = None,
+    chaff_bytes: bytes | None = None,
+) -> bytes:
+    """Encrypt a real notebook in a dual-slot KNV2 envelope with random chaff in the sibling slot."""
+    import kaeru_duress as duress
+
+    primary_bytes = json.dumps(vault.to_dict(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return duress.seal_chaff_slot(
+        MAGIC_V2,
+        primary_bytes,
+        passphrase,
+        iterations=iterations,
+        yubikey_header=yubikey_header,
+        hmac_response=hmac_response,
+        swap=swap,
+        salt0=salt0,
+        nonce0=nonce0,
+        salt1=salt1,
+        nonce1=nonce1,
+        chaff_bytes=chaff_bytes,
+    )
+
+
+def decrypt_notes_open(blob: bytes, passphrase: str, hmac_response: bytes | bytearray | None = None):
+    """Open KNV1, single-slot KNV2, or dual-slot KNV2 vault and return ``VaultOpenResult``.
+
+    Inspect ``result.is_duress`` internally to trigger silent panic actions without
+    exposing any visible duress indicator.
+    """
+    import kaeru_duress as duress
+
+    if len(blob) < 4:
+        raise ValueError("Notes vault is too short or truncated")
+    if blob[:4] == MAGIC_V2 and duress.is_dual_slot_envelope(blob, MAGIC_V2):
+        res = duress.open_dual_slot(blob, MAGIC_V2, passphrase, hmac_response=hmac_response)
+        data = json.loads(res.payload.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Malformed notes vault payload")
+        return duress.VaultOpenResult(
+            vault=NotesVault.from_dict(data),
+            is_duress=res.is_duress,
+            has_dual_slots=True,
+            format="KNV2",
+            slot_index=res.slot_index,
+        )
+    if blob[:4] == MAGIC_V2:
+        vault = decrypt_notes_v2(blob, passphrase, hmac_response=hmac_response)
+        return duress.VaultOpenResult(vault=vault, is_duress=False, has_dual_slots=False, format="KNV2")
+    vault = decrypt_notes(blob, passphrase, hmac_response=hmac_response)
+    return duress.VaultOpenResult(vault=vault, is_duress=False, has_dual_slots=False, format="KNV1")
+
+
+def update_dual_slot_notes(
+    blob: bytes,
+    open_result,
+    updated_vault: NotesVault,
+    passphrase: str,
+    *,
+    hmac_response: bytes | bytearray | None = None,
+    new_nonce: bytes | None = None,
+) -> bytes:
+    """Update only the unlocked slot in a dual-slot KNV2 blob, preserving the sibling slot untouched."""
+    import kaeru_duress as duress
+
+    if not getattr(open_result, "has_dual_slots", False) or open_result.slot_index is None:
+        raise ValueError("Notes vault is not a dual-slot KNV2 envelope")
+    role = duress.ROLE_DECOY if open_result.is_duress else duress.ROLE_PRIMARY
+    payload = json.dumps(updated_vault.to_dict(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return duress.update_dual_slot(
+        blob,
+        MAGIC_V2,
+        open_result.slot_index,
+        role,
+        payload,
+        passphrase,
+        hmac_response=hmac_response,
+        new_nonce=new_nonce,
+    )
+
+
+def save_notes_with_duress(
+    path: Path | str,
+    vault: NotesVault,
+    passphrase: str,
+    decoy_vault: NotesVault,
+    decoy_passphrase: str,
+    *,
+    iterations: int = DEFAULT_ITERATIONS,
+    yubikey_header=None,
+    hmac_response: bytes | bytearray | None = None,
+) -> Path:
+    dest = Path(path)
+    if dest.is_symlink():
+        raise ValueError(f"Refusing symlink notes vault path: {dest}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    blob = encrypt_notes_with_duress(
+        vault,
+        passphrase,
+        decoy_vault,
+        decoy_passphrase,
+        iterations=iterations,
+        yubikey_header=yubikey_header,
+        hmac_response=hmac_response,
+    )
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(blob)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+    except BaseException:
+        if tmp.exists():
+            shred_file(tmp)
+        raise
+    os.replace(tmp, dest)
+    return dest
+
+
+def load_notes_open(path: Path | str, passphrase: str, hmac_response: bytes | bytearray | None = None):
+    p = Path(path)
+    if p.is_symlink():
+        raise ValueError(f"Refusing symlink notes vault path: {p}")
+    return decrypt_notes_open(p.read_bytes(), passphrase, hmac_response=hmac_response)
 
 
 def encrypt_notes_yubikey(
@@ -443,7 +626,15 @@ def encrypt_notes_yubikey(
 
 
 def decrypt_notes_v2(blob: bytes, passphrase: str, hmac_response: bytes | bytearray | None = None) -> NotesVault:
+    import kaeru_duress as duress
     import kaeru_yubikey as yk
+
+    if duress.is_dual_slot_envelope(blob, MAGIC_V2):
+        res = duress.open_dual_slot(blob, MAGIC_V2, passphrase, hmac_response=hmac_response)
+        data = json.loads(res.payload.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Malformed notes vault payload")
+        return NotesVault.from_dict(data)
 
     if len(blob) < 8 + 16 or blob[:4] != MAGIC_V2:
         raise ValueError("Invalid KNV2 KaeruNotes vault")

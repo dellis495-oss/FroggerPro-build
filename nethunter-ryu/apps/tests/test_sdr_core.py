@@ -163,3 +163,67 @@ def test_radio_that_goes_away():
     while not source[0].error and time.monotonic() < end:
         time.sleep(0.01)
     assert source[0].error
+
+
+def test_scanner_profiles_cover_required_domains():
+    ids = {p.id for p in core.SCANNER_PROFILES}
+    assert {"ism", "subghz", "aviation", "emergency"}.issubset(ids)
+    emerg = core.profile_presets("emergency")
+    assert any("121.5" in p.name for p in emerg)
+    assert any("Marine" in p.name for p in emerg)
+    sub = core.profile_presets("subghz")
+    assert len(sub) >= 3
+    with pytest.raises(ValueError):
+        core.profile_presets("nonexistent")
+
+
+def test_rf_burst_detector_detects_spike_and_floor_jump():
+    det = core.RfBurstDetector(spike_threshold_db=16.0, floor_jump_db=8.0, min_history=3, cooldown_frames=1)
+    quiet = np.full(64, -80.0, dtype=np.float32)
+    for i in range(3):
+        assert det.analyze(quiet, 433_920_000.0, 2_048_000.0, band="ISM 433.92", timestamp_utc=f"2026-12-30T00:00:0{i}Z") == []
+
+    spike = quiet.copy()
+    spike[32] = -52.0  # +28 dB spike
+    events = det.analyze(spike, 433_920_000.0, 2_048_000.0, band="ISM 433.92", timestamp_utc="2026-12-30T00:00:05Z")
+    assert len(events) == 1
+    assert events[0].kind == "burst_spike"
+    assert events[0].delta_db >= 25.0
+
+    # Immediate next frame suppressed by cooldown_frames=1
+    assert det.analyze(spike, 433_920_000.0, 2_048_000.0, band="ISM 433.92") == []
+
+    # Noise floor jump (+12 dB wideband jammer/interference)
+    loud = np.full(64, -68.0, dtype=np.float32)
+    jump_events = det.analyze(loud, 433_920_000.0, 2_048_000.0, band="ISM 433.92", timestamp_utc="2026-12-30T00:00:08Z")
+    assert any(e.kind == "floor_jump" for e in jump_events)
+    summary = det.summary()
+    assert summary["event_count"] >= 2
+    assert summary["frames_analyzed"] == 6
+
+
+def test_export_capture_kcase_roundtrip_and_tamper(tmp_path):
+    import kaeru_casebook as cb
+
+    payload = {
+        "preset": "ism433",
+        "band": "ISM 433.92",
+        "center_hz": 433_920_000,
+        "anomalies": {"event_count": 1},
+    }
+    csv_text = core.export_spectrum_csv([-80.0, -50.0, -82.0], 433_920_000.0, 2_048_000.0)
+    out = tmp_path / "rf.kcase"
+    core.export_capture_kcase(out, payload, "rf-passphrase", csv_text=csv_text, iterations=1000)
+    assert (out.stat().st_mode & 0o777) == 0o600
+    manifest, files = cb.unpack_casebook_bytes(out.read_bytes(), "rf-passphrase", iterations=1000)
+    assert {it["kind"] for it in manifest["items"]} == {"sdr_capture"}
+    assert "sdr/capture.json" in files
+    assert "sdr/spectrum.csv" in files
+
+    with pytest.raises(cb.CasebookError):
+        cb.unpack_casebook_bytes(out.read_bytes(), "bad-pass", iterations=1000)
+
+    tampered = bytearray(out.read_bytes())
+    tampered[-1] ^= 0x55
+    with pytest.raises(cb.CasebookError):
+        cb.unpack_casebook_bytes(bytes(tampered), "rf-passphrase", iterations=1000)

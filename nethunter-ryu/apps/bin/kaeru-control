@@ -1,0 +1,287 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Ryu Control Center for Linux (NetHunter / Debian / Arch)."""
+from pathlib import Path
+import sys
+import time
+
+_BASE = Path(__file__).resolve().parents[1]
+for _cand in (_BASE / "lib/ryukaeru", _BASE / "lib"):
+    if _cand.is_dir():
+        sys.path.insert(0, str(_cand))
+
+import kaeru_control_core as core
+import kaeru_qr_core as qr_core
+import kaeru_ui as ui
+from kaeru_pages import Pages, card, entry, refill, run_app, value_text
+from kaeru_ui import Gdk, GLib, Gtk
+
+
+class Window(Pages):
+    TITLE = "Ryu Control"
+    PAGES = (
+        ("status", "Status", "shield-check"),
+        ("usb", "USB & Key", "usb"),
+        ("handoff", "Handoff", "files"),
+        ("boot", "Boot", "smartphone"),
+    )
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.doctor_report = None
+        self.usb_status = {}
+        self.yk_status = {}
+        self._render_status()
+        self._render_usb()
+        self._render_handoff()
+        self._render_boot()
+        self.refresh_all()
+
+    def refresh_all(self):
+        ui.background(core.run_doctor_check, lambda r: (setattr(self, "doctor_report", r), self._render_status()), self.fail)
+        ui.background(core.get_usb_gadget_status, lambda s: (setattr(self, "usb_status", s), self._render_usb()), self.fail)
+        ui.background(core.probe_yubikeys, lambda s: (setattr(self, "yk_status", s), self._render_usb()), self.fail)
+        self._render_handoff()
+
+    # ------------------------------------------------------------ Status & Services tab
+
+    def _render_status(self):
+        rep = self.doctor_report
+        badge_kind = "good" if (rep and rep.status == "ok") else ("warn" if not rep or rep.status == "warn" else "warn")
+        badge_text = rep.status.upper() if rep else "CHECKING"
+        hero_sub = rep.summary if rep else "Running kaeru-doctor boot integrity audit…"
+        doc_rows = [
+            ui.row(
+                c["name"],
+                c.get("detail") or "",
+                "check" if c["status"] == "ok" else "triangle-alert",
+                suffix=ui.badge(c["status"].upper(), "good" if c["status"] == "ok" else "warn"),
+            )
+            for c in (rep.checks if rep else ())
+        ]
+        services = core.list_services()
+        svc_rows = []
+        for s in services:
+            btn_label = "Stop" if s["active"] else "Start"
+            row = ui.row(
+                s["name"],
+                f"{s['description']} · {s['state']}",
+                "sliders-horizontal",
+                suffix=ui.badge("Active", "good") if s["active"] else ui.badge(s["state"], "warn" if s["state"] == "error" else ""),
+            )
+            if s["state"] != "unavailable":
+                row.add_suffix(ui.icon_button("refresh-cw", f"{btn_label} {s['name']}", lambda n=s["name"], en=not s["active"]: self._toggle_svc(n, en)))
+            svc_rows.append(row)
+
+        refill(
+            self.bodies["status"],
+            ui.hero("Boot Integrity", hero_sub, ui.Icon("shield-check", 34, tile=64, tint="green" if badge_kind == "good" else "red")),
+            ui.line(
+                ui.badge(f"Doctor: {badge_text}", badge_kind),
+                ui.main_button("Re-check doctor", lambda: ui.background(core.run_doctor_check, lambda r: (setattr(self, "doctor_report", r), self._render_status()), self.fail)),
+            ),
+            ui.group("kaeru-doctor checks", doc_rows or [ui.row("No check details", icon="info")]),
+            ui.group("Managed services", svc_rows),
+        )
+
+    def _toggle_svc(self, name, enable):
+        def done(_res):
+            self.say(f"{name} {'started' if enable else 'stopped'}")
+            self._render_status()
+        ui.background(lambda: core.toggle_service(name, enable), done, self.fail)
+
+    # ------------------------------------------------------------ USB Gadget & YubiKey / Recovery QR tab
+
+    def _render_usb(self):
+        usb_rows = [
+            ui.row(
+                mode,
+                desc,
+                "usb",
+                lambda m=mode: self._set_usb(m),
+            )
+            for mode, desc in core.USB_GADGET_MODES
+        ]
+        yk_present = bool(self.yk_status.get("present"))
+        yk_serials = ", ".join(self.yk_status.get("serials") or []) or "none detected"
+        refill(
+            self.bodies["usb"],
+            ui.hero(
+                "USB Gadget",
+                f"State: {self.usb_status.get('gadget', 'unknown')} · funcs: {self.usb_status.get('funcs', 'none')}",
+                ui.Icon("usb", 34, tile=64, tint="teal"),
+            ),
+            ui.group("USB gadget modes", usb_rows),
+            card(
+                ui.line(
+                    ui.label("YubiKey hardware key", "kaeru-section"),
+                    ui.badge("Present" if yk_present else "Absent", "good" if yk_present else "warn"),
+                ),
+                ui.label(f"Serials: {yk_serials}", "kaeru-soft", wrap=True),
+                ui.line(
+                    ui.main_button("Enrollment wizard", self._yubikey_wizard),
+                    ui.main_button("Slot B Recovery QR", self._recovery_qr_wizard),
+                    homogeneous=True,
+                ),
+            ),
+        )
+
+    def _set_usb(self, mode):
+        if mode == "mass-storage-ro":
+            kinds = Gtk.FileFilter()
+            kinds.set_name("Disk images (.iso, .img)")
+            kinds.add_suffix("iso")
+            kinds.add_suffix("img")
+
+            def picked(dialog, result):
+                try:
+                    path = dialog.open_finish(result).get_path()
+                except GLib.Error:
+                    return
+                ui.background(
+                    lambda: core.set_usb_gadget_mode(mode, iso_path=path),
+                    lambda _: (self.say("USB mass-storage-ro enabled"), self.refresh_all()),
+                    self.fail,
+                )
+
+            Gtk.FileDialog(title="Choose read-only ISO/IMG", default_filter=kinds).open(self, None, picked)
+            return
+
+        def go():
+            ui.background(
+                lambda: core.set_usb_gadget_mode(mode),
+                lambda _: (self.say(f"USB mode set to {mode}"), self.refresh_all()),
+                self.fail,
+            )
+
+        ui.ask(self, f"Switch USB to {mode}?", "This updates ConfigFS gadget functions immediately.", "Switch", go, red=mode == "adb")
+
+    def _yubikey_wizard(self):
+        serials = self.yk_status.get("serials") or []
+        state = {"serial": serials[0] if serials else "", "slot": 2, "mode": "hmac-sha1-composite"}
+        serial_e = entry("YubiKey serial (optional)", lambda t: state.__setitem__("serial", t.strip()))
+        serial_e.set_text(state["serial"])
+        out_lbl = value_text("")
+
+        def generate():
+            try:
+                meta = core.build_yubikey_enrollment(state["serial"], state["slot"], state["mode"])
+            except Exception as exc:
+                return self.fail(exc)
+            out_lbl.set_text(f"slot={meta['slot']} · mode={meta['mode']}\nchallenge_hex={meta['challenge_hex']}")
+            self.say("Enrollment challenge generated")
+
+        ui.sheet(
+            "YubiKey enrollment",
+            card(
+                serial_e,
+                ui.chips(("Slot 1", "Slot 2"), "Slot 2", lambda s: state.__setitem__("slot", 1 if s == "Slot 1" else 2)),
+                ui.chips(("hmac-sha1-composite", "hmac-sha1-only"), state["mode"], lambda m: state.__setitem__("mode", m)),
+                ui.main_button("Generate enrollment metadata", generate),
+                out_lbl,
+            ),
+            footer=ui.main_button("Copy metadata", lambda: out_lbl.get_text() and self.copy(out_lbl.get_text(), secret=True)),
+        ).present(self)
+
+    def _recovery_qr_wizard(self):
+        state = {"target": "ryu-root", "slot": "1"}
+        preview = Gtk.Picture(height_request=240, content_fit=Gtk.ContentFit.CONTAIN, visible=False)
+        info = ui.label("Generated in memory only. Never saved to disk or history.", "warning", wrap=True)
+        slot_e = entry("LUKS2 keyslot (0-31)", lambda t: state.__setitem__("slot", t.strip()))
+        slot_e.set_text("1")
+
+        def generate():
+            if not state["slot"].isdigit():
+                return self.say("Keyslot must be a number (0-31)")
+            try:
+                rec = core.build_slot_b_recovery_qr(state["target"], int(state["slot"]))
+                side, data = qr_core.pixels(qr_core.encode(rec["uri"]))
+                from gi.repository import GdkPixbuf
+                pb = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(data), GdkPixbuf.Colorspace.RGB, False, 8, side, side, side * 3)
+                preview.set_paintable(Gdk.Texture.new_for_pixbuf(pb))
+                preview.set_visible(True)
+                info.set_text(f"{rec['target']} slot {rec['slot']} · crc={rec['crc']} (ephemeral, redacted from logs)")
+            except Exception as exc:
+                self.fail(exc)
+
+        dlg = ui.sheet(
+            "Slot B Recovery QR",
+            card(
+                ui.chips(("ryu-root", "ryu-shared"), state["target"], lambda t: state.__setitem__("target", t)),
+                slot_e,
+                info,
+                ui.main_button("Generate recovery QR", generate),
+                preview,
+            ),
+        )
+        dlg.connect("closed", lambda *_: preview.set_paintable(None))
+        dlg.present(self)
+
+    # ------------------------------------------------------------ ryu_shared handoff queue tab
+
+    def _render_handoff(self):
+        try:
+            items = core.list_handoff_queue()
+        except core.ControlError as exc:
+            items = []
+            self.say(str(exc))
+        rows = []
+        for it in items:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(it["mtime"]))
+            row = ui.row(
+                it["name"],
+                f"{it['size']} B · {when}",
+                "file",
+                suffix=ui.icon_button("trash-2", f"Remove {it['name']}", lambda n=it["name"]: self._drop_handoff(n)),
+            )
+            rows.append(row)
+        refill(
+            self.bodies["handoff"],
+            ui.hero("Handoff Queue", f"{core.DEFAULT_HANDOFF_DIR} · {len(items)} item(s)", ui.Icon("files", 34, tile=64, tint="violet")),
+            ui.main_button("Refresh queue", self._render_handoff),
+            ui.group("Queued transfers", rows or [ui.row("Queue empty", icon="check")]),
+        )
+
+    def _drop_handoff(self, name):
+        def do_rm():
+            try:
+                core.remove_handoff_item(name)
+                self.say(f"Removed {name}")
+                self._render_handoff()
+            except core.ControlError as exc:
+                self.fail(exc)
+        ui.ask(self, f"Remove {name}?", "This deletes the queued file from ryu_shared.", "Remove", do_rm, red=True)
+
+    # ------------------------------------------------------------ Boot / Switch to Android tab
+
+    def _render_boot(self):
+        exe = core.find_switch_android_bin()
+        refill(
+            self.bodies["boot"],
+            ui.hero(
+                "Switch to Android",
+                "Reboot from Slot B Linux back into LineageOS Slot A.",
+                ui.Icon("smartphone", 34, tile=64, tint="red"),
+            ),
+            card(
+                ui.label("Dual-boot helper", "kaeru-section"),
+                ui.label(f"Command: {exe or 'not installed on this host'}", "kaeru-soft", wrap=True),
+                ui.label("Save all open vaults and work before switching slots.", "warning", wrap=True),
+                ui.main_button("Switch to Android", self._confirm_switch, red=True),
+            ),
+        )
+
+    def _confirm_switch(self):
+        ui.ask(
+            self,
+            "Switch to Android?",
+            "This will reboot the device into Android Slot A.",
+            "Reboot to Android",
+            lambda: ui.background(lambda: core.trigger_switch_to_android(confirmed=True), lambda _: self.say("Switching to Android…"), self.fail),
+            red=True,
+        )
+
+
+if __name__ == "__main__":
+    sys.exit(run_app("org.froggerpro.kaerucontrol", Window))

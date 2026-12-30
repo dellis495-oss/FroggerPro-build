@@ -6,14 +6,18 @@ from __future__ import annotations
 import collections
 import csv
 import dataclasses
+import datetime
 import io
 import json
 import math
 import os
+import re
 import socket
 import struct
+import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -35,11 +39,40 @@ PRESETS: tuple[BandPreset, ...] = (
     BandPreset("ism433", "ISM 433.92", 433_920_000, 2_048_000, 2_048_000, "ASK/FSK", "Keyfobs, sensors, weather stations"),
     BandPreset("ism868", "ISM 868", 868_300_000, 2_048_000, 2_048_000, "FSK/LoRa", "EU LoRa, smart meters, alarms"),
     BandPreset("ism915", "ISM 915", 915_000_000, 2_400_000, 2_400_000, "FSK/LoRa", "US LoRa, Meshtastic, utility telemetry"),
+    BandPreset("subghz315", "Sub-GHz 315", 315_000_000, 2_048_000, 2_048_000, "ASK/OOK", "NA keyfobs, TPMS, garage remotes"),
     BandPreset("fm", "FM Broadcast", 98_100_000, 2_048_000, 2_048_000, "WFM", "Local FM broadcast reference band"),
     BandPreset("airband", "Airband", 127_500_000, 2_400_000, 19_000_000, "AM", "VHF aviation voice 118-137 MHz"),
+    BandPreset("emerg121", "Emergency 121.5", 121_500_000, 1_024_000, 1_024_000, "AM", "International aviation distress guard"),
+    BandPreset("marine16", "Marine VHF Ch16", 156_800_000, 1_024_000, 1_024_000, "NFM", "Maritime distress and calling"),
+    BandPreset("frs", "FRS/GMRS 462", 462_637_500, 2_048_000, 2_048_000, "NFM", "FRS/GMRS emergency and field comms"),
     BandPreset("noaa", "NOAA APT", 137_500_000, 1_024_000, 1_024_000, "FM-APT", "Weather satellite downlink 137.1-137.9 MHz"),
     BandPreset("adsb", "ADS-B 1090", 1_090_000_000, 2_000_000, 2_000_000, "PPM", "Aircraft Mode-S transponders"),
 )
+
+
+@dataclasses.dataclass(frozen=True)
+class ScannerProfile:
+    id: str
+    name: str
+    description: str
+    preset_ids: tuple[str, ...]
+
+
+SCANNER_PROFILES: tuple[ScannerProfile, ...] = (
+    ScannerProfile("ism", "ISM Watch", "433 / 868 / 915 MHz license-free telemetry", ("ism433", "ism868", "ism915")),
+    ScannerProfile("subghz", "Sub-GHz Sweep", "315 / 433 / 868 / 915 MHz keyfobs & LoRa", ("subghz315", "ism433", "ism868", "ism915")),
+    ScannerProfile("aviation", "Aviation", "Airband voice, 121.5 guard & ADS-B 1090", ("airband", "emerg121", "adsb")),
+    ScannerProfile("emergency", "Emergency", "121.5 guard, Marine Ch16, NOAA & FRS/GMRS", ("emerg121", "marine16", "noaa", "frs")),
+)
+
+
+def profile_presets(profile_id: str) -> list[BandPreset]:
+    """Return ordered BandPreset objects for a named scanner profile."""
+    by_id = {p.id: p for p in PRESETS}
+    for prof in SCANNER_PROFILES:
+        if prof.id == profile_id:
+            return [by_id[pid] for pid in prof.preset_ids if pid in by_id]
+    raise ValueError(f"Unknown scanner profile: {profile_id}")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -341,3 +374,214 @@ class RtlTcpSource:
             self._sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
+
+
+@dataclasses.dataclass(frozen=True)
+class RfAnomaly:
+    timestamp_utc: str
+    freq_hz: float
+    power_db: float
+    floor_db: float
+    delta_db: float
+    snr_db: float
+    band: str
+    kind: str
+
+
+class RfBurstDetector:
+    """Detects RF burst/power-spike anomalies relative to a rolling median noise floor."""
+
+    def __init__(
+        self,
+        *,
+        spike_threshold_db: float = 18.0,
+        floor_jump_db: float = 8.0,
+        history_len: int = 32,
+        min_history: int = 3,
+        cooldown_frames: int = 0,
+        max_events: int = 200,
+    ):
+        if spike_threshold_db <= 0 or floor_jump_db <= 0:
+            raise ValueError("Thresholds must be > 0 dB")
+        if min_history < 1 or history_len < min_history:
+            raise ValueError("Invalid history window settings")
+        self.spike_threshold_db = float(spike_threshold_db)
+        self.floor_jump_db = float(floor_jump_db)
+        self.min_history = int(min_history)
+        self.cooldown_frames = max(0, int(cooldown_frames))
+        self._floor_hist: collections.deque[float] = collections.deque(maxlen=history_len)
+        self._events: collections.deque[RfAnomaly] = collections.deque(maxlen=max_events)
+        self._frame_count = 0
+        self._last_trigger_frame = -10_000
+
+    @property
+    def events(self) -> list[RfAnomaly]:
+        return list(self._events)
+
+    def reset(self) -> None:
+        self._floor_hist.clear()
+        self._events.clear()
+        self._frame_count = 0
+        self._last_trigger_frame = -10_000
+
+    def analyze(
+        self,
+        bins_db: np.ndarray | list[float],
+        center_hz: float,
+        sample_rate_hz: float,
+        *,
+        band: str = "",
+        timestamp_utc: str | None = None,
+    ) -> list[RfAnomaly]:
+        arr = np.asarray(bins_db, dtype=np.float32)
+        if arr.size < 3:
+            return []
+        self._frame_count += 1
+        frame_floor = float(np.median(arr))
+        ts = timestamp_utc or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        triggered: list[RfAnomaly] = []
+
+        if len(self._floor_hist) >= self.min_history:
+            baseline_floor = float(np.median(np.asarray(self._floor_hist, dtype=np.float32)))
+            in_cooldown = (self._frame_count - self._last_trigger_frame) <= self.cooldown_frames
+            floor_delta = frame_floor - baseline_floor
+            if not in_cooldown and floor_delta >= self.floor_jump_db:
+                peak_idx = int(np.argmax(arr))
+                bin_hz = float(sample_rate_hz) / float(arr.size)
+                freq = float(center_hz) - float(sample_rate_hz) / 2.0 + peak_idx * bin_hz
+                peak_db = float(arr[peak_idx])
+                ev = RfAnomaly(
+                    timestamp_utc=ts,
+                    freq_hz=round(freq, 1),
+                    power_db=round(peak_db, 2),
+                    floor_db=round(baseline_floor, 2),
+                    delta_db=round(floor_delta, 2),
+                    snr_db=round(peak_db - frame_floor, 2),
+                    band=band or format_freq_mhz(center_hz),
+                    kind="floor_jump",
+                )
+                triggered.append(ev)
+                self._events.append(ev)
+
+            if not in_cooldown:
+                peaks = detect_peaks(
+                    arr,
+                    center_hz,
+                    sample_rate_hz,
+                    threshold_above_floor_db=self.spike_threshold_db,
+                    max_peaks=3,
+                )
+                for pk in peaks:
+                    delta_vs_base = pk.power_db - baseline_floor
+                    if delta_vs_base >= self.spike_threshold_db:
+                        ev = RfAnomaly(
+                            timestamp_utc=ts,
+                            freq_hz=round(pk.freq_hz, 1),
+                            power_db=round(pk.power_db, 2),
+                            floor_db=round(baseline_floor, 2),
+                            delta_db=round(delta_vs_base, 2),
+                            snr_db=round(pk.snr_db, 2),
+                            band=band or format_freq_mhz(center_hz),
+                            kind="burst_spike",
+                        )
+                        triggered.append(ev)
+                        self._events.append(ev)
+
+            if triggered:
+                self._last_trigger_frame = self._frame_count
+
+        self._floor_hist.append(frame_floor)
+        return triggered
+
+    def summary(self) -> dict:
+        ev_list = list(self._events)
+        return {
+            "version": 1,
+            "frames_analyzed": self._frame_count,
+            "baseline_floor_db": round(float(np.median(np.asarray(self._floor_hist, dtype=np.float32))), 2)
+            if self._floor_hist
+            else None,
+            "event_count": len(ev_list),
+            "events": [dataclasses.asdict(e) for e in ev_list],
+        }
+
+
+def _import_casebook():
+    try:
+        import kaeru_casebook  # type: ignore
+        return kaeru_casebook
+    except ImportError:
+        lib_dir = str(Path(__file__).resolve().parent)
+        if lib_dir not in sys.path:
+            sys.path.insert(0, lib_dir)
+        import kaeru_casebook  # type: ignore
+        return kaeru_casebook
+
+
+def _build_capture_items(
+    capture_payload: dict,
+    csv_text: str | None = None,
+    lat: float | None = None,
+    lon: float | None = None,
+) -> list[dict]:
+    items: list[dict] = []
+    json_bytes = json.dumps(capture_payload, indent=2, sort_keys=True).encode("utf-8")
+    entry: dict = {"kind": "sdr_capture", "path": "sdr/capture.json", "data": json_bytes}
+    if lat is not None:
+        entry["lat"] = float(lat)
+    if lon is not None:
+        entry["lon"] = float(lon)
+    items.append(entry)
+    if csv_text:
+        csv_entry: dict = {"kind": "sdr_capture", "path": "sdr/spectrum.csv", "data": csv_text.encode("utf-8")}
+        if lat is not None:
+            csv_entry["lat"] = float(lat)
+        if lon is not None:
+            csv_entry["lon"] = float(lon)
+        items.append(csv_entry)
+    return items
+
+
+def _default_sdr_case_id(label: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "-", label or "rf").strip("-")[:24] or "rf"
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return f"sdr-{safe}-{stamp}"
+
+
+def export_capture_kcase_bytes(
+    capture_payload: dict,
+    passphrase: str,
+    *,
+    csv_text: str | None = None,
+    case_id: str | None = None,
+    origin: str = "linux",
+    iterations: int | None = None,
+    lat: float | None = None,
+    lon: float | None = None,
+) -> bytes:
+    """Pack RF capture metadata, anomalies, and optional spectrum CSV into a `.kcase` blob."""
+    cb = _import_casebook()
+    cid = case_id or _default_sdr_case_id(str(capture_payload.get("preset") or capture_payload.get("band") or "rf"))
+    items = _build_capture_items(capture_payload, csv_text=csv_text, lat=lat, lon=lon)
+    iters = cb.DEFAULT_ITERATIONS if iterations is None else int(iterations)
+    return cb.pack_casebook_bytes(cid, items, passphrase, origin=origin, iterations=iters)
+
+
+def export_capture_kcase(
+    dest_path: Path | str,
+    capture_payload: dict,
+    passphrase: str,
+    *,
+    csv_text: str | None = None,
+    case_id: str | None = None,
+    origin: str = "linux",
+    iterations: int | None = None,
+    lat: float | None = None,
+    lon: float | None = None,
+) -> Path:
+    """Write RF capture evidence into an encrypted `.kcase` bundle (0600, atomic, no symlinks)."""
+    cb = _import_casebook()
+    cid = case_id or _default_sdr_case_id(str(capture_payload.get("preset") or capture_payload.get("band") or "rf"))
+    items = _build_capture_items(capture_payload, csv_text=csv_text, lat=lat, lon=lon)
+    iters = cb.DEFAULT_ITERATIONS if iterations is None else int(iterations)
+    return cb.pack_casebook(dest_path, cid, items, passphrase, origin=origin, iterations=iters)

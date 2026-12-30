@@ -247,3 +247,20 @@ def test_parse_drop_uri_does_not_double_unquote_name():
     uri = drop.format_drop_uri("192.168.1.2", 47821, pub, "abc123", name="report%20100%.txt")
     parsed = drop.parse_drop_uri(uri)
     assert parsed.name == "report%20100%.txt"
+
+
+def test_airgap_kqr1_file_roundtrip(tmp_path):
+    src = tmp_path / "handoff.txt"
+    payload = "Ryū air-gapped handoff payload\n".encode("utf-8") * 40
+    src.write_bytes(payload)
+    frames = drop.encode_airgap_file(src, passphrase="drop-airgap-passphrase", chunk_bytes=200)
+    assert len(frames) >= 2
+    assert all(f.startswith("KQR1|") for f in frames)
+    with pytest.raises(drop.DropError):
+        drop.decode_airgap_frames(frames)
+    verified = drop.decode_airgap_frames(list(reversed(frames)), passphrase="drop-airgap-passphrase")
+    assert verified.data == payload
+    assert verified.filename == "handoff.txt"
+    assert verified.encrypted
+    saved = drop.save_airgap_payload(verified, tmp_path / "out")
+    assert saved.read_bytes() == payload

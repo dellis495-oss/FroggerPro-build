@@ -8,7 +8,7 @@
 #   install.sh --user --remove
 set -eu
 cd "$(dirname "$0")"
-apps="kaeru-files kaeru-assistant kaeru-camera kaeru-qr kaeru-privacy kaeru-pass kaeru-notes kaeru-net kaeru-drop kaeru-recon kaeru-dolphy kaeru-voice kaeru-sdr kaeru-glyph"
+apps="kaeru-files kaeru-assistant kaeru-camera kaeru-qr kaeru-privacy kaeru-pass kaeru-notes kaeru-net kaeru-drop kaeru-recon kaeru-dolphy kaeru-voice kaeru-sdr kaeru-glyph kaeru-osint kaeru-control"
 files=$(ls lib/*.py lib/LICENSE.lucide lib/kaeru_wordlist.txt)
 if [ "${1:-}" = --camera ]; then
     shift

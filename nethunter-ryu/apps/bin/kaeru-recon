@@ -18,7 +18,7 @@ import cairo  # noqa: E402
 import kaeru_recon_core as core  # noqa: E402
 import kaeru_ui as ui  # noqa: E402
 from kaeru_pages import Pages, card, entry, refill, run_app  # noqa: E402
-from kaeru_ui import GLib, Gtk  # noqa: E402
+from kaeru_ui import Adw, GLib, Gtk  # noqa: E402
 
 BASELINE_DIR = Path.home() / ".local/state/kaeru-recon"
 
@@ -181,6 +181,8 @@ class Window(Pages):
         self.monitors = []
         self.band = "2.4GHz"
         self.baseline = None
+        self.watcher = core.AnomalyWatcher(site="home")
+        self.last_report = None
         self.spectrum = SpectrumWidget()
         self.wifi_list = ui.column(spacing=8)
         self.wifi_hero = ui.column()
@@ -260,8 +262,8 @@ class Window(Pages):
         self.aps = aps
         self.spectrum.update(aps, core.score_channels(aps), self.band)
         self._render_wifi(f"{len(aps)} APs via {source}")
-        if self.baseline:
-            self._render_diff()
+        self.last_report = self.watcher.observe(self.aps, self.ble)
+        self._render_diff()
 
     def _render_wifi(self, subtitle):
         mon_text = f" · monitor: {', '.join(m.name for m in self.monitors)}" if self.monitors else " · no monitor iface"
@@ -294,8 +296,8 @@ class Window(Pages):
     def _on_ble(self, source, devs):
         self.ble = devs
         self._render_ble(f"{len(devs)} devices via {source}")
-        if self.baseline:
-            self._render_diff()
+        self.last_report = self.watcher.observe(self.aps, self.ble)
+        self._render_diff()
 
     def _render_ble(self, subtitle):
         refill(self.ble_hero, ui.hero(
@@ -322,6 +324,8 @@ class Window(Pages):
                 data = {**data, "wifi": data["wifi"] or old["wifi"], "ble": data["ble"] or old["ble"]}
             core.save_baseline(path, data)
             self.baseline = data
+            self.watcher.set_baseline(data)
+            self.last_report = self.watcher.observe(self.aps, self.ble)
             self.say(f"Saved baseline {path.name}")
             self._render_diff()
         except (OSError, ValueError) as exc:
@@ -334,7 +338,9 @@ class Window(Pages):
                 if not path:
                     return
                 self.baseline = core.load_baseline(path)
+                self.watcher.set_baseline(self.baseline)
                 self.site_entry.set_text(self.baseline.get("site", "loaded"))
+                self.last_report = self.watcher.observe(self.aps, self.ble)
                 self._render_diff()
                 self.say(f"Loaded {Path(path).name}")
             except (GLib.Error, ValueError, OSError) as exc:
@@ -343,38 +349,78 @@ class Window(Pages):
 
         Gtk.FileDialog(title="Load Recon Baseline").open(self, None, picked)
 
+    def _export_kcase(self):
+        if not self.last_report:
+            self.last_report = self.watcher.observe(self.aps, self.ble)
+        report = self.last_report
+        pw_row = Adw.PasswordEntryRow(title="Passphrase")
+        confirm_row = Adw.PasswordEntryRow(title="Confirm passphrase")
+        box = ui.column(pw_row, confirm_row, spacing=6)
+
+        def on_confirm():
+            pw = pw_row.get_text()
+            pw2 = confirm_row.get_text()
+            pw_row.set_text("")
+            confirm_row.set_text("")
+            if not pw or pw != pw2:
+                return self.say("Passphrases must match and not be empty")
+
+            def saved(dialog, result):
+                try:
+                    dest = dialog.save_finish(result).get_path()
+                    if not dest:
+                        return
+                    self.say("Encrypting .kcase…")
+                    ui.background(
+                        lambda: core.export_anomalies_kcase(dest, report, pw),
+                        lambda _p: self.say(f"Exported {Path(dest).name}"),
+                        self.fail,
+                    )
+                except GLib.Error as exc:
+                    if not exc.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                        self.fail(exc)
+
+            safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in report.site) or "recon"
+            Gtk.FileDialog(title="Export Anomaly Casebook", initial_name=f"{safe}-anomalies.kcase").save(self, None, saved)
+
+        ui.ask(self, "Export .kcase Bundle", "Encrypt anomaly report with AES-256-GCM (PBKDF2-HMAC-SHA256).", "Export", on_confirm, extra=box)
+
     def _render_diff(self):
-        diff = core.diff_baseline(self.baseline, self.aps, self.ble)
-        report = {
-            "site": self.baseline.get("site"),
-            "rogue_aps": diff.rogue_aps,
-            "downgrades": diff.downgrades,
-            "hidden_new": diff.hidden_new,
-            "new_ble": diff.new_ble,
-        }
+        report = self.last_report or self.watcher.observe(self.aps, self.ble)
         sections = [
-            ui.group("Diff summary", [
-                ui.row("Rogue / new APs", f"{len(diff.rogue_aps)} flagged", "triangle-alert",
-                       suffix=ui.badge(str(len(diff.rogue_aps)), "danger" if diff.rogue_aps else "good")),
-                ui.row("Encryption downgrades", f"{len(diff.downgrades)} detected", "lock-open",
-                       suffix=ui.badge(str(len(diff.downgrades)), "danger" if diff.downgrades else "good")),
-                ui.row("New hidden SSIDs", f"{len(diff.hidden_new)} seen", "eye",
-                       suffix=ui.badge(str(len(diff.hidden_new)), "warn" if diff.hidden_new else "good")),
-                ui.row("New Bluetooth devices", f"{len(diff.known_ble)} known ones are here too", "activity",
-                       suffix=ui.badge(str(len(diff.new_ble)), "warn" if diff.new_ble else "good")),
+            ui.group("Tactical anomaly watch", [
+                ui.row("Evil twin / downgrades", f"{len(report.evil_twins)} flagged", "triangle-alert",
+                       suffix=ui.badge(str(len(report.evil_twins)), "danger" if report.evil_twins else "good")),
+                ui.row("Encryption downgrades", f"{len(report.downgrades)} detected", "lock-open",
+                       suffix=ui.badge(str(len(report.downgrades)), "danger" if report.downgrades else "good")),
+                ui.row("Hidden APs", f"{len(report.hidden_aps)} seen", "eye",
+                       suffix=ui.badge(str(len(report.hidden_aps)), "warn" if report.hidden_aps else "good")),
+                ui.row("Rogue / new APs", f"{len(report.rogue_aps)} flagged", "scan-search",
+                       suffix=ui.badge(str(len(report.rogue_aps)), "warn" if report.rogue_aps else "good")),
+                ui.row("Persistent BLE trackers", f"{len(report.persistent_trackers)} across {report.window_count} windows", "activity",
+                       suffix=ui.badge(str(len(report.persistent_trackers)), "danger" if report.persistent_trackers else "good")),
             ]),
         ]
-        if diff.downgrades:
-            sections.append(ui.group("Downgrades", [
+        if report.evil_twins:
+            sections.append(ui.group("Evil twins & downgrades", [
                 ui.row(d.get("ssid") or d["bssid"], d["reason"], "triangle-alert", red=True)
-                for d in diff.downgrades[:20]
+                for d in report.evil_twins[:20]
             ]))
-        if diff.rogue_aps:
+        if report.persistent_trackers:
+            sections.append(ui.group("Persistent BLE trackers", [
+                ui.row(", ".join(t["names"]) or t["key"], t["reason"], "activity", red=True)
+                for t in report.persistent_trackers[:20]
+            ]))
+        if report.rogue_aps:
             sections.append(ui.group("Rogue / new APs", [
                 ui.row(d.get("ssid") or d["bssid"], f"{d['bssid']} · {d['reason']}", "scan-search")
-                for d in diff.rogue_aps[:20]
+                for d in report.rogue_aps[:20]
             ]))
-        sections.append(ui.main_button("Copy JSON diff", lambda: self.copy(json.dumps(report, indent=2))))
+        sections.append(ui.line(
+            ui.main_button("Export .kcase", self._export_kcase),
+            ui.main_button("Copy JSON report", lambda: self.copy(json.dumps(report.to_dict(), indent=2))),
+            homogeneous=True,
+        ))
         refill(self.diff_out, *sections)
 
 

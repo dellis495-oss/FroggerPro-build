@@ -18,8 +18,9 @@ from kaeru_pages import Pages, card, entry, refill, run_app, text_box
 from kaeru_ui import Gdk, Gio, GLib, Gtk
 from gi.repository import GdkPixbuf
 
-ICONS = {"Web link": "external-link", "Wi-Fi network": "smartphone", "Two-factor code": "lock", "Contact": "circle-user", "Location": "map-pin",
-         "Text message": "message-circle", "Email": "message-circle", "Product barcode": "package"}
+ICONS = {"Web link": "external-link", "Wi-Fi network": "smartphone", "Two-factor code": "lock", "LUKS2 recovery": "shield-check",
+         "Contact": "circle-user", "Location": "map-pin", "Text message": "message-circle", "Email": "message-circle",
+         "Product barcode": "package"}
 BADGES = {core.SAFE: "good", core.CAUTION: "warn", core.HIGH: "warn"}
 
 
@@ -122,24 +123,45 @@ class Window(Pages):
                                             ui.label("Try a sharper picture, or crop it closer to the code.", "kaeru-soft", wrap=True)))
         for text, form in codes:
             payload = core.parse(text, form)
-            self.history.add(payload)
+            if payload.kind == "LUKS2 recovery" or any(secret for _, _, secret in payload.fields):
+                # Enforce no-history retention for Slot B recovery URIs and any secret payload.
+                pass
+            else:
+                self.history.add(payload)
             self.results.append(self.code_card(payload))
 
     def code_card(self, code):
+        is_recovery = code.kind == "LUKS2 recovery"
         rows = []
         for label, value, secret in code.fields:
-            row = ui.row(label, "••••••••" if secret else value, suffix=ui.icon_button("copy", f"Copy {label.lower()}", lambda v=value, s=secret: self.copy(v, s)))
+            redacted = "•••••••• [REDACTED]" if is_recovery and secret else ("••••••••" if secret else value)
+            row = ui.row(
+                label,
+                redacted,
+                suffix=ui.icon_button("copy", f"Copy {label.lower()}", lambda v=value, s=secret or is_recovery: self.copy(v, s)),
+            )
             if secret:
-                row.add_suffix(ui.icon_button("eye", f"Show {label.lower()}", lambda r=row, v=value: r.set_subtitle(v if r.get_subtitle() != v else "••••••••")))
+                def toggle_secret(r=row, v=value, red=redacted):
+                    if r.get_subtitle() == v:
+                        r.set_subtitle(red)
+                    else:
+                        r.set_subtitle(v)
+                        if is_recovery:
+                            # Auto-re-redact sensitive Slot B recovery key after 15 seconds.
+                            GLib.timeout_add_seconds(15, lambda rr=r, rr_red=red: rr.set_subtitle(rr_red) or False)
+                row.add_suffix(ui.icon_button("eye", f"Show {label.lower()}", toggle_secret))
             rows.append(row)
         buttons = []
+        if is_recovery:
+            buttons.append(ui.main_button("Clear from screen", lambda: refill(self.results), red=True))
         if code.clean_url:
             buttons.append(ui.main_button("Open link", lambda: self.open_link(code), red=code.risk == core.HIGH))
         if code.wifi.get("ssid"):
             buttons.append(ui.main_button("Join this network", lambda: self.join(code.wifi)))
         head = ui.line(ui.Icon(ICONS.get(code.kind, "file-text"), 22, tile=44), ui.column(ui.label(code.title, "heading", ellipsize=3), ui.label(code.kind, "kaeru-soft"), hexpand=True),
                        ui.badge(code.risk, BADGES[code.risk]))
-        return card(head, *(ui.label(w, "warning", wrap=True) for w in code.warnings), ui.group(rows=rows), *buttons)
+        extras = [ui.badge("Not saved to history", "warn")] if is_recovery else []
+        return card(head, *extras, *(ui.label(w, "warning", wrap=True) for w in code.warnings), ui.group(rows=rows), *buttons)
 
     def open_link(self, code):
         def go():
@@ -172,19 +194,50 @@ class Window(Pages):
 
     def _make(self):
         self.text, self.wifi = "", ["", ""]
+        self.rec_state = {"target": "ryu-root", "slot": "1", "hex": ""}
         self.preview = Gtk.Picture(height_request=260, content_fit=Gtk.ContentFit.CONTAIN, visible=False)
         self.preview.update_property([Gtk.AccessibleProperty.LABEL], ["The QR code"])
         self.save_button = ui.main_button("Save picture", self.save)
         self.save_button.set_visible(False)
+        self.rec_note = ui.label("Recovery QR codes are sensitive and are never added to history.", "warning", wrap=True, visible=False)
         forms = Gtk.Stack(vhomogeneous=False)
         field, _ = text_box("Text or a link", lambda t: self.set_text(t))
         forms.add_named(field, "Text or link")
         forms.add_named(ui.column(entry("Network name", lambda t: self.set_wifi(0, t)), entry("Password (empty if open)", lambda t: self.set_wifi(1, t), secret=True), spacing=8), "Wi-Fi")
+        slot_entry = entry("Keyslot (0-31)", lambda t: self._set_rec("slot", t))
+        slot_entry.set_text("1")
+        hex_entry = entry("Recovery key bytes (hex)", lambda t: self._set_rec("hex", t), secret=True)
+        forms.add_named(ui.column(
+            ui.chips(("ryu-root", "ryu-shared"), "ryu-root", lambda t: self._set_rec("target", t)),
+            slot_entry,
+            hex_entry,
+            spacing=8,
+        ), "Slot B Recovery")
 
         def kind(name):
             forms.set_visible_child_name(name)
-            self.draw(self.text if name != "Wi-Fi" else self.wifi_text())
-        refill(self.bodies["make"], card(ui.label("Make a code", "kaeru-section"), ui.chips(("Text or link", "Wi-Fi"), "Text or link", kind), forms), self.preview, self.save_button)
+            if name == "Wi-Fi":
+                self.draw(self.wifi_text())
+            elif name == "Slot B Recovery":
+                self.draw(self.recovery_text(), quiet=True)
+            else:
+                self.draw(self.text)
+        refill(self.bodies["make"], card(ui.label("Make a code", "kaeru-section"), ui.chips(("Text or link", "Wi-Fi", "Slot B Recovery"), "Text or link", kind), forms), self.rec_note, self.preview, self.save_button)
+
+    def _set_rec(self, key, value):
+        self.rec_state[key] = value
+        self.draw(self.recovery_text(), quiet=True)
+
+    def recovery_text(self):
+        raw_hex = self.rec_state["hex"].strip().replace(" ", "")
+        slot_s = self.rec_state["slot"].strip()
+        if not raw_hex or not slot_s.isdigit():
+            return ""
+        try:
+            key_bytes = bytes.fromhex(raw_hex)
+            return core.format_luks_recovery_uri(self.rec_state["target"], int(slot_s), key_bytes)
+        except (ValueError, core.QrError):
+            return ""
 
     def wifi_text(self):
         return core.wifi_text(*self.wifi) if self.wifi[0] else ""
@@ -197,18 +250,23 @@ class Window(Pages):
         self.wifi[at] = text
         self.draw(self.wifi_text())
 
-    def draw(self, text):
+    def draw(self, text, quiet=False):
         self.code = None
+        self.made = None
+        is_sensitive = False
         if text:
             try:
                 side, data = core.pixels(core.encode(text))
                 self.code = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(data), GdkPixbuf.Colorspace.RGB, False, 8, side, side, side * 3)
                 self.made = core.parse(text)
+                is_sensitive = self.made.kind == "LUKS2 recovery" or any(s for _, _, s in self.made.fields)
                 self.preview.set_paintable(Gdk.Texture.new_for_pixbuf(self.code))
             except core.QrError as exc:
-                self.fail(exc)
+                if not quiet:
+                    self.fail(exc)
+        self.rec_note.set_visible(bool(self.code) and is_sensitive)
         self.preview.set_visible(bool(self.code))
-        self.save_button.set_visible(bool(self.code))
+        self.save_button.set_visible(bool(self.code) and not (self.made and self.made.kind == "LUKS2 recovery"))
 
     def save(self):
         folder = Path(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES) or Path.home() / "Pictures") / "KaeruQR"
@@ -218,8 +276,11 @@ class Window(Pages):
             self.code.savev(str(path), "png", [], [])
         except GLib.Error as exc:
             return self.fail(exc)
-        self.history.add(self.made, made=True)
-        self.say("Saved in Pictures, KaeruQR")
+        if self.made and (self.made.kind == "LUKS2 recovery" or any(s for _, _, s in self.made.fields)):
+            self.say("Sensitive codes are not saved to history")
+        else:
+            self.history.add(self.made, made=True)
+            self.say("Saved in Pictures, KaeruQR")
 
     # ------------------------------------------------------------ history
 

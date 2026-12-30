@@ -9,6 +9,7 @@ exports JSON summaries or synthetic PCAP-header metadata snapshots to `ryu_share
 """
 from __future__ import annotations
 
+import base64
 from dataclasses import asdict, dataclass, field
 import ipaddress
 import json
@@ -614,3 +615,684 @@ def local_ip_hints() -> list[str]:
     except OSError:
         pass
     return ips
+
+
+# ------------------------------------------------------------------ OpSec Profiles, WireGuard & Killswitch
+
+PROFILE_NORMAL = "normal"
+PROFILE_STEALTH = "stealth"
+PROFILE_TOR_STRICT = "tor-strict"
+PROFILE_AIRGAP_HARDENED = "airgap-hardened"
+
+RISK_SAFE = "SAFE"
+RISK_CAUTION = "CAUTION"
+RISK_HIGH = "HIGH"
+
+KS_ACTIVE = "ACTIVE"
+KS_PARTIAL = "PARTIAL"
+KS_INACTIVE = "INACTIVE"
+KS_NOT_REQUIRED = "NOT_REQUIRED"
+
+_IFACE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
+_B64_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
+_LURE_SSID_HINTS = ("free", "airport", "guest", "public", "starbucks", "xfinity", "wifi", "hotspot", "hotel")
+_PUBLIC_DNS_IPS = frozenset({"8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9", "208.67.222.222", "208.67.220.220"})
+
+
+@dataclass(frozen=True)
+class OpSecProfile:
+    key: str
+    label: str
+    summary: str
+    requires_killswitch: bool
+    mac_randomization: bool
+    dot_required: bool
+    radios_off: bool
+    ryu_mode_hint: str
+
+
+OPSEC_PROFILES: dict[str, OpSecProfile] = {
+    PROFILE_NORMAL: OpSecProfile(
+        key=PROFILE_NORMAL,
+        label="Normal",
+        summary="Standard routing with inbound drop baseline and advisory leak checks.",
+        requires_killswitch=False,
+        mac_randomization=False,
+        dot_required=False,
+        radios_off=False,
+        ryu_mode_hint="ops",
+    ),
+    PROFILE_STEALTH: OpSecProfile(
+        key=PROFILE_STEALTH,
+        label="Stealth",
+        summary="MAC randomization, DNS-over-TLS (port 853), plaintext DNS drop, and leak audit.",
+        requires_killswitch=True,
+        mac_randomization=True,
+        dot_required=True,
+        radios_off=False,
+        ryu_mode_hint="hardened",
+    ),
+    PROFILE_TOR_STRICT: OpSecProfile(
+        key=PROFILE_TOR_STRICT,
+        label="Tor-Strict",
+        summary="Fail-closed killswitch dropping all non-Tor egress (IPv4 and IPv6).",
+        requires_killswitch=True,
+        mac_randomization=True,
+        dot_required=False,
+        radios_off=False,
+        ryu_mode_hint="dark",
+    ),
+    PROFILE_AIRGAP_HARDENED: OpSecProfile(
+        key=PROFILE_AIRGAP_HARDENED,
+        label="Airgap-Hardened",
+        summary="Radios off and loopback-only egress audit; drops all LAN/WAN traffic.",
+        requires_killswitch=True,
+        mac_randomization=True,
+        dot_required=False,
+        radios_off=True,
+        ryu_mode_hint="lab",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class KillswitchStatus:
+    profile: str
+    state: str          # ACTIVE | PARTIAL | INACTIVE | NOT_REQUIRED
+    summary: str
+
+
+@dataclass(frozen=True)
+class WireGuardPeerReport:
+    has_public_key: bool
+    public_key_valid: bool
+    has_preshared_key: bool
+    preshared_key_valid: bool
+    allowed_ips: tuple[str, ...]
+    endpoint: str
+    endpoint_valid: bool
+    full_tunnel_v4: bool
+    full_tunnel_v6: bool
+    issues: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class WireGuardValidation:
+    """Validated WireGuard configuration summary. NEVER stores PrivateKey or PresharedKey values."""
+    valid: bool
+    risk: str           # SAFE | CAUTION | HIGH
+    has_private_key: bool
+    private_key_valid: bool
+    addresses: tuple[str, ...]
+    dns_servers: tuple[str, ...]
+    has_killswitch_hook: bool
+    full_tunnel_v4: bool
+    full_tunnel_v6: bool
+    peer_count: int
+    peers: tuple[WireGuardPeerReport, ...]
+    issues: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ApRiskReport:
+    score: int          # 0..100
+    level: str          # LOW | MEDIUM | HIGH
+    signals: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ProfileAuditReport:
+    profile: str
+    status: str         # PASS | WARN | FAIL
+    score: int          # 0..100 (higher = safer)
+    findings: tuple[str, ...]
+
+
+def _is_valid_wg_key(value: str) -> bool:
+    v = value.strip()
+    if not _B64_KEY_RE.match(v):
+        return False
+    try:
+        raw = base64.b64decode(v, validate=True)
+    except Exception:
+        return False
+    return len(raw) == 32 and any(b != 0 for b in raw)
+
+
+def _validate_endpoint(endpoint: str) -> bool:
+    ep = endpoint.strip()
+    if not ep:
+        return False
+    if ep.startswith("["):
+        if "]:" not in ep:
+            return False
+        host, port_s = ep[1:].rsplit("]:", 1)
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            return False
+    else:
+        if ep.count(":") != 1:
+            return False
+        host, port_s = ep.rsplit(":", 1)
+        if not host or any(c.isspace() for c in host) or "/" in host or ";" in host:
+            return False
+    try:
+        port = int(port_s)
+    except ValueError:
+        return False
+    return 1 <= port <= 65535
+
+
+def _has_killswitch_command(commands: Sequence[str]) -> bool:
+    """Detect whether PostUp/PreDown hooks install an explicit drop/reject egress killswitch."""
+    for cmd in commands:
+        low = cmd.lower()
+        has_fw = ("iptables" in low) or ("ip6tables" in low) or ("nft" in low)
+        has_drop = ("drop" in low) or ("reject" in low)
+        has_iface = ("%i" in low) or ("wg" in low) or ("fwmark" in low)
+        if has_fw and has_drop and has_iface:
+            return True
+    return False
+
+
+def parse_and_validate_wireguard(config_text: str) -> WireGuardValidation:
+    """Parse and validate a WireGuard INI config without ever logging or returning secret keys."""
+    if not isinstance(config_text, str) or not config_text.strip():
+        return WireGuardValidation(
+            valid=False,
+            risk=RISK_HIGH,
+            has_private_key=False,
+            private_key_valid=False,
+            addresses=(),
+            dns_servers=(),
+            has_killswitch_hook=False,
+            full_tunnel_v4=False,
+            full_tunnel_v6=False,
+            peer_count=0,
+            peers=(),
+            issues=("Empty WireGuard configuration.",),
+        )
+
+    section = ""
+    iface: dict[str, list[str]] = {}
+    raw_peers: list[dict[str, list[str]]] = []
+    cur_peer: dict[str, list[str]] | None = None
+    issues: list[str] = []
+
+    for raw_line in config_text.splitlines():
+        line = raw_line.split("#", 1)[0].split(";", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            sec = line[1:-1].strip().lower()
+            section = sec
+            if sec == "peer":
+                cur_peer = {}
+                raw_peers.append(cur_peer)
+            elif sec != "interface":
+                issues.append(f"Unknown section ignored: [{sec}]")
+            continue
+        if "=" not in line:
+            issues.append("Malformed config line (expected key = value).")
+            continue
+        k, v = line.split("=", 1)
+        key_l = k.strip().lower()
+        val = v.strip()
+        if section == "interface":
+            iface.setdefault(key_l, []).append(val)
+        elif section == "peer" and cur_peer is not None:
+            cur_peer.setdefault(key_l, []).append(val)
+        else:
+            issues.append("Key/value entry found outside [Interface] or [Peer].")
+
+    # Never copy PrivateKey or PresharedKey values into error messages, logs, or dataclasses.
+    priv_vals = iface.get("privatekey", [])
+    has_priv = bool(priv_vals and priv_vals[0])
+    priv_valid = has_priv and _is_valid_wg_key(priv_vals[0])
+    if not has_priv:
+        issues.append("Missing [Interface] PrivateKey.")
+    elif not priv_valid:
+        issues.append("[Interface] PrivateKey has invalid WireGuard key format (redacted).")
+
+    addresses: list[str] = []
+    for raw_addr in iface.get("address", []):
+        for tok in raw_addr.split(","):
+            t = tok.strip()
+            if not t:
+                continue
+            try:
+                ipaddress.ip_interface(t)
+                addresses.append(t)
+            except ValueError:
+                issues.append(f"Invalid interface Address CIDR: {t}")
+    if not addresses:
+        issues.append("Missing [Interface] Address.")
+
+    dns_servers: list[str] = []
+    for raw_dns in iface.get("dns", []):
+        for tok in raw_dns.split(","):
+            t = tok.strip()
+            if not t:
+                continue
+            try:
+                ipaddress.ip_address(t)
+                dns_servers.append(t)
+            except ValueError:
+                issues.append(f"Invalid DNS server address: {t}")
+    if not dns_servers:
+        issues.append("DNS not set — high DNS leak risk outside tunnel.")
+    else:
+        pub_dns = [d for d in dns_servers if d in _PUBLIC_DNS_IPS]
+        if pub_dns:
+            issues.append("DNS uses public resolver(s) (" + ", ".join(pub_dns) + ") — verify queries stay inside tunnel.")
+
+    post_up = iface.get("postup", [])
+    has_ks = _has_killswitch_command(post_up)
+
+    peer_reports: list[WireGuardPeerReport] = []
+    any_full_v4 = False
+    any_full_v6 = False
+    if not raw_peers:
+        issues.append("Missing [Peer] section.")
+
+    for idx, p in enumerate(raw_peers, start=1):
+        p_issues: list[str] = []
+        pub_vals = p.get("publickey", [])
+        has_pub = bool(pub_vals and pub_vals[0])
+        pub_valid = has_pub and _is_valid_wg_key(pub_vals[0])
+        if not has_pub:
+            p_issues.append(f"Peer {idx}: missing PublicKey.")
+        elif not pub_valid:
+            p_issues.append(f"Peer {idx}: invalid PublicKey format.")
+
+        psk_vals = p.get("presharedkey", [])
+        has_psk = bool(psk_vals and psk_vals[0])
+        psk_valid = (not has_psk) or _is_valid_wg_key(psk_vals[0])
+        if has_psk and not psk_valid:
+            p_issues.append(f"Peer {idx}: invalid PresharedKey format (redacted).")
+
+        allowed: list[str] = []
+        full_v4 = False
+        full_v6 = False
+        for raw_a in p.get("allowedips", []):
+            for tok in raw_a.split(","):
+                t = tok.strip()
+                if not t:
+                    continue
+                try:
+                    net = ipaddress.ip_network(t, strict=False)
+                    allowed.append(str(net))
+                    if str(net) == "0.0.0.0/0":
+                        full_v4 = True
+                    elif str(net) == "::/0":
+                        full_v6 = True
+                except ValueError:
+                    p_issues.append(f"Peer {idx}: invalid AllowedIPs entry '{t}'.")
+        if not allowed:
+            p_issues.append(f"Peer {idx}: missing AllowedIPs.")
+        elif full_v4 and not full_v6:
+            p_issues.append(f"Peer {idx}: AllowedIPs covers 0.0.0.0/0 without ::/0 — IPv6 leak risk.")
+        any_full_v4 = any_full_v4 or full_v4
+        any_full_v6 = any_full_v6 or full_v6
+
+        ep_vals = p.get("endpoint", [])
+        endpoint = ep_vals[0].strip() if ep_vals else ""
+        ep_valid = True
+        if endpoint:
+            ep_valid = _validate_endpoint(endpoint)
+            if not ep_valid:
+                p_issues.append(f"Peer {idx}: invalid Endpoint '{endpoint}'.")
+        else:
+            p_issues.append(f"Peer {idx}: no Endpoint configured (passive/inbound peer only).")
+
+        issues.extend(p_issues)
+        peer_reports.append(
+            WireGuardPeerReport(
+                has_public_key=has_pub,
+                public_key_valid=pub_valid,
+                has_preshared_key=has_psk,
+                preshared_key_valid=psk_valid,
+                allowed_ips=tuple(allowed),
+                endpoint=endpoint,
+                endpoint_valid=ep_valid,
+                full_tunnel_v4=full_v4,
+                full_tunnel_v6=full_v6,
+                issues=tuple(p_issues),
+            )
+        )
+
+    if (any_full_v4 or any_full_v6) and not has_ks:
+        issues.append("FAIL-CLOSED WARNING: Full-tunnel config has no PostUp nftables/iptables killswitch rule.")
+
+    structural_ok = priv_valid and bool(addresses) and bool(peer_reports) and all(
+        pr.public_key_valid and pr.preshared_key_valid and bool(pr.allowed_ips) and pr.endpoint_valid
+        for pr in peer_reports
+    )
+    if not structural_ok:
+        risk = RISK_HIGH
+    elif not has_ks and (any_full_v4 or any_full_v6):
+        risk = RISK_HIGH
+    elif not dns_servers or (any_full_v4 and not any_full_v6):
+        risk = RISK_HIGH
+    elif issues:
+        risk = RISK_CAUTION
+    else:
+        risk = RISK_SAFE
+
+    return WireGuardValidation(
+        valid=structural_ok,
+        risk=risk,
+        has_private_key=has_priv,
+        private_key_valid=priv_valid,
+        addresses=tuple(addresses),
+        dns_servers=tuple(dns_servers),
+        has_killswitch_hook=has_ks,
+        full_tunnel_v4=any_full_v4,
+        full_tunnel_v6=any_full_v6,
+        peer_count=len(peer_reports),
+        peers=tuple(peer_reports),
+        issues=tuple(issues),
+    )
+
+
+def generate_killswitch_rules(
+    profile: str,
+    *,
+    backend: str = "nftables",
+    wg_interface: str | None = None,
+    tor_uid: int | None = None,
+    allow_lan: bool = False,
+) -> str:
+    """Pure, testable nftables or iptables killswitch ruleset generator (no root required)."""
+    key = profile.strip().lower()
+    if key not in OPSEC_PROFILES:
+        raise ValueError(f"Unknown OpSec profile: {profile}")
+    be = backend.strip().lower()
+    if be not in ("nftables", "iptables"):
+        raise ValueError(f"Unsupported backend: {backend} (expected nftables or iptables)")
+    if wg_interface is not None and wg_interface != "":
+        if not _IFACE_RE.match(wg_interface):
+            raise ValueError(f"Invalid interface name: {wg_interface}")
+    if tor_uid is not None and not (0 <= int(tor_uid) <= 65535):
+        raise ValueError("tor_uid must be in 0..65535")
+
+    if be == "nftables":
+        return _gen_nft_killswitch(key, wg_interface or None, tor_uid, allow_lan)
+    return _gen_iptables_killswitch(key, wg_interface or None, tor_uid, allow_lan)
+
+
+def _gen_nft_killswitch(profile: str, wg_iface: str | None, tor_uid: int | None, allow_lan: bool) -> str:
+    lines = [
+        f"# KaeruNet OpSec killswitch ({profile}) — generated offline",
+        "table inet kaeru_killswitch {",
+        "    chain input {",
+        "        type filter hook input priority 0; policy drop;",
+        "        iifname \"lo\" accept",
+    ]
+    if profile != PROFILE_AIRGAP_HARDENED:
+        lines.append("        ct state established,related accept")
+    if allow_lan and profile != PROFILE_AIRGAP_HARDENED:
+        lines.append("        ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept")
+    lines += [
+        "        counter drop",
+        "    }",
+        "    chain forward {",
+        "        type filter hook forward priority 0; policy drop;",
+        "        counter drop",
+        "    }",
+        "    chain output {",
+    ]
+    if profile == PROFILE_NORMAL:
+        lines += [
+            "        type filter hook output priority 0; policy accept;",
+            "        oifname \"lo\" accept",
+        ]
+        if wg_iface:
+            lines.append(f"        # Advisory WireGuard interface: {wg_iface}")
+    elif profile == PROFILE_STEALTH:
+        lines += [
+            "        type filter hook output priority 0; policy drop;",
+            "        oifname \"lo\" accept",
+            "        ct state established,related accept",
+            "        udp dport 53 counter reject comment \"block plaintext DNS leak\"",
+            "        tcp dport 53 counter reject comment \"block plaintext DNS leak\"",
+        ]
+        if wg_iface:
+            lines.append(f"        oifname \"{wg_iface}\" accept comment \"allow WireGuard tunnel\"")
+        else:
+            lines.append("        tcp dport 853 accept comment \"allow DNS-over-TLS\"")
+            lines.append("        tcp dport 443 accept comment \"allow HTTPS\"")
+        if allow_lan:
+            lines.append("        ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept")
+        lines.append("        counter drop")
+    elif profile == PROFILE_TOR_STRICT:
+        uid = 9001 if tor_uid is None else int(tor_uid)
+        lines += [
+            "        type filter hook output priority 0; policy drop;",
+            "        oifname \"lo\" accept",
+            "        ct state established,related accept",
+            f"        meta skuid {uid} accept comment \"allow Tor daemon egress\"",
+            "        tcp dport { 9040, 9050 } ip daddr 127.0.0.1 accept",
+            "        udp dport 9053 ip daddr 127.0.0.1 accept",
+        ]
+        if allow_lan:
+            lines.append("        ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept")
+        lines.append("        counter reject comment \"drop all non-Tor egress\"")
+    else:  # PROFILE_AIRGAP_HARDENED
+        lines += [
+            "        type filter hook output priority 0; policy drop;",
+            "        oifname \"lo\" accept",
+            "        counter drop comment \"airgap loopback only\"",
+        ]
+    lines += [
+        "    }",
+        "}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _gen_iptables_killswitch(profile: str, wg_iface: str | None, tor_uid: int | None, allow_lan: bool) -> str:
+    lines = [
+        f"# KaeruNet OpSec killswitch ({profile}) — iptables/ip6tables",
+        "iptables -w -F OUTPUT",
+        "ip6tables -w -F OUTPUT",
+        "iptables -w -P INPUT DROP",
+        "ip6tables -w -P INPUT DROP",
+        "iptables -w -P FORWARD DROP",
+        "ip6tables -w -P FORWARD DROP",
+    ]
+    if profile == PROFILE_NORMAL:
+        lines += [
+            "iptables -w -P OUTPUT ACCEPT",
+            "ip6tables -w -P OUTPUT ACCEPT",
+            "iptables -w -A OUTPUT -o lo -j ACCEPT",
+            "ip6tables -w -A OUTPUT -o lo -j ACCEPT",
+        ]
+    elif profile == PROFILE_STEALTH:
+        lines += [
+            "iptables -w -P OUTPUT DROP",
+            "ip6tables -w -P OUTPUT DROP",
+            "iptables -w -A OUTPUT -o lo -j ACCEPT",
+            "ip6tables -w -A OUTPUT -o lo -j ACCEPT",
+            "iptables -w -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+            "iptables -w -A OUTPUT -p udp --dport 53 -j REJECT",
+            "iptables -w -A OUTPUT -p tcp --dport 53 -j REJECT",
+            "ip6tables -w -A OUTPUT -p udp --dport 53 -j REJECT",
+            "ip6tables -w -A OUTPUT -p tcp --dport 53 -j REJECT",
+        ]
+        if wg_iface:
+            lines.append(f"iptables -w -A OUTPUT -o {wg_iface} -j ACCEPT")
+            lines.append(f"ip6tables -w -A OUTPUT -o {wg_iface} -j ACCEPT")
+        else:
+            lines.append("iptables -w -A OUTPUT -p tcp --dport 853 -j ACCEPT")
+            lines.append("iptables -w -A OUTPUT -p tcp --dport 443 -j ACCEPT")
+        if allow_lan:
+            lines.append("iptables -w -A OUTPUT -d 192.168.0.0/16 -j ACCEPT")
+            lines.append("iptables -w -A OUTPUT -d 10.0.0.0/8 -j ACCEPT")
+    elif profile == PROFILE_TOR_STRICT:
+        uid = 9001 if tor_uid is None else int(tor_uid)
+        lines += [
+            "iptables -w -P OUTPUT DROP",
+            "ip6tables -w -P OUTPUT DROP",
+            "iptables -w -A OUTPUT -o lo -j ACCEPT",
+            "ip6tables -w -A OUTPUT -o lo -j ACCEPT",
+            "iptables -w -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+            f"iptables -w -A OUTPUT -m owner --uid-owner {uid} -j ACCEPT",
+            "iptables -w -A OUTPUT -d 127.0.0.1 -p tcp -m multiport --dports 9040,9050 -j ACCEPT",
+            "iptables -w -A OUTPUT -d 127.0.0.1 -p udp --dport 9053 -j ACCEPT",
+        ]
+        if allow_lan:
+            lines.append("iptables -w -A OUTPUT -d 192.168.0.0/16 -j ACCEPT")
+            lines.append("iptables -w -A OUTPUT -d 10.0.0.0/8 -j ACCEPT")
+        lines.append("iptables -w -A OUTPUT -j REJECT")
+        lines.append("ip6tables -w -A OUTPUT -j REJECT")
+    else:  # PROFILE_AIRGAP_HARDENED
+        lines += [
+            "iptables -w -P OUTPUT DROP",
+            "ip6tables -w -P OUTPUT DROP",
+            "iptables -w -A OUTPUT -o lo -j ACCEPT",
+            "ip6tables -w -A OUTPUT -o lo -j ACCEPT",
+            "iptables -w -A OUTPUT -j DROP",
+            "ip6tables -w -A OUTPUT -j DROP",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def evaluate_killswitch_status(profile: str, chains: Sequence[NftRuleSummary]) -> KillswitchStatus:
+    """Assess whether the active nftables ruleset satisfies the selected OpSec profile."""
+    key = profile.strip().lower()
+    if key not in OPSEC_PROFILES:
+        raise ValueError(f"Unknown OpSec profile: {profile}")
+    spec = OPSEC_PROFILES[key]
+    if not spec.requires_killswitch:
+        return KillswitchStatus(key, KS_NOT_REQUIRED, "Normal profile does not require a strict egress killswitch.")
+    out_drop = any(c.chain == "output" and c.policy == "drop" for c in chains)
+    in_drop = any(c.chain == "input" and c.policy == "drop" for c in chains)
+    if out_drop and in_drop:
+        return KillswitchStatus(key, KS_ACTIVE, f"Output and input default-drop killswitch detected for {spec.label}.")
+    if out_drop or in_drop:
+        return KillswitchStatus(key, KS_PARTIAL, "Only one direction has default-drop policy; leak risk remains.")
+    return KillswitchStatus(key, KS_INACTIVE, f"No default-drop killswitch chain found for {spec.label} profile.")
+
+
+def score_ap_risk(
+    ssid: str,
+    bssid: str = "",
+    *,
+    encryption: str = "WPA2",
+    is_hidden: bool = False,
+    known_bssids: Sequence[str] = (),
+    known_encryption: str | None = None,
+    captive_http_status: int | None = None,
+    dns_answers: Sequence[str] = (),
+    gateway_ip: str = "",
+) -> ApRiskReport:
+    """Score rogue-AP, evil-twin, and captive-portal risk (0..100)."""
+    score = 0
+    signals: list[str] = []
+    enc = encryption.strip().upper()
+    norm_bssid = bssid.strip().lower()
+    known_set = {b.strip().lower() for b in known_bssids if b.strip()}
+
+    if enc in ("", "OPEN", "NONE", "NOPASS"):
+        score += 35
+        signals.append("Open/unencrypted Wi-Fi network.")
+    elif enc == "WEP":
+        score += 30
+        signals.append("Weak legacy WEP encryption.")
+
+    if known_set and norm_bssid and norm_bssid not in known_set:
+        score += 40
+        signals.append("Evil-twin indicator: BSSID does not match pinned AP list for this SSID.")
+
+    if known_encryption:
+        rank = {"OPEN": 0, "NONE": 0, "NOPASS": 0, "WEP": 1, "WPA": 2, "WPA2": 3, "WPA3": 4}
+        k_rank = rank.get(known_encryption.strip().upper(), 0)
+        c_rank = rank.get(enc, 0)
+        if c_rank < k_rank:
+            score += 45
+            signals.append(f"Security downgrade detected ({known_encryption.upper()} -> {enc or 'OPEN'}).")
+
+    if captive_http_status is not None and captive_http_status in (200, 301, 302, 303, 307, 308):
+        score += 25
+        signals.append(f"Captive-portal hijack indicator (HTTP {captive_http_status} on probe).")
+
+    for ans in dns_answers:
+        try:
+            addr = ipaddress.ip_address(ans.strip())
+            if addr.is_private or addr.is_loopback or (gateway_ip and str(addr) == gateway_ip.strip()):
+                score += 25
+                signals.append(f"Suspicious DNS hijack answer ({ans}) pointing to local/gateway address.")
+                break
+        except ValueError:
+            continue
+
+    low_ssid = ssid.strip().lower()
+    if any(hint in low_ssid for hint in _LURE_SSID_HINTS):
+        score += 10
+        signals.append("SSID matches common public/lure hotspot pattern.")
+
+    if is_hidden:
+        score += 10
+        signals.append("Hidden SSID broadcast.")
+
+    clamped = min(100, max(0, score))
+    level = "HIGH" if clamped >= 60 else "MEDIUM" if clamped >= 25 else "LOW"
+    return ApRiskReport(score=clamped, level=level, signals=tuple(signals))
+
+
+def audit_opsec_profile(
+    profile: str,
+    flows: Sequence[NetFlow],
+    *,
+    chains: Sequence[NftRuleSummary] = (),
+    mac_randomized: bool = False,
+    dot_enabled: bool = False,
+    radios_active: Sequence[str] = (),
+    wg_validation: WireGuardValidation | None = None,
+) -> ProfileAuditReport:
+    """Audit live posture against an OpSec profile (pure function, zero side effects)."""
+    key = profile.strip().lower()
+    if key not in OPSEC_PROFILES:
+        raise ValueError(f"Unknown OpSec profile: {profile}")
+    spec = OPSEC_PROFILES[key]
+    score = 100
+    findings: list[str] = []
+
+    counts = summarize_counts(flows)
+    ks = evaluate_killswitch_status(key, chains)
+    if spec.requires_killswitch and ks.state != KS_ACTIVE:
+        score -= 35 if ks.state == KS_INACTIVE else 15
+        findings.append(f"Killswitch {ks.state}: {ks.summary}")
+
+    if spec.mac_randomization and not mac_randomized:
+        score -= 15
+        findings.append("MAC randomization is not enabled.")
+    if spec.dot_required and not dot_enabled:
+        score -= 20
+        findings.append("DNS-over-TLS (DoT) is not enabled.")
+    if spec.radios_off and radios_active:
+        score -= 35
+        findings.append("Active radio(s) during Airgap-Hardened profile: " + ", ".join(radios_active))
+
+    if counts.get(CLASS_TRACKER, 0) > 0:
+        score -= min(25, 5 * counts[CLASS_TRACKER])
+        findings.append(f"{counts[CLASS_TRACKER]} active tracker endpoint(s) detected.")
+
+    if key == PROFILE_TOR_STRICT and counts.get(CLASS_WAN, 0) > 0:
+        score -= 30
+        findings.append(f"{counts[CLASS_WAN]} non-Tor WAN socket(s) active under Tor-Strict.")
+    if key == PROFILE_AIRGAP_HARDENED:
+        egress = counts.get(CLASS_WAN, 0) + counts.get(CLASS_LAN, 0) + counts.get(CLASS_TRACKER, 0)
+        if egress > 0:
+            score -= 40
+            findings.append(f"{egress} non-loopback socket(s) active under Airgap-Hardened.")
+
+    if wg_validation is not None and wg_validation.risk == RISK_HIGH:
+        score -= 25
+        findings.append("WireGuard configuration has HIGH risk findings.")
+
+    final_score = max(0, min(100, score))
+    status = "PASS" if final_score >= 80 else "WARN" if final_score >= 50 else "FAIL"
+    return ProfileAuditReport(profile=key, status=status, score=final_score, findings=tuple(findings))

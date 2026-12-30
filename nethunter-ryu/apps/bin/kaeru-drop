@@ -10,9 +10,10 @@ import threading
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import kaeru_drop_core as core
+import kaeru_qr_stream as qr_stream
 import kaeru_ui as ui
 from kaeru_pages import Pages, card, entry, refill, run_app, value_text
-from kaeru_ui import GLib, Gtk
+from kaeru_ui import Gdk, GLib, Gtk
 
 
 class Window(Pages):
@@ -20,6 +21,7 @@ class Window(Pages):
     PAGES = (
         ("send", "Send", "arrow-up"),
         ("receive", "Receive", "download"),
+        ("airgap", "Air-Gap", "scan-search"),
         ("history", "History", "history"),
     )
 
@@ -28,9 +30,19 @@ class Window(Pages):
         self.selected_file = None
         self.recv_stop = None
         self.history_items = []
+        self.ag_file = None
+        self.ag_frames = []
+        self.ag_idx = 0
+        self.ag_playing = False
+        self.ag_fps = 4
+        self.ag_timer = 0
+        self.ag_assembler = qr_stream.StreamReassembler()
+        self.ag_verified = None
         self._build_send()
         self._build_receive()
+        self._build_airgap()
         self._render_history()
+        self.connect("destroy", lambda *_: self._stop_airgap_timer())
 
     def _build_send(self):
         self.file_label = ui.label("No file selected", "kaeru-soft", wrap=True)
@@ -272,6 +284,211 @@ class Window(Pages):
         frac = 1.0 if total <= 0 else max(0.0, min(1.0, cur / total))
         bar.set_fraction(frac)
         bar.set_text(f"{int(frac * 100)}%")
+
+    def _build_airgap(self):
+        self.ag_file_label = ui.label("No file selected (or type note below)", "kaeru-soft", wrap=True)
+        self.ag_note_entry = entry("Short text note to stream (no history)")
+        self.ag_send_pass = entry("Optional AES-256-GCM passphrase", secret=True)
+        self.ag_frame_label = ui.label("Frame: —", "kaeru-title")
+        self.ag_picture = Gtk.Picture(height_request=260, hexpand=True)
+        self.ag_send_status = ui.label("Zero radios required. KQR1 chunks include CRC-32 + SHA-256.", "kaeru-soft", wrap=True)
+
+        self.ag_recv_entry = Gtk.TextView(wrap_mode=Gtk.WrapMode.CHAR)
+        self.ag_recv_entry.set_size_request(-1, 90)
+        self.ag_recv_scroll = Gtk.ScrolledWindow(child=self.ag_recv_entry, min_content_height=90)
+        self.ag_recv_pass = entry("Passphrase (if encrypted)", secret=True)
+        self.ag_recv_progress = Gtk.ProgressBar(show_text=True, text="Waiting for KQR1 frames")
+        self.ag_recv_status = ui.label("Paste one or more KQR1|... frames (in any order). Never saved to history.", "kaeru-soft", wrap=True)
+
+        def set_fps(val):
+            self.ag_fps = int(val)
+            if self.ag_playing:
+                self._start_airgap_timer()
+
+        refill(
+            self.bodies["airgap"],
+            ui.hero(
+                "Air-Gapped QR Stream",
+                "KQR1 animated QR sender & chunked receiver (max 256 KiB). Wire-compatible with KaeruQR & KaeruDrop.",
+                ui.Icon("scan-search", 34, tile=64, tint="teal"),
+                "blue",
+            ),
+            card(
+                ui.label("Send via Animated QR", "kaeru-section"),
+                self.ag_file_label,
+                ui.line(
+                    ui.main_button("Pick file", self._ag_pick_file),
+                    ui.main_button("Clear file", self._ag_clear_file),
+                ),
+                self.ag_note_entry,
+                self.ag_send_pass,
+                ui.chips(("2", "4", "6"), "4", set_fps),
+                ui.main_button("Encode KQR1 Stream", self._ag_encode),
+                self.ag_frame_label,
+                self.ag_picture,
+                ui.line(
+                    ui.main_button("Prev", lambda: self._ag_step(-1)),
+                    ui.main_button("Play/Pause", self._ag_toggle_play),
+                    ui.main_button("Next", lambda: self._ag_step(1)),
+                ),
+                ui.main_button("Copy current frame", self._ag_copy_frame),
+                self.ag_send_status,
+            ),
+            card(
+                ui.label("Receive KQR1 Frames", "kaeru-section"),
+                self.ag_recv_scroll,
+                self.ag_recv_pass,
+                ui.line(
+                    ui.main_button("Add / Verify frames", self._ag_add_frames),
+                    ui.main_button("Reset", self._ag_reset_recv, red=True),
+                ),
+                self.ag_recv_progress,
+                self.ag_recv_status,
+                ui.main_button("Save verified file", self._ag_save_verified),
+            ),
+        )
+
+    def _ag_pick_file(self):
+        def picked(dialog, result):
+            try:
+                path = Path(dialog.open_finish(result).get_path())
+            except GLib.Error:
+                return
+            self.ag_file = path
+            self.ag_file_label.set_label(f"{path.name} ({path.stat().st_size:,} bytes)")
+
+        Gtk.FileDialog(title="Select file for KQR1 air-gap stream").open(self, None, picked)
+
+    def _ag_clear_file(self):
+        self.ag_file = None
+        self.ag_file_label.set_label("No file selected (or type note below)")
+
+    def _ag_encode(self):
+        pw = self.ag_send_pass.get_text() or None
+        try:
+            if self.ag_file is not None:
+                frames = core.encode_airgap_file(self.ag_file, passphrase=pw)
+            else:
+                text = self.ag_note_entry.get_text()
+                if not text:
+                    return self.say("Pick a file or enter text first")
+                frames = core.encode_airgap_bytes(text.encode("utf-8"), filename="note.txt", passphrase=pw)
+        except core.DropError as exc:
+            return self.fail(exc)
+        self.ag_frames = frames
+        self.ag_idx = 0
+        self.ag_playing = len(frames) > 1
+        self._ag_render_frame()
+        if self.ag_playing:
+            self._start_airgap_timer()
+        else:
+            self._stop_airgap_timer()
+        enc_label = "AES-256-GCM" if pw else "plaintext"
+        self.ag_send_status.set_label(f"Ready: {len(frames)} KQR1 frame(s) ({enc_label}).")
+
+    def _ag_render_frame(self):
+        if not self.ag_frames:
+            return
+        frame = self.ag_frames[self.ag_idx]
+        self.ag_frame_label.set_label(f"Frame {self.ag_idx + 1}/{len(self.ag_frames)}")
+        try:
+            png = qr_stream.render_frame_png_bytes(frame, module_px=5)
+            texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(png))
+            self.ag_picture.set_paintable(texture)
+        except Exception as exc:
+            self.ag_send_status.set_label(f"QR render unavailable: {exc}")
+
+    def _ag_step(self, delta):
+        if not self.ag_frames:
+            return
+        self.ag_playing = False
+        self._stop_airgap_timer()
+        self.ag_idx = (self.ag_idx + delta) % len(self.ag_frames)
+        self._ag_render_frame()
+
+    def _ag_toggle_play(self):
+        if len(self.ag_frames) <= 1:
+            return
+        self.ag_playing = not self.ag_playing
+        if self.ag_playing:
+            self._start_airgap_timer()
+        else:
+            self._stop_airgap_timer()
+
+    def _start_airgap_timer(self):
+        self._stop_airgap_timer()
+        ms = max(120, int(1000 / max(1, self.ag_fps)))
+
+        def tick():
+            if not self.ag_playing or not self.ag_frames:
+                self.ag_timer = 0
+                return False
+            self.ag_idx = (self.ag_idx + 1) % len(self.ag_frames)
+            self._ag_render_frame()
+            return True
+
+        self.ag_timer = GLib.timeout_add(ms, tick)
+
+    def _stop_airgap_timer(self):
+        if self.ag_timer:
+            GLib.source_remove(self.ag_timer)
+            self.ag_timer = 0
+
+    def _ag_copy_frame(self):
+        if not self.ag_frames:
+            return self.say("Encode a stream first")
+        self.copy(self.ag_frames[self.ag_idx], secret=True)
+
+    def _ag_add_frames(self):
+        buf = self.ag_recv_entry.get_buffer()
+        start, end = buf.get_bounds()
+        raw_text = buf.get_text(start, end, False)
+        lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
+        if lines:
+            for line in lines:
+                try:
+                    self.ag_assembler.add_frame(line)
+                except qr_stream.QrStreamError as exc:
+                    self.ag_recv_status.set_label(f"Rejected frame: {exc}")
+                    return self.fail(exc)
+            buf.set_text("")
+        if self.ag_assembler.total:
+            self._set_prog(self.ag_recv_progress, self.ag_assembler.received_count, self.ag_assembler.total)
+        if self.ag_assembler.is_complete:
+            try:
+                pw = self.ag_recv_pass.get_text() or None
+                payload = self.ag_assembler.assemble(passphrase=pw)
+                self.ag_verified = payload
+                self.ag_recv_status.set_label(
+                    f"Verified: {payload.filename} ({len(payload.data):,} B) · SHA-256 {payload.payload_sha256[:16]}…"
+                )
+                self.say("Air-gap payload verified")
+            except qr_stream.QrStreamError as exc:
+                self.ag_verified = None
+                self.ag_recv_status.set_label(f"Verify failed: {exc}")
+        elif self.ag_assembler.total:
+            miss = self.ag_assembler.missing_indices
+            self.ag_recv_status.set_label(
+                f"Received {self.ag_assembler.received_count}/{self.ag_assembler.total}. Missing: {miss[:12]}"
+            )
+
+    def _ag_reset_recv(self):
+        self.ag_assembler.reset()
+        self.ag_verified = None
+        self.ag_recv_pass.set_text("")
+        self.ag_recv_progress.set_fraction(0.0)
+        self.ag_recv_progress.set_text("Waiting for KQR1 frames")
+        self.ag_recv_status.set_label("Reset. Nothing saved to history.")
+
+    def _ag_save_verified(self):
+        if self.ag_verified is None:
+            return self.say("No verified air-gap payload yet")
+        try:
+            saved = core.save_airgap_payload(self.ag_verified, self.recv_dir)
+            self.ag_recv_status.set_label(f"Saved safely: {saved}")
+            self.say(f"Saved {saved.name}")
+        except core.DropError as exc:
+            self.fail(exc)
 
     def _render_history(self):
         rows = [

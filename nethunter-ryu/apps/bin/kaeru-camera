@@ -12,6 +12,7 @@ import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import kaeru_camera_core as core
 import kaeru_ui as ui
 from kaeru_ui import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk
@@ -110,6 +111,7 @@ class Window(Adw.ApplicationWindow):
         self.pixels = self.table = None
         self.newest, self.queued, self.lock = None, False, threading.Lock()
         self.video, self.delay, self.counting, self.last, self.looking = False, 0, 0, None, False
+        self.forensic_mode, self.last_photo_bytes, self.last_receipt = False, None, None
         self.zoom, self.tilt, self.focusing = 1.0, 0, False
         self.set_default_size(380, 760)
         self.add_css_class("camera")
@@ -172,7 +174,13 @@ class Window(Adw.ApplicationWindow):
         grid = Gtk.ToggleButton(child=ui.Icon("layout-grid", 20), tooltip_text="Guide lines")
         grid.add_css_class("cam-chip")
         grid.connect("toggled", lambda b: (setattr(self.view, "grid", b.get_active()), self.view.queue_draw()))
-        tools = ui.line(self.timer, self.bias, grid, spacing=8)
+        self.forensic_btn = Gtk.ToggleButton(label="Forensic", tooltip_text="Chain-of-custody SHA-256 + EXIF scrub verification")
+        self.forensic_btn.add_css_class("cam-chip")
+        self.forensic_btn.connect("toggled", self.toggle_forensic)
+        self.export_kcase_btn = Gtk.Button(label=".kcase", tooltip_text="Export last forensic capture as encrypted .kcase", sensitive=False)
+        self.export_kcase_btn.add_css_class("cam-chip")
+        self.export_kcase_btn.connect("clicked", lambda *_: self.export_forensic_kcase())
+        tools = ui.line(self.timer, self.bias, grid, self.forensic_btn, self.export_kcase_btn, spacing=8)
         bar = ui.column(*([self.lens_row] if scan else [self.lens_row, tools, main, modes]), spacing=12)
         bar.add_css_class("cam-bar")
         self.toasts = Adw.ToastOverlay(child=ui.column(over, bar))
@@ -388,16 +396,104 @@ class Window(Adw.ApplicationWindow):
 
     def save(self, rgb, w, h):
         path = None
+        receipt_path = None
         try:
             path = core.name_for(self.folder, "IMG", ".jpg")
             pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(rgb), GdkPixbuf.Colorspace.RGB, False, 8, w, h, w * 3)
-            pixbuf.savev(str(path), "jpeg", ["quality"], ["93"])
+            if self.forensic_mode:
+                ok, buf = pixbuf.save_to_bufferv("jpeg", ["quality"], ["93"])
+                if not ok:
+                    raise core.CameraError("JPEG encoding failed")
+                clean_jpg = core.strip_jpeg_metadata(bytes(buf))
+                meta = core.inspect_jpeg_metadata(clean_jpg)
+                if not meta["exif_scrubbed"]:
+                    raise core.CameraError("EXIF scrub verification failed")
+                jpg_fd = os.open(path, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(jpg_fd, "wb") as jfh:
+                    jfh.write(clean_jpg)
+                    jfh.flush()
+                    os.fsync(jfh.fileno())
+                receipt = core.build_custody_receipt(
+                    clean_jpg,
+                    media_type="image/jpeg",
+                    lens=self.lens,
+                    exif_scrubbed=True,
+                )
+                receipt_path = path.with_suffix(".receipt.json")
+                fd = os.open(receipt_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(core.canonical_json_bytes(receipt))
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                self.last_photo_bytes = clean_jpg
+                self.last_receipt = receipt
+                GLib.idle_add(self.forensic_saved, receipt)
+            else:
+                pixbuf.savev(str(path), "jpeg", ["quality"], ["93"])
             small = pixbuf.scale_simple(108, max(1, 108 * h // w), GdkPixbuf.InterpType.BILINEAR)
-        except (GLib.Error, OSError, core.CameraError) as e:
+        except (GLib.Error, OSError, ValueError, core.CameraError) as e:
             if path:
                 path.unlink(missing_ok=True)
+            if receipt_path:
+                receipt_path.unlink(missing_ok=True)
             return GLib.idle_add(self.photo_failed, str(e))
         GLib.idle_add(self.saved, path, small)
+
+    def toggle_forensic(self, btn):
+        self.forensic_mode = btn.get_active()
+        self.tell("Forensic Mode ON" if self.forensic_mode else None)
+
+    def forensic_saved(self, receipt):
+        self.export_kcase_btn.set_sensitive(True)
+        short_hash = receipt["capture_sha256"][:12]
+        self.say(f"Forensic receipt saved ({short_hash}…, EXIF clean)")
+        return False
+
+    def export_forensic_kcase(self):
+        if not self.last_photo_bytes:
+            return self.say("Take a Forensic photo first")
+        photo_bytes = self.last_photo_bytes
+        pw_row = Adw.PasswordEntryRow(title="Passphrase")
+        confirm_row = Adw.PasswordEntryRow(title="Confirm passphrase")
+        hmac_row = Adw.PasswordEntryRow(title="Optional HMAC seal key")
+        box = ui.column(pw_row, confirm_row, hmac_row, spacing=6)
+
+        def on_confirm():
+            pw = pw_row.get_text()
+            pw2 = confirm_row.get_text()
+            hmac_key = hmac_row.get_text() or None
+            pw_row.set_text("")
+            confirm_row.set_text("")
+            hmac_row.set_text("")
+            if not pw or pw != pw2:
+                return self.say("Passphrases must match and not be empty")
+
+            def saved(dialog, result):
+                try:
+                    dest = dialog.save_finish(result).get_path()
+                    if not dest:
+                        return
+                    lens = self.lens
+                    self.say("Encrypting .kcase…")
+                    ui.background(
+                        lambda: core.pack_forensic_kcase(
+                            dest,
+                            photo_bytes,
+                            pw,
+                            media_type="image/jpeg",
+                            lens=lens,
+                            hmac_key=hmac_key,
+                        ),
+                        lambda _res: self.say(f"Exported {Path(dest).name}"),
+                        lambda exc: self.say(f"Export failed: {exc}"),
+                    )
+                except GLib.Error as exc:
+                    if not exc.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                        self.say(f"Export failed: {exc}")
+
+            Gtk.FileDialog(title="Export Forensic .kcase", initial_name="evidence.kcase").save(self, None, saved)
+
+        ui.ask(self, "Export Forensic .kcase", "Pack EXIF-scrubbed photo + custody receipt into AES-256-GCM .kcase.", "Export", on_confirm, extra=box)
 
     def saved(self, path, small=None):
         self.last = path

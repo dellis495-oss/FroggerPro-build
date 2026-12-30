@@ -1,0 +1,110 @@
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Unit tests for kaeru_control_core."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+LIB = Path(__file__).resolve().parents[1] / "lib"
+sys.path.insert(0, str(LIB))
+
+import kaeru_control_core as ctrl
+import kaeru_qr_core as qr_core
+
+
+class ControlCoreTests(unittest.TestCase):
+    def test_services_allowlist_and_toggle(self):
+        calls = []
+
+        def runner(argv, timeout=15.0):
+            calls.append(argv)
+            if "is-active" in argv:
+                return 0, "active\n", ""
+            return 0, "", ""
+
+        svcs = ctrl.list_services(runner=runner, which=lambda _: "/usr/bin/systemctl")
+        self.assertTrue(any(s["name"] == "tor" and s["active"] for s in svcs))
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.toggle_service("evil;rm -rf /", True, runner=runner, which=lambda _: "/usr/bin/systemctl")
+        res = ctrl.toggle_service("tor", False, runner=runner, which=lambda _: "/usr/bin/systemctl")
+        self.assertEqual(res["action"], "stop")
+
+    def test_doctor_parser(self):
+        payload = json.dumps({"status": "ok", "summary": "All digests match", "selinux": {"status": "ok", "detail": "enforcing"}})
+        rep = ctrl.parse_doctor_output(payload, returncode=0)
+        self.assertEqual(rep.status, "ok")
+        self.assertEqual(len(rep.checks), 1)
+        bad = ctrl.parse_doctor_output("TAMPER DETECTED on boot_a", returncode=1)
+        self.assertEqual(bad.status, "fail")
+
+    def test_usb_gadget_safety(self):
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.set_usb_gadget_mode("invalid-mode")
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.set_usb_gadget_mode("mass-storage-ro", iso_path=None)
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "not-iso.txt"
+            bad.write_text("x")
+            with self.assertRaises(ctrl.ControlError):
+                ctrl.set_usb_gadget_mode("mass-storage-ro", iso_path=bad)
+            iso = Path(tmp) / "live.iso"
+            iso.write_bytes(b"iso")
+            link = Path(tmp) / "link.iso"
+            link.symlink_to(iso)
+            with self.assertRaises(ctrl.ControlError):
+                ctrl.set_usb_gadget_mode("mass-storage-ro", iso_path=link)
+            seen = []
+
+            def runner(argv, timeout=15.0):
+                seen.append(argv)
+                return 0, "", ""
+
+            ctrl.set_usb_gadget_mode("mass-storage-ro", iso_path=iso, runner=runner, which=lambda c: "/usr/sbin/kaeru-usb-gadget.sh" if "gadget" in c else None)
+            self.assertEqual(seen[0][-1], str(iso))
+
+    def test_yubikey_enrollment_and_recovery_qr(self):
+        meta = ctrl.build_yubikey_enrollment("12345678", 2, "hmac-sha1-composite")
+        self.assertEqual(meta["slot"], 2)
+        self.assertEqual(len(meta["challenge_hex"]), 64)
+        rec = ctrl.build_slot_b_recovery_qr("ryu-root", 1, b"\x42" * 32)
+        self.assertTrue(rec["sensitive"])
+        parsed = qr_core.parse_luks_recovery_uri(rec["uri"])
+        self.assertEqual(parsed["target"], "ryu-root")
+        self.assertEqual(parsed["slot"], 1)
+
+    def test_handoff_queue_safety(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            good = root / "bundle.kcase"
+            good.write_bytes(b"abc")
+            target = root / "secret.txt"
+            target.write_bytes(b"xyz")
+            link = root / "link.kcase"
+            link.symlink_to(target)
+            items = ctrl.list_handoff_queue(root)
+            names = [i["name"] for i in items]
+            self.assertIn("bundle.kcase", names)
+            self.assertNotIn("link.kcase", names)
+            with self.assertRaises(ctrl.ControlError):
+                ctrl.remove_handoff_item("../escape", root)
+            with self.assertRaises(ctrl.ControlError):
+                ctrl.remove_handoff_item("link.kcase", root)
+            self.assertTrue(ctrl.remove_handoff_item("bundle.kcase", root))
+            self.assertFalse(good.exists())
+
+    def test_switch_to_android_requires_confirm(self):
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.trigger_switch_to_android(confirmed=False)
+        calls = []
+        ctrl.trigger_switch_to_android(
+            confirmed=True,
+            runner=lambda argv, timeout=15.0: (calls.append(argv), (0, "", ""))[1],
+            which=lambda c: "/usr/local/bin/ryu-switch-android" if c == "ryu-switch-android" else None,
+        )
+        self.assertEqual(calls, [["/usr/local/bin/ryu-switch-android"]])
+
+
+if __name__ == "__main__":
+    unittest.main()

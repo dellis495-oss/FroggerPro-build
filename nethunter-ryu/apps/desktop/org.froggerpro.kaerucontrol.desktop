@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Ryu Control
+Comment=Service controls, kaeru-doctor boot integrity, USB gadget, YubiKey, handoff queue and Android switch
+Keywords=Control;Doctor;USB;YubiKey;Handoff;Android;Slot;
+Exec=kaeru-control
+Icon=/usr/share/ryukaeru/icons/org.froggerpro.kaerucontrol.svg
+Terminal=false
+Categories=System;Settings;Security;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

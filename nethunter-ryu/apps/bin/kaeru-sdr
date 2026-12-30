@@ -6,10 +6,11 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import kaeru_sdr_core as core
 import kaeru_ui as ui
 from kaeru_pages import Pages, card, entry, refill, run_app
-from kaeru_ui import GLib, Gtk
+from kaeru_ui import Adw, GLib, Gtk
 
 BOOKMARKS_FILE = Path.home() / ".local/share/kaeru-sdr/bookmarks.json"
 
@@ -123,6 +124,8 @@ class Window(Pages):
         super().__init__(app)
         self.preset = core.PRESETS[0]
         self.wf = core.WaterfallBuffer(512, rows=64)
+        self.detector = core.RfBurstDetector(spike_threshold_db=18.0, floor_jump_db=8.0, cooldown_frames=2)
+        self.active_profile = None
         self.frame_idx = 0
         self.running = True
         self.radio = None            # None: only the demo signal is shown
@@ -148,6 +151,7 @@ class Window(Pages):
         self.freq_label = ui.label(self._freq_title(), "kaeru-section")
         self.source_label = ui.label("", "kaeru-soft", wrap=True)
         self.peak_list = ui.column(spacing=6)
+        self.anomaly_list = ui.column(spacing=6)
         address = entry("Address of rtl_tcp", lambda text: setattr(self, "address", text))
         address.set_text(self.address)
         self.radio_button = ui.main_button("Connect radio", self._toggle_radio)
@@ -155,8 +159,11 @@ class Window(Pages):
         refill(
             self.bodies["spectrum"],
             card(self.freq_label, self.source_label, self.view,
-                 ui.line(ui.main_button("Pause / Run", self._toggle_run), ui.main_button("Export CSV", self._export_csv),
+                 ui.line(ui.main_button("Pause / Run", self._toggle_run),
+                         ui.main_button("Export CSV", self._export_csv),
+                         ui.main_button("Export .kcase", self._export_kcase),
                          homogeneous=True)),
+            self.anomaly_list,
             self.peak_list,
             card(ui.label("Radio", "kaeru-section"),
                  ui.label("Plug in an RTL-SDR stick and start rtl_tcp in the terminal, then connect.", "kaeru-soft", wrap=True),
@@ -217,6 +224,16 @@ class Window(Pages):
         refill(self.peak_list)
 
     def _build_bands(self):
+        profile_rows = [
+            ui.row(
+                prof.name,
+                prof.description,
+                "shield-check",
+                lambda p=prof: self._activate_profile(p),
+                ui.badge(f"{len(prof.preset_ids)} bands", "good"),
+            )
+            for prof in core.SCANNER_PROFILES
+        ]
         rows = [
             ui.row(
                 p.name,
@@ -227,7 +244,15 @@ class Window(Pages):
             )
             for p in core.PRESETS
         ]
-        refill(self.bodies["bands"], ui.group("Bands", rows))
+        refill(self.bodies["bands"], ui.group("Scanner Profiles", profile_rows), ui.group("Bands", rows))
+
+    def _activate_profile(self, prof):
+        presets = core.profile_presets(prof.id)
+        if not presets:
+            return
+        self.active_profile = prof.id
+        self._select_preset(presets[0])
+        self.say(f"Profile: {prof.name} ({presets[0].name})")
 
     def _build_bookmarks(self):
         self.bm_label = ""
@@ -277,8 +302,23 @@ class Window(Pages):
             self.frame_idx += 1
         self.wf.push(psd)
         peaks = core.detect_peaks(psd, self.preset.center_hz, self.preset.sample_rate_hz, threshold_above_floor_db=10.0)
+        self.detector.analyze(psd, self.preset.center_hz, self.preset.sample_rate_hz, band=self.preset.name)
         self.last_bins, self.last_demo = psd, not self.radio
         self.view.update(psd, self.wf.matrix(), peaks)
+        ev_rows = [
+            ui.row(
+                f"{ev.kind}: {core.format_freq_mhz(ev.freq_hz)}",
+                f"{ev.band} · {ev.power_db:.1f} dBFS (+{ev.delta_db:.1f} dB)",
+                "triangle-alert",
+                red=True,
+            )
+            for ev in reversed(self.detector.events[-5:])
+        ]
+        refill(
+            self.anomaly_list,
+            ui.group(f"RF Anomaly Watch ({len(self.detector.events)})",
+                     ev_rows or [ui.row("No burst/power-spike anomalies detected", icon="shield-check")]),
+        )
         rows = [
             ui.row(core.format_freq_mhz(pk.freq_hz), f"{pk.power_db:.1f} dBFS  |  {pk.snr_db:.1f} dB above noise", "activity")
             for pk in peaks[:5]
@@ -302,6 +342,51 @@ class Window(Pages):
         except OSError as exc:
             return self.fail(exc)
         self.say(f"Saved {out.name}")
+
+    def _export_kcase(self):
+        if not len(self.last_bins):
+            return self.say("Nothing to export yet")
+        payload = {
+            "preset": self.preset.id,
+            "band": self.preset.name,
+            "center_hz": self.preset.center_hz,
+            "sample_rate_hz": self.preset.sample_rate_hz,
+            "modulation": self.preset.modulation,
+            "demo_signal": bool(self.last_demo),
+            "profile": self.active_profile,
+            "anomalies": self.detector.summary(),
+        }
+        csv_text = core.export_spectrum_csv(self.last_bins, self.preset.center_hz, self.preset.sample_rate_hz)
+        pw_row = Adw.PasswordEntryRow(title="Passphrase")
+        confirm_row = Adw.PasswordEntryRow(title="Confirm passphrase")
+        box = ui.column(pw_row, confirm_row, spacing=6)
+
+        def on_confirm():
+            pw = pw_row.get_text()
+            pw2 = confirm_row.get_text()
+            pw_row.set_text("")
+            confirm_row.set_text("")
+            if not pw or pw != pw2:
+                return self.say("Passphrases must match and not be empty")
+
+            def saved(dialog, result):
+                try:
+                    dest = dialog.save_finish(result).get_path()
+                    if not dest:
+                        return
+                    self.say("Encrypting .kcase…")
+                    ui.background(
+                        lambda: core.export_capture_kcase(dest, payload, pw, csv_text=csv_text),
+                        lambda _p: self.say(f"Exported {Path(dest).name}"),
+                        self.fail,
+                    )
+                except GLib.Error as exc:
+                    if not exc.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                        self.fail(exc)
+
+            Gtk.FileDialog(title="Export RF Evidence", initial_name=f"sdr-{self.preset.id}.kcase").save(self, None, saved)
+
+        ui.ask(self, "Export .kcase Evidence", "Encrypt RF capture metadata, anomalies, and spectrum CSV.", "Export", on_confirm, extra=box)
 
     def _on_bm_label(self, text):
         self.bm_label = text.strip()

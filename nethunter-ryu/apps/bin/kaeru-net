@@ -134,13 +134,19 @@ class Window(Pages):
     def __init__(self, app):
         super().__init__(app)
         self.flows = []
+        self.nft_rules = []
         self.active_filter = "ALL"
+        self.selected_profile = core.PROFILE_STEALTH
+        self.ks_backend = "nftables"
         self.seg_bar = SegmentedCanvas()
         self.spark = SparklineCanvas()
         self.flow_box = ui.column(spacing=8)
         self.stats_label = ui.label("Scanning sockets…", "kaeru-soft")
         self.nft_box = ui.column(spacing=8)
         self.mode_preview_label = value_text("")
+        self.ks_status_label = ui.label("Killswitch status: checking…", "kaeru-soft", wrap=True)
+        self.ks_rules_out = value_text("")
+        self.wg_result_label = ui.label("Paste WireGuard config above (PrivateKey is never logged).", "kaeru-soft", wrap=True)
         self.export_status = ui.label("No snapshot exported yet.", "kaeru-soft", wrap=True)
         self._build_live()
         self._build_rules()
@@ -201,8 +207,72 @@ class Window(Pages):
             self.mode_preview_label.set_label(core.mode_command(mode))
 
         pick_mode("hardened")
+
+        self.profile_desc = ui.label("", "kaeru-soft", wrap=True)
+        self.wg_iface_entry = entry("WireGuard interface (optional, e.g. wg0)")
+        self.wg_config_view = Gtk.TextView(wrap_mode=Gtk.WrapMode.NONE)
+        self.wg_config_view.set_size_request(-1, 120)
+        wg_scroll = Gtk.ScrolledWindow(child=self.wg_config_view, min_content_height=120)
+
+        def update_ks():
+            spec = core.OPSEC_PROFILES[self.selected_profile]
+            self.profile_desc.set_label(spec.summary)
+            iface = self.wg_iface_entry.get_text().strip() or None
+            try:
+                rules_txt = core.generate_killswitch_rules(
+                    self.selected_profile, backend=self.ks_backend, wg_interface=iface
+                )
+                self.ks_rules_out.set_label(rules_txt.strip())
+            except ValueError as exc:
+                self.ks_rules_out.set_label(str(exc))
+            ks = core.evaluate_killswitch_status(self.selected_profile, self.nft_rules)
+            self.ks_status_label.set_label(f"Killswitch: {ks.state} — {ks.summary}")
+
+        def pick_profile(key):
+            self.selected_profile = key
+            update_ks()
+
+        def pick_backend(be):
+            self.ks_backend = be
+            update_ks()
+
+        def validate_wg():
+            buf = self.wg_config_view.get_buffer()
+            s, e = buf.get_bounds()
+            txt = buf.get_text(s, e, False)
+            res = core.parse_and_validate_wireguard(txt)
+            lines = [
+                f"Risk: {res.risk} · Valid: {res.valid} · Peers: {res.peer_count}",
+                f"PrivateKey: {'present' if res.has_private_key else 'missing'} ({'valid format' if res.private_key_valid else 'invalid'}) — never logged",
+                f"Killswitch hook: {'present' if res.has_killswitch_hook else 'MISSING'}",
+                f"Full tunnel: IPv4={res.full_tunnel_v4} IPv6={res.full_tunnel_v6}",
+            ]
+            if res.issues:
+                lines.extend(f"• {issue}" for issue in res.issues)
+            self.wg_result_label.set_label("\n".join(lines))
+
+        self._update_ks = update_ks
+        update_ks()
+
         refill(
             self.bodies["rules"],
+            card(
+                ui.label("OpSec Profile & Killswitch", "kaeru-section"),
+                ui.chips(tuple(core.OPSEC_PROFILES), self.selected_profile, pick_profile),
+                self.profile_desc,
+                self.ks_status_label,
+                ui.chips(("nftables", "iptables"), "nftables", pick_backend),
+                self.wg_iface_entry,
+                ui.main_button("Regenerate killswitch", update_ks),
+                self.ks_rules_out,
+                ui.main_button("Copy ruleset", lambda: self.copy(self.ks_rules_out.get_label())),
+            ),
+            card(
+                ui.label("WireGuard Config Validator", "kaeru-section"),
+                wg_scroll,
+                ui.main_button("Validate (no key logging)", validate_wg),
+                self.wg_result_label,
+            ),
             card(
                 ui.label("Security modes", "kaeru-section"),
                 ui.chips(tuple(core.MODES), "hardened", pick_mode),
@@ -248,6 +318,7 @@ class Window(Pages):
 
         def done(data):
             self.flows, rules = data
+            self.nft_rules = rules
             counts = core.summarize_counts(self.flows)
             self.seg_bar.update(counts)
             self.spark.push(len(self.flows))
@@ -258,6 +329,8 @@ class Window(Pages):
             )
             self._render_flows()
             self._render_nft(rules)
+            if hasattr(self, "_update_ks"):
+                self._update_ks()
             if not quiet:
                 self.say(f"Refreshed {len(self.flows)} sockets")
 

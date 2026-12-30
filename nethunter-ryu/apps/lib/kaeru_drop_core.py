@@ -608,3 +608,76 @@ def local_lan_addresses() -> list[str]:
                 continue
             found.append((name, socket.inet_ntoa(raw[20:24])))
     return pick_lan_addresses(found)
+
+
+# ------------------------------------------------------------------ Air-Gap KQR1 QR Stream
+
+def _qr_stream_mod():
+    import kaeru_qr_stream as qr_stream
+    return qr_stream
+
+
+def encode_airgap_bytes(
+    data: bytes,
+    filename: str = "payload.bin",
+    passphrase: str | None = None,
+    chunk_bytes: int | None = None,
+    transfer_id: str | None = None,
+) -> list[str]:
+    """Encode raw bytes into canonical KQR1 animated QR frame strings."""
+    qs = _qr_stream_mod()
+    try:
+        return qs.encode_stream(
+            data,
+            filename=qs.sanitize_filename(filename),
+            chunk_bytes=qs.DEFAULT_CHUNK_BYTES if chunk_bytes is None else chunk_bytes,
+            transfer_id=transfer_id,
+            passphrase=passphrase or None,
+        )
+    except qs.QrStreamError as exc:
+        raise DropError(str(exc)) from exc
+
+
+def encode_airgap_file(
+    file_path: str | Path,
+    passphrase: str | None = None,
+    chunk_bytes: int | None = None,
+    transfer_id: str | None = None,
+) -> list[str]:
+    """Read a small file (<= 256 KiB, non-symlink) and encode it as KQR1 QR frames."""
+    qs = _qr_stream_mod()
+    src = Path(file_path)
+    if src.is_symlink() or not src.is_file():
+        raise DropError(f"Not a regular file: {src}")
+    size = src.stat().st_size
+    if size > qs.MAX_PAYLOAD_BYTES:
+        raise DropError(f"File exceeds {qs.MAX_PAYLOAD_BYTES // 1024} KiB air-gap QR limit")
+    data = src.read_bytes()
+    return encode_airgap_bytes(
+        data,
+        filename=src.name,
+        passphrase=passphrase,
+        chunk_bytes=chunk_bytes,
+        transfer_id=transfer_id,
+    )
+
+
+def decode_airgap_frames(
+    frames: list[str] | tuple[str, ...],
+    passphrase: str | None = None,
+):
+    """Reassemble and SHA-256 verify KQR1 QR frames into a `QrStreamPayload`."""
+    qs = _qr_stream_mod()
+    try:
+        return qs.decode_stream(list(frames), passphrase=passphrase or None)
+    except qs.QrStreamError as exc:
+        raise DropError(str(exc)) from exc
+
+
+def save_airgap_payload(payload, dest_dir: str | Path) -> Path:
+    """Safely save a verified KQR1 payload to `dest_dir` (no traversal, symlink, or overwrite)."""
+    qs = _qr_stream_mod()
+    try:
+        return qs.write_received_payload(payload, dest_dir)
+    except qs.QrStreamError as exc:
+        raise DropError(str(exc)) from exc

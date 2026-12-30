@@ -3,13 +3,16 @@
 """Pure-Python core for Kaeru Recon: Wi-Fi/BLE parsing, monitor detection, congestion, and baseline diffing."""
 from dataclasses import asdict, dataclass
 import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 
 BASELINE_VERSION = 1
 
@@ -43,6 +46,7 @@ class BleDevice:
     name: str
     rssi_dbm: int | None = None
     seen_at: str = ""
+    fingerprint: str = ""
 
 
 @dataclass
@@ -545,3 +549,293 @@ def scan_ble() -> tuple[str, list[BleDevice]]:
     if rc != 0:
         return "bluetoothctl", []
     return "bluetoothctl", parse_bluetoothctl_devices(out)
+
+
+@dataclass
+class AnomalyReport:
+    generated_utc: str
+    site: str
+    evil_twins: list[dict]
+    downgrades: list[dict]
+    hidden_aps: list[dict]
+    rogue_aps: list[dict]
+    persistent_trackers: list[dict]
+    window_count: int = 1
+
+    @property
+    def total_anomalies(self) -> int:
+        return (
+            len(self.evil_twins)
+            + len(self.downgrades)
+            + len(self.hidden_aps)
+            + len(self.rogue_aps)
+            + len(self.persistent_trackers)
+        )
+
+    def to_dict(self) -> dict:
+        return {
+            "version": 1,
+            "generated_utc": self.generated_utc,
+            "site": self.site,
+            "window_count": self.window_count,
+            "summary": {
+                "evil_twins": len(self.evil_twins),
+                "downgrades": len(self.downgrades),
+                "hidden_aps": len(self.hidden_aps),
+                "rogue_aps": len(self.rogue_aps),
+                "persistent_trackers": len(self.persistent_trackers),
+                "total": self.total_anomalies,
+            },
+            "evil_twins": self.evil_twins,
+            "downgrades": self.downgrades,
+            "hidden_aps": self.hidden_aps,
+            "rogue_aps": self.rogue_aps,
+            "persistent_trackers": self.persistent_trackers,
+        }
+
+
+def _ble_tracker_key(dev: BleDevice) -> str:
+    if dev.fingerprint and dev.fingerprint.strip():
+        return "fp:" + dev.fingerprint.strip().lower()
+    return "mac:" + dev.mac.strip().upper()
+
+
+def _utc_iso(ts: float | None = None) -> str:
+    dt = datetime.datetime.fromtimestamp(time.time() if ts is None else ts, tz=datetime.timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class AnomalyWatcher:
+    """Continuous baseline diffing and persistent BLE tracker detection across distinct windows."""
+
+    def __init__(
+        self,
+        baseline: dict | None = None,
+        *,
+        site: str = "default",
+        min_windows: int = 3,
+        min_window_gap_sec: float = 60.0,
+    ):
+        if min_windows < 2:
+            raise ValueError("min_windows must be >= 2")
+        if min_window_gap_sec <= 0:
+            raise ValueError("min_window_gap_sec must be > 0")
+        self.baseline = validate_baseline(baseline) if baseline is not None else None
+        self.site = str((self.baseline or {}).get("site") or site or "default").strip()[:64]
+        self.min_windows = int(min_windows)
+        self.min_window_gap_sec = float(min_window_gap_sec)
+        self._seen_windows: set[str] = set()
+        self._ble_history: dict[str, dict] = {}
+        self._known_ble_macs: set[str] = set()
+        if self.baseline is not None:
+            self._known_ble_macs = {
+                str(b.get("address") or b.get("mac")).upper()
+                for b in self.baseline["ble"]
+                if b.get("address") or b.get("mac")
+            }
+
+    def set_baseline(self, baseline: dict | None) -> None:
+        self.baseline = validate_baseline(baseline) if baseline is not None else None
+        if self.baseline is not None:
+            self.site = str(self.baseline.get("site") or self.site).strip()[:64]
+            self._known_ble_macs = {
+                str(b.get("address") or b.get("mac")).upper()
+                for b in self.baseline["ble"]
+                if b.get("address") or b.get("mac")
+            }
+        else:
+            self._known_ble_macs = set()
+
+    def _detect_evil_twins_no_baseline(self, aps: list[WifiAp]) -> tuple[list[dict], list[dict], list[dict]]:
+        by_ssid: dict[str, list[WifiAp]] = {}
+        hidden_aps: list[dict] = []
+        for ap in aps:
+            if ap.hidden:
+                hidden_aps.append({**asdict(ap), "reason": "Hidden SSID observed"})
+            else:
+                by_ssid.setdefault(ap.ssid, []).append(ap)
+
+        evil_twins: list[dict] = []
+        downgrades: list[dict] = []
+        for ssid, group in by_ssid.items():
+            if len(group) < 2:
+                continue
+            ranks = {ap.bssid.upper(): security_rank(ap.security) for ap in group}
+            max_rank = max(ranks.values())
+            min_rank = min(ranks.values())
+            if min_rank < max_rank:
+                for ap in group:
+                    r = ranks[ap.bssid.upper()]
+                    if r < max_rank:
+                        entry = {
+                            **asdict(ap),
+                            "reason": f"Evil twin candidate: mixed security on SSID '{ssid}' ({normalize_security(ap.security)})",
+                        }
+                        evil_twins.append(entry)
+                        downgrades.append(entry)
+        return evil_twins, downgrades, hidden_aps
+
+    def observe(
+        self,
+        aps: list[WifiAp],
+        ble_devices: list[BleDevice],
+        *,
+        timestamp: float | None = None,
+        window_id: str | None = None,
+        location: str = "",
+    ) -> AnomalyReport:
+        ts = time.time() if timestamp is None else float(timestamp)
+        loc = (location or "").strip()[:64]
+        if window_id is not None and str(window_id).strip():
+            wid = str(window_id).strip()[:64]
+        else:
+            bucket = int(ts // self.min_window_gap_sec)
+            wid = f"{bucket}:{loc}" if loc else f"t:{bucket}"
+        self._seen_windows.add(wid)
+        ts_iso = _utc_iso(ts)
+
+        # Update BLE sliding-window history.
+        for dev in ble_devices:
+            mac = dev.mac.upper()
+            if mac in self._known_ble_macs:
+                continue
+            key = _ble_tracker_key(dev)
+            rec = self._ble_history.setdefault(key, {
+                "key": key,
+                "macs": set(),
+                "names": set(),
+                "windows": set(),
+                "locations": set(),
+                "first_seen": ts_iso,
+                "last_seen": ts_iso,
+                "rssi_min": dev.rssi_dbm,
+                "rssi_max": dev.rssi_dbm,
+            })
+            rec["macs"].add(mac)
+            if dev.name:
+                rec["names"].add(dev.name)
+            rec["windows"].add(wid)
+            if loc:
+                rec["locations"].add(loc)
+            rec["last_seen"] = ts_iso
+            if dev.rssi_dbm is not None:
+                rec["rssi_min"] = dev.rssi_dbm if rec["rssi_min"] is None else min(rec["rssi_min"], dev.rssi_dbm)
+                rec["rssi_max"] = dev.rssi_dbm if rec["rssi_max"] is None else max(rec["rssi_max"], dev.rssi_dbm)
+
+        persistent_trackers: list[dict] = []
+        for rec in self._ble_history.values():
+            win_count = len(rec["windows"])
+            if win_count >= self.min_windows:
+                loc_list = sorted(rec["locations"])
+                persistent_trackers.append({
+                    "key": rec["key"],
+                    "macs": sorted(rec["macs"]),
+                    "names": sorted(rec["names"]),
+                    "window_count": win_count,
+                    "windows": sorted(rec["windows"]),
+                    "locations": loc_list,
+                    "first_seen": rec["first_seen"],
+                    "last_seen": rec["last_seen"],
+                    "rssi_min": rec["rssi_min"],
+                    "rssi_max": rec["rssi_max"],
+                    "reason": (
+                        f"Persistent BLE tracker across {win_count} windows"
+                        + (f" ({len(loc_list)} locations)" if len(loc_list) > 1 else "")
+                    ),
+                })
+        persistent_trackers.sort(key=lambda t: (-t["window_count"], t["key"]))
+
+        if self.baseline is not None:
+            diff = diff_baseline(self.baseline, aps, ble_devices)
+            evil_twins = [r for r in diff.rogue_aps if "evil twin" in r.get("reason", "").lower()]
+            evil_bssids = {r.get("bssid", "").upper() for r in evil_twins}
+            rogue_only = [r for r in diff.rogue_aps if r.get("bssid", "").upper() not in evil_bssids]
+            # Also promote known-BSSID security downgrades into evil_twins alert list if not already there.
+            for d in diff.downgrades:
+                b = d.get("bssid", "").upper()
+                if b not in evil_bssids:
+                    evil_twins.append(d)
+                    evil_bssids.add(b)
+            downgrades = diff.downgrades
+            hidden_aps = diff.hidden_new
+        else:
+            evil_twins, downgrades, hidden_aps = self._detect_evil_twins_no_baseline(aps)
+            rogue_only = []
+
+        return AnomalyReport(
+            generated_utc=ts_iso,
+            site=self.site,
+            evil_twins=evil_twins,
+            downgrades=downgrades,
+            hidden_aps=hidden_aps,
+            rogue_aps=rogue_only,
+            persistent_trackers=persistent_trackers,
+            window_count=len(self._seen_windows),
+        )
+
+
+def _import_casebook():
+    try:
+        import kaeru_casebook  # type: ignore
+        return kaeru_casebook
+    except ImportError:
+        lib_dir = str(Path(__file__).resolve().parent)
+        if lib_dir not in sys.path:
+            sys.path.insert(0, lib_dir)
+        import kaeru_casebook  # type: ignore
+        return kaeru_casebook
+
+
+def _default_case_id(prefix: str, label: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "-", label or "default").strip("-")[:24] or "default"
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return f"{prefix}-{safe}-{stamp}"
+
+
+def export_anomalies_kcase_bytes(
+    report: AnomalyReport | dict,
+    passphrase: str,
+    *,
+    case_id: str | None = None,
+    origin: str = "linux",
+    iterations: int | None = None,
+    lat: float | None = None,
+    lon: float | None = None,
+) -> bytes:
+    """Serialize a recon anomaly report into an encrypted `.kcase` byte blob."""
+    cb = _import_casebook()
+    data = report.to_dict() if isinstance(report, AnomalyReport) else dict(report)
+    payload = json.dumps(data, indent=2, sort_keys=True).encode("utf-8")
+    cid = case_id or _default_case_id("recon", str(data.get("site") or "site"))
+    item: dict = {"kind": "recon_baseline", "path": "recon/anomalies.json", "data": payload}
+    if lat is not None:
+        item["lat"] = float(lat)
+    if lon is not None:
+        item["lon"] = float(lon)
+    iters = cb.DEFAULT_ITERATIONS if iterations is None else int(iterations)
+    return cb.pack_casebook_bytes(cid, [item], passphrase, origin=origin, iterations=iters)
+
+
+def export_anomalies_kcase(
+    dest_path: Path | str,
+    report: AnomalyReport | dict,
+    passphrase: str,
+    *,
+    case_id: str | None = None,
+    origin: str = "linux",
+    iterations: int | None = None,
+    lat: float | None = None,
+    lon: float | None = None,
+) -> Path:
+    """Write a recon anomaly report into an encrypted `.kcase` archive (0600, atomic, no symlinks)."""
+    cb = _import_casebook()
+    data = report.to_dict() if isinstance(report, AnomalyReport) else dict(report)
+    payload = json.dumps(data, indent=2, sort_keys=True).encode("utf-8")
+    cid = case_id or _default_case_id("recon", str(data.get("site") or "site"))
+    item: dict = {"kind": "recon_baseline", "path": "recon/anomalies.json", "data": payload}
+    if lat is not None:
+        item["lat"] = float(lat)
+    if lon is not None:
+        item["lon"] = float(lon)
+    iters = cb.DEFAULT_ITERATIONS if iterations is None else int(iterations)
+    return cb.pack_casebook(dest_path, cid, [item], passphrase, origin=origin, iterations=iters)

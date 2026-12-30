@@ -3,8 +3,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Kaeru Notes for Linux: encrypted KNV1 Markdown field notebook with templates & Burn Notes."""
 import copy
+import os
 from pathlib import Path
 import sys
+import tempfile
 import threading
 import time
 
@@ -14,9 +16,29 @@ for _cand in (_BASE / "lib/ryukaeru", _BASE / "lib"):
         sys.path.insert(0, str(_cand))
 
 import kaeru_notes_core as core
+import kaeru_sync as ksync
 import kaeru_ui as ui
+import kaeru_yubikey as yk
 from kaeru_pages import Pages, card, entry, new_passphrase_problem, passphrase_fields, refill, run_app, text_box
 from kaeru_ui import GLib
+
+
+def _atomic_write_0600(dest: Path, data: bytes) -> None:
+    if dest.is_symlink():
+        raise ValueError(f"Refusing symlink destination: {dest}")
+    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 class Window(Pages):
@@ -32,6 +54,9 @@ class Window(Pages):
         self.vault_path = core.default_notes_path()
         self.passphrase = ""
         self.vault = None
+        self.open_result = None
+        self.is_duress = False
+        self.yk_header = None
         self.filter_query = ""
         self.filter_tag = "All"
         self.save_lock = threading.Lock()
@@ -51,10 +76,10 @@ class Window(Pages):
             fields, go = passphrase_fields("Notebook passphrase", exists, self.unlock_or_create)
             refill(
                 body,
-                ui.hero("Notebook locked", f"KNV1 AES-256-GCM · {self.vault_path}", ui.Icon("folder-lock", 34, tile=64, tint="teal")),
+                ui.hero("Notebook locked", f"KNV1 / KNV2 AES-256-GCM · {self.vault_path}", ui.Icon("folder-lock", 34, tile=64, tint="teal")),
                 card(
                     ui.label("Same file format as Android KaeruNotes", "kaeru-section"),
-                    ui.label("PBKDF2-HMAC-SHA256 (600k) and AES-256-GCM.", "kaeru-soft", wrap=True),
+                    ui.label("PBKDF2-HMAC-SHA256 (600k) and AES-256-GCM. YubiKey KNV2 is detected automatically.", "kaeru-soft", wrap=True),
                     *fields,
                     ui.main_button("Unlock notebook" if exists else "Create notebook", go),
                 ),
@@ -73,10 +98,19 @@ class Window(Pages):
         search_field.connect("changed", lambda field: self._set_search(field.get_text()))
         self.results = ui.column()
         self._render_results()
+        extra_bar = []
+        if not self.is_duress:
+            extra_bar.append(ui.line(
+                ui.main_button("Sync ryu_shared", self._sync_sheet),
+                ui.main_button("Bind YubiKey", self._yubikey_setup_sheet),
+                ui.main_button("Decoy slot", self._duress_setup_sheet),
+                homogeneous=True,
+            ))
         refill(
             body,
             hero,
             search_field,
+            *extra_bar,
             ui.chips(tags, self.filter_tag if self.filter_tag in tags else "All", self._set_tag),
             self.results,
         )
@@ -114,9 +148,24 @@ class Window(Pages):
         if not passphrase:
             return self.say("Enter a passphrase")
         if self.vault_path.is_file():
+            def open_work():
+                if self.vault_path.is_symlink():
+                    raise ValueError("Refusing symlink notebook path")
+                blob = self.vault_path.read_bytes()
+                yk_hdr = core.peek_notes_yubikey_header(blob)
+                hmac_buf = None
+                try:
+                    if yk_hdr is not None:
+                        hdr = yk.YubiKeyHeader.from_dict(yk_hdr)
+                        hmac_buf = yk.challenge_response(hdr.slot, hdr.challenge_hex, serial=hdr.serial or None)
+                    res = core.decrypt_notes_open(blob, passphrase, hmac_response=hmac_buf)
+                    return res, yk_hdr
+                finally:
+                    yk.zeroize(hmac_buf)
+
             ui.background(
-                lambda: core.load_notes_file(self.vault_path, passphrase),
-                lambda v: self._on_unlocked(v, passphrase, "Notebook unlocked"),
+                open_work,
+                lambda out: self._on_unlocked(out[0], passphrase, out[1], "Notebook unlocked"),
                 self.fail,
             )
         else:
@@ -125,13 +174,26 @@ class Window(Pages):
             vault = core.NotesVault(name="Field Notebook")
             ui.background(
                 lambda: core.save_notes_file(self.vault_path, vault, passphrase),
-                lambda _p: self._on_unlocked(vault, passphrase, "New notebook created"),
+                lambda _p: self._on_unlocked(None, passphrase, None, "New notebook created", created_vault=vault),
                 self.fail,
             )
 
-    def _on_unlocked(self, vault, passphrase, msg):
-        self.vault = vault
+    def _on_unlocked(self, open_result, passphrase, yk_hdr, msg, created_vault=None):
+        if open_result is not None:
+            self.vault = open_result.vault
+            self.open_result = open_result
+            self.is_duress = bool(open_result.is_duress)
+        else:
+            self.vault = created_vault
+            self.open_result = None
+            self.is_duress = False
+        self.yk_header = yk_hdr
         self.passphrase = passphrase
+        if self.is_duress:
+            try:
+                self.get_clipboard().set_content(None)
+            except Exception:
+                pass
         burned = self.vault.prune_expired()
         self.say(f"{msg} ({len(burned)} burned)" if burned else msg)
         if burned:
@@ -146,6 +208,9 @@ class Window(Pages):
         while dialog := self.get_visible_dialog():
             dialog.force_close()
         self.vault = None
+        self.open_result = None
+        self.is_duress = False
+        self.yk_header = None
         self.passphrase = ""
         self.filter_query = ""
         self.filter_tag = "All"
@@ -158,13 +223,218 @@ class Window(Pages):
             return
         snapshot = copy.deepcopy(self.vault)  # later edits must not change it half-way through a save
         pw = self.passphrase
+        open_res = self.open_result
+        yk_hdr = self.yk_header
 
         def save():
             with self.save_lock:
-                core.save_notes_file(self.vault_path, snapshot, pw)
+                if open_res is not None and open_res.has_dual_slots:
+                    blob = self.vault_path.read_bytes()
+                    hmac_buf = None
+                    try:
+                        if yk_hdr is not None:
+                            hdr = yk.YubiKeyHeader.from_dict(yk_hdr)
+                            hmac_buf = yk.challenge_response(hdr.slot, hdr.challenge_hex, serial=hdr.serial or None)
+                        updated = core.update_dual_slot_notes(blob, open_res, snapshot, pw, hmac_response=hmac_buf)
+                    finally:
+                        yk.zeroize(hmac_buf)
+                    _atomic_write_0600(self.vault_path, updated)
+                elif yk_hdr is not None:
+                    hdr = yk.YubiKeyHeader.from_dict(yk_hdr)
+                    hmac_buf = yk.challenge_response(hdr.slot, hdr.challenge_hex, serial=hdr.serial or None)
+                    try:
+                        blob = core.encrypt_notes_yubikey(snapshot, pw, hdr, hmac_buf)
+                    finally:
+                        yk.zeroize(hmac_buf)
+                    _atomic_write_0600(self.vault_path, blob)
+                else:
+                    core.save_notes_file(self.vault_path, snapshot, pw)
         ui.background(save, lambda _: self.say(message), lambda exc: self.say(f"Not saved: {exc}"))
         self._render_notes()
         self._render_burn()
+
+    def _sync_sheet(self):
+        if self.vault is None or self.is_duress:
+            return self.say("Sync is unavailable right now")
+        default_remote = str(ksync.sync_dir_for("notes") / "kaerunotes.knv") if not ksync.DEFAULT_SYNC_ROOT.is_symlink() else ""
+        state = {"remote": default_remote, "remote_pw": ""}
+        rem_e = entry("Remote notebook path (ryu_shared)", lambda t: state.__setitem__("remote", t.strip()))
+        rem_e.set_text(state["remote"])
+        rpw_e = entry("Remote passphrase (leave empty if same)", lambda t: state.__setitem__("remote_pw", t), secret=True)
+
+        def run_sync():
+            remote_p = Path(state["remote"])
+            if not state["remote"]:
+                return self.say("Enter a remote notebook path")
+            local_pw = self.passphrase
+            rem_pw = state["remote_pw"] or local_pw
+            open_res = self.open_result
+            yk_hdr = self.yk_header
+
+            def work():
+                with self.save_lock:
+                    if (open_res is not None and open_res.has_dual_slots) or yk_hdr is not None:
+                        ksync.refuse_symlink(self.vault_path)
+                        ksync.refuse_symlink(remote_p)
+                        if not remote_p.is_file():
+                            raise ksync.SyncError(f"Remote notebook not found: {remote_p}")
+                        remote_v = core.load_notes_file(remote_p, rem_pw)
+                        merged, stats = ksync.merge_entries(
+                            [n.to_dict() for n in self.vault.notes],
+                            [n.to_dict() for n in remote_v.notes],
+                            default_device="linux",
+                        )
+                        backup = ksync.write_encrypted_backup(self.vault_path)
+                        snap = copy.deepcopy(self.vault)
+                        snap.notes = [core.NoteEntry.from_dict(d) for d in merged]
+                        hmac_buf = None
+                        try:
+                            if yk_hdr is not None:
+                                hdr = yk.YubiKeyHeader.from_dict(yk_hdr)
+                                hmac_buf = yk.challenge_response(hdr.slot, hdr.challenge_hex, serial=hdr.serial or None)
+                            if open_res is not None and open_res.has_dual_slots:
+                                blob = core.update_dual_slot_notes(self.vault_path.read_bytes(), open_res, snap, local_pw, hmac_response=hmac_buf)
+                            else:
+                                hdr = yk.YubiKeyHeader.from_dict(yk_hdr)
+                                blob = core.encrypt_notes_yubikey(snap, local_pw, hdr, hmac_buf)
+                        finally:
+                            yk.zeroize(hmac_buf)
+                        _atomic_write_0600(self.vault_path, blob)
+                        return {"backup_path": backup, "merged_count": len(merged), "stats": stats}, snap
+                    res = ksync.sync_notes_vault(
+                        self.vault_path, remote_p, local_pw,
+                        remote_passphrase=rem_pw, device_id="linux",
+                    )
+                    reloaded = core.load_notes_file(self.vault_path, local_pw)
+                    return res, reloaded
+
+            def done(out):
+                res, new_vault = out
+                self.vault = new_vault
+                st = res["stats"]
+                bname = Path(res["backup_path"]).name if res.get("backup_path") else "none"
+                self.say(f"Synced {res['merged_count']} (+{st['added_remote']} new, backup {bname})")
+                dlg.close()
+                self._render_notes()
+                self._render_burn()
+
+            ui.background(work, done, self.fail)
+
+        dlg = ui.sheet(
+            "Sync ryu_shared",
+            card(
+                ui.label("Deterministic LWW merge with encrypted 0600 pre-sync backup.", "kaeru-soft", wrap=True),
+                rem_e,
+                rpw_e,
+            ),
+            footer=ui.main_button("Merge now", run_sync),
+        )
+        dlg.present(self)
+
+    def _yubikey_setup_sheet(self):
+        if self.vault is None or self.is_duress:
+            return
+        info = yk.detect_yubikeys()
+        serials = info.get("serials") or []
+        state = {"serial": serials[0] if serials else "", "slot": 2, "mode": "hmac-sha1-composite"}
+        ser_e = entry("YubiKey serial (optional)", lambda t: state.__setitem__("serial", t.strip()))
+        ser_e.set_text(state["serial"])
+
+        def bind():
+            if not self.passphrase:
+                return self.say("Unlock the notebook first")
+            snap = copy.deepcopy(self.vault)
+            pw = self.passphrase
+
+            def work():
+                hdr = yk.YubiKeyHeader(serial=state["serial"], slot=state["slot"], challenge_hex=yk.new_challenge_hex(), mode=state["mode"])
+                hmac_buf = yk.challenge_response(hdr.slot, hdr.challenge_hex, serial=hdr.serial or None)
+                try:
+                    blob = core.encrypt_notes_yubikey(snap, pw, hdr, hmac_buf)
+                finally:
+                    yk.zeroize(hmac_buf)
+                _atomic_write_0600(self.vault_path, blob)
+                return hdr.to_dict()
+
+            def done(hdr_dict):
+                self.yk_header = hdr_dict
+                self.open_result = None
+                dlg.close()
+                self.say("Notebook bound to YubiKey (KNV2)")
+                self._render_notes()
+
+            ui.background(work, done, self.fail)
+
+        dlg = ui.sheet(
+            "Bind YubiKey (KNV2)",
+            card(
+                ui.label(
+                    f"Detected: {', '.join(serials) if serials else 'none (insert key before binding)'}",
+                    "kaeru-soft",
+                    wrap=True,
+                ),
+                ser_e,
+                ui.chips(("Slot 1", "Slot 2"), "Slot 2", lambda s: state.__setitem__("slot", 1 if s == "Slot 1" else 2)),
+                ui.chips(("hmac-sha1-composite", "hmac-sha1-only"), state["mode"], lambda m: state.__setitem__("mode", m)),
+            ),
+            footer=ui.main_button("Challenge & bind KNV2", bind),
+        )
+        dlg.present(self)
+
+    def _duress_setup_sheet(self):
+        if self.vault is None or self.is_duress:
+            return
+        state = {"pw": "", "repeat": "", "name": "Field Notebook"}
+
+        def save_duress():
+            if problem := new_passphrase_problem(state["pw"], state["repeat"]):
+                return self.say(problem)
+            if state["pw"] == self.passphrase:
+                return self.say("Use a different passphrase from the primary notebook")
+            snap = copy.deepcopy(self.vault)
+            primary_pw = self.passphrase
+            decoy_pw = state["pw"]
+            decoy_vault = core.NotesVault(name=state["name"].strip() or "Field Notebook")
+            yk_hdr = self.yk_header
+
+            def work():
+                hmac_buf = None
+                try:
+                    hdr = yk.YubiKeyHeader.from_dict(yk_hdr) if yk_hdr is not None else None
+                    if hdr is not None:
+                        hmac_buf = yk.challenge_response(hdr.slot, hdr.challenge_hex, serial=hdr.serial or None)
+                    core.save_notes_with_duress(
+                        self.vault_path, snap, primary_pw, decoy_vault, decoy_pw,
+                        yubikey_header=hdr, hmac_response=hmac_buf,
+                    )
+                    return core.load_notes_open(self.vault_path, primary_pw, hmac_response=hmac_buf)
+                finally:
+                    yk.zeroize(hmac_buf)
+
+            def done(new_res):
+                state["pw"] = ""
+                state["repeat"] = ""
+                self.open_result = new_res
+                dlg.close()
+                self.say("Notebook security updated")
+
+            ui.background(work, done, self.fail)
+
+        dlg = ui.sheet(
+            "Configure decoy slot",
+            card(
+                ui.label(
+                    "Stores an equal-sized encrypted second slot alongside your notebook with uniform failure behavior.",
+                    "kaeru-soft",
+                    wrap=True,
+                ),
+                entry("Decoy notebook name", lambda t: state.__setitem__("name", t)),
+                entry("Alternate passphrase", lambda t: state.__setitem__("pw", t), secret=True),
+                entry("Repeat alternate passphrase", lambda t: state.__setitem__("repeat", t), secret=True),
+            ),
+            footer=ui.main_button("Save dual-slot notebook", save_duress),
+        )
+        dlg.present(self)
 
     def new_note(self, template_key="quick", burn_seconds=0):
         if self.vault is None:

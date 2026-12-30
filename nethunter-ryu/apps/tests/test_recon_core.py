@@ -151,6 +151,87 @@ class ReconCoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             core.scan_wifi("wlan0;id")
 
+    def test_anomaly_watcher_evil_twin_hidden_and_ble_tracker(self):
+        base = core.build_baseline(
+            "hq",
+            [core.WifiAp("AA:BB:CC:DD:EE:01", "HQ-Corp", 6, 2437, -50, "WPA3")],
+            [core.BleDevice("11:11:11:11:11:11", "KnownWatch", -65)],
+        )
+        watcher = core.AnomalyWatcher(base, min_windows=3, min_window_gap_sec=60.0)
+        aps = [
+            core.WifiAp("FF:00:00:00:00:01", "HQ-Corp", 6, 2437, -45, "OPEN"),   # evil twin + downgrade
+            core.WifiAp("FF:00:00:00:00:02", "", 11, 2462, -70, "WPA2", hidden=True),
+            core.WifiAp("FF:00:00:00:00:03", "Cafe", 1, 2412, -80, "WPA2"),
+        ]
+        # Window 1 & 2: below threshold
+        r1 = watcher.observe(aps, [
+            core.BleDevice("11:11:11:11:11:11", "KnownWatch", -60),
+            core.BleDevice("99:88:77:66:55:44", "TagX", -70, fingerprint="fp-tagx"),
+        ], timestamp=1000.0, location="north")
+        self.assertEqual(len(r1.evil_twins), 1)
+        self.assertEqual(len(r1.hidden_aps), 1)
+        self.assertEqual(len(r1.rogue_aps), 1)
+        self.assertEqual(r1.persistent_trackers, [])
+
+        # Same window repeated must NOT count twice
+        r1_dup = watcher.observe(aps, [
+            core.BleDevice("99:88:77:66:55:44", "TagX", -68, fingerprint="fp-tagx"),
+        ], timestamp=1010.0, location="north")
+        self.assertEqual(r1_dup.persistent_trackers, [])
+
+        # Window 2 with rotated MAC but same fingerprint
+        r2 = watcher.observe(aps, [
+            core.BleDevice("AA:88:77:66:55:44", "TagX", -62, fingerprint="fp-tagx"),
+        ], timestamp=1100.0, location="central")
+        self.assertEqual(r2.persistent_trackers, [])
+
+        # Window 3 triggers persistent tracker alert
+        r3 = watcher.observe(aps, [
+            core.BleDevice("BB:88:77:66:55:44", "TagX", -58, fingerprint="fp-tagx"),
+        ], timestamp=1200.0, location="south")
+        self.assertEqual(len(r3.persistent_trackers), 1)
+        t = r3.persistent_trackers[0]
+        self.assertEqual(t["window_count"], 3)
+        self.assertEqual(len(t["locations"]), 3)
+        self.assertEqual(len(t["macs"]), 3)
+
+    def test_anomaly_watcher_no_baseline_mixed_security_evil_twin(self):
+        watcher = core.AnomalyWatcher(baseline=None, min_windows=2)
+        aps = [
+            core.WifiAp("01:02:03:04:05:06", "Airport", 36, 5180, -52, "WPA3"),
+            core.WifiAp("0A:0B:0C:0D:0E:0F", "Airport", 6, 2437, -44, "OPEN"),
+            core.WifiAp("0A:0B:0C:0D:0E:11", "", 1, 2412, -75, "WPA2", hidden=True),
+        ]
+        rep = watcher.observe(aps, [], timestamp=100.0)
+        self.assertEqual(len(rep.evil_twins), 1)
+        self.assertEqual(rep.evil_twins[0]["bssid"], "0A:0B:0C:0D:0E:0F")
+        self.assertEqual(len(rep.hidden_aps), 1)
+
+    def test_export_anomalies_kcase_roundtrip_and_tamper(self):
+        import kaeru_casebook as cb
+
+        watcher = core.AnomalyWatcher(site="field-alpha", min_windows=2)
+        rep = watcher.observe(
+            [core.WifiAp("AA:BB:CC:DD:EE:01", "", 1, 2412, -70, "OPEN", hidden=True)],
+            [],
+            timestamp=500.0,
+        )
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "anomalies.kcase"
+            core.export_anomalies_kcase(out, rep, "correct-horse", iterations=1000)
+            self.assertEqual(out.stat().st_mode & 0o777, 0o600)
+            manifest, files = cb.unpack_casebook_bytes(out.read_bytes(), "correct-horse", iterations=1000)
+            self.assertEqual(manifest["items"][0]["kind"], "recon_baseline")
+            self.assertIn("recon/anomalies.json", files)
+            # Wrong passphrase fails closed
+            with self.assertRaises(cb.CasebookError):
+                cb.unpack_casebook_bytes(out.read_bytes(), "wrong-pass", iterations=1000)
+            # Symlink destination refused
+            link = Path(d) / "link.kcase"
+            link.symlink_to(out)
+            with self.assertRaises(cb.CasebookError):
+                core.export_anomalies_kcase(link, rep, "correct-horse", iterations=1000)
+
 
 if __name__ == "__main__":
     unittest.main()

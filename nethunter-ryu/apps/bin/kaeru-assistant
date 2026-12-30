@@ -154,6 +154,7 @@ class Window(Adw.ApplicationWindow):
     def _build(self):
         header = Adw.HeaderBar()
         header.pack_start(ui.icon_button("history", "Chats", self.show_chats))
+        header.pack_start(ui.icon_button("terminal", "Offline tools", self.show_tools))
         self.picker = Gtk.Button(height_request=44)
         self.picker.set_css_classes(["flat", "kaeru-icon-button"])
         self.picker.connect("clicked", lambda *_: self.show_engines())
@@ -307,8 +308,12 @@ class Window(Adw.ApplicationWindow):
                                             ui.label(name, "heading", margin_top=10),
                                             ui.label(note, "kaeru-soft", wrap=True), spacing=2), lambda t=text: self.fill(t)))
         self.welcome.append(ui.grid(cards))
-        self.welcome.append(ui.group(rows=[ui.row("Check this phone's health", "Adds a report you can read before sending",
-                                                  "activity", self.add_report, ui.Icon("chevron-right", 18))]))
+        self.welcome.append(ui.group(rows=[
+            ui.row("Check this phone's health", "Adds a report you can read before sending",
+                   "activity", self.add_report, ui.Icon("chevron-right", 18)),
+            ui.row("Offline local tools", "Zero API key or network · read-only",
+                   "terminal", self.show_tools, ui.Icon("chevron-right", 18)),
+        ]))
         self.log.append(self.welcome)
 
     def show_chats(self):
@@ -362,6 +367,130 @@ class Window(Adw.ApplicationWindow):
         dialog = ui.sheet("Chats", ui.group(rows=rows or [ui.row("No chats yet", "They show up here", "message-circle")]),
                           ui.group(rows=extra))
         dialog.present(self)
+
+    # ------------------------------------------------------------ offline tools
+
+    def show_tools(self):
+        """Sandboxed read-only offline tools (usable with zero API key or network)."""
+        tool_icons = {
+            "ryu_health": "activity",
+            "recon_diff": "scan-search",
+            "net_explain": "shield",
+            "voice_to_notes": "file-text",
+        }
+        rows = [
+            ui.row(
+                name.replace("_", " ").title(),
+                desc,
+                tool_icons.get(name, "terminal"),
+                lambda n=name: self.open_tool(n),
+                ui.badge("Offline", "good"),
+            )
+            for name, desc in core.LOCAL_TOOLS.items()
+        ]
+        ui.sheet(
+            "Offline tools",
+            ui.group(
+                "Read-only local tools",
+                rows,
+                "Runs locally with no shell execution, file writes, API key, or network.",
+            ),
+        ).present(self)
+
+    def open_tool(self, name):
+        desc = core.LOCAL_TOOLS[name]
+        output = Gtk.Label(label="", xalign=0, wrap=True, wrap_mode=2, selectable=True)
+        output.add_css_class("monospace")
+        output.add_css_class("caption")
+        status = ui.label(desc, "kaeru-soft", wrap=True)
+        attach_btn = ui.main_button("Attach result to chat", lambda: None)
+        attach_btn.set_visible(False)
+        copy_btn = ui.main_button("Copy output", lambda: self.get_clipboard().set(output.get_text()))
+        copy_btn.set_visible(False)
+        last_result = {"text": ""}
+
+        def attach():
+            if last_result["text"]:
+                self.set_attachment((f"Tool: {name}", last_result["text"][:core.ATTACH_LIMIT], None))
+                dlg.close()
+                self.say("Tool result attached to draft")
+
+        attach_btn.connect("clicked", lambda *_: attach())
+
+        inputs = []
+        arg_builders = []
+
+        if name == "recon_diff":
+            base_buf = Gtk.TextBuffer()
+            scan_buf = Gtk.TextBuffer()
+            for title, buf in (("Baseline JSON (dict)", base_buf), ("Current scan JSON ({\"aps\":[],\"ble\":[]})", scan_buf)):
+                tv = Gtk.TextView(buffer=buf, wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=8, bottom_margin=8, left_margin=8, right_margin=8)
+                tv.add_css_class("monospace")
+                sc = Gtk.ScrolledWindow(child=tv, min_content_height=88, max_content_height=140, hscrollbar_policy=Gtk.PolicyType.NEVER)
+                inputs.append(ui.label(title, "kaeru-soft"))
+                inputs.append(sc)
+
+            def build_args():
+                import json as _json
+                b_raw = base_buf.get_text(*base_buf.get_bounds(), False).strip()
+                s_raw = scan_buf.get_text(*scan_buf.get_bounds(), False).strip()
+                baseline = _json.loads(b_raw) if b_raw else {}
+                scan = _json.loads(s_raw) if s_raw else {}
+                if not isinstance(baseline, dict) or not isinstance(scan, dict):
+                    raise core.AssistantError("Inputs must be JSON objects")
+                return {"baseline": baseline, "aps": scan.get("aps", []), "ble": scan.get("ble", [])}
+
+            arg_builders.append(build_args)
+        elif name == "voice_to_notes":
+            title_entry = Gtk.Entry(placeholder_text="Note title (optional)")
+            tr_buf = Gtk.TextBuffer()
+            tv = Gtk.TextView(buffer=tr_buf, wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=8, bottom_margin=8, left_margin=8, right_margin=8)
+            sc = Gtk.ScrolledWindow(child=tv, min_content_height=100, max_content_height=160, hscrollbar_policy=Gtk.PolicyType.NEVER)
+            inputs.extend([title_entry, ui.label("Transcript", "kaeru-soft"), sc])
+
+            def build_args():
+                return {
+                    "title": title_entry.get_text().strip() or "Voice Memo",
+                    "transcript": tr_buf.get_text(*tr_buf.get_bounds(), False).strip(),
+                }
+
+            arg_builders.append(build_args)
+
+        def run():
+            status.set_text("Running locally…")
+            try:
+                args = arg_builders[0]() if arg_builders else {}
+            except Exception as exc:
+                status.set_text(str(exc) or "Invalid tool input")
+                return
+
+            def work():
+                return core.run_local_tool(name, args)
+
+            def done(res):
+                text = str(res.get("summary") or "")
+                last_result["text"] = text
+                output.set_text(text)
+                status.set_text(f"Completed offline · read-only ({name})")
+                attach_btn.set_visible(bool(text))
+                copy_btn.set_visible(bool(text))
+
+            def failed(exc):
+                status.set_text(str(exc) or "Tool failed")
+
+            ui.background(work, done, failed)
+
+        run_btn = ui.main_button("Run offline tool", run)
+        dlg = ui.sheet(
+            name.replace("_", " ").title(),
+            status,
+            *inputs,
+            run_btn,
+            output,
+            copy_btn,
+            footer=attach_btn,
+        )
+        dlg.present(self)
 
     # ------------------------------------------------------------ engine choice
 

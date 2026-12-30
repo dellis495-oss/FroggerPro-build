@@ -1,0 +1,450 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
+# SPDX-License-Identifier: GPL-3.0-only
+"""Kaeru OSINT for Linux: offline dorks, IOC/hash/IP/domain/JWT/EXIF analyzers, encrypted casebook & .kcase."""
+from pathlib import Path
+import sys
+import threading
+
+_BASE = Path(__file__).resolve().parents[1]
+for _cand in (_BASE / "lib/ryukaeru", _BASE / "lib"):
+    if _cand.is_dir():
+        sys.path.insert(0, str(_cand))
+
+import kaeru_casebook as kcase
+import kaeru_osint_core as core
+import kaeru_ui as ui
+from kaeru_pages import Pages, card, entry, new_passphrase_problem, passphrase_fields, refill, run_app, text_box, value_text
+from kaeru_ui import GLib, Gtk
+
+
+class Window(Pages):
+    TITLE = "Kaeru OSINT"
+    PAGES = (
+        ("dorks", "Dorks", "search"),
+        ("iocs", "IOCs", "scan-search"),
+        ("inspect", "Analyze", "code"),
+        ("casebook", "Casebook", "folder-lock"),
+    )
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.target = ""
+        self.engine = "duckduckgo"
+        self.category = "All"
+        self.case_path = core.default_casebook_path()
+        self.case_text = None
+        self.case_pass = ""
+        self.save_lock = threading.Lock()
+        self.auto_lock(lambda: self.case_text is not None and self._lock_casebook())
+        self._render_dorks()
+        self._render_iocs()
+        self._render_inspect()
+        self._render_casebook()
+
+    # ------------------------------------------------------------ Dorks tab
+
+    def _render_dorks(self):
+        self.dork_results = ui.column(spacing=10)
+        target_entry = entry("Target domain or keyword (e.g. example.com)", self._set_target)
+        target_entry.set_text(self.target)
+        engine_names = list(core.SEARCH_ENGINES.keys())
+        engine_labels = [core.SEARCH_ENGINES[k][0] for k in engine_names]
+        comp_state = {"ft": "", "inurl": "", "intitle": "", "ex": ""}
+
+        def make_custom():
+            try:
+                q, url = core.compose_dork(
+                    self.target,
+                    filetype=comp_state["ft"],
+                    inurl=comp_state["inurl"],
+                    intitle=comp_state["intitle"],
+                    exclude=comp_state["ex"],
+                    engine=self.engine,
+                )
+            except core.OsintError as exc:
+                return self.fail(exc)
+            self._show_dork_sheet("Custom dork", q, url)
+
+        refill(
+            self.bodies["dorks"],
+            ui.hero("OSINT Dork Studio", "Offline templates & composer. Opens only when you tap.", ui.Icon("search", 34, tile=64, tint="teal")),
+            card(
+                target_entry,
+                ui.chips(engine_labels, core.SEARCH_ENGINES[self.engine][0], lambda lbl: self._set_engine(lbl)),
+                ui.chips(list(core.DORK_CATEGORIES), self.category, self._set_category),
+            ),
+            card(
+                ui.label("Custom dork composer", "kaeru-section"),
+                entry("filetype (e.g. pdf)", lambda t: comp_state.__setitem__("ft", t)),
+                entry("inurl (e.g. admin)", lambda t: comp_state.__setitem__("inurl", t)),
+                entry("intitle (e.g. dashboard)", lambda t: comp_state.__setitem__("intitle", t)),
+                entry("exclude (comma-separated)", lambda t: comp_state.__setitem__("ex", t)),
+                ui.main_button("Build custom dork", make_custom),
+            ),
+            self.dork_results,
+        )
+        self._render_dork_list()
+
+    def _set_target(self, text):
+        self.target = text.strip()
+        self._render_dork_list()
+
+    def _set_engine(self, label):
+        for k, (lbl, _u) in core.SEARCH_ENGINES.items():
+            if lbl == label:
+                self.engine = k
+                break
+        self._render_dork_list()
+
+    def _set_category(self, cat):
+        self.category = cat
+        self._render_dork_list()
+
+    def _render_dork_list(self):
+        rows = []
+        for tpl in core.list_dorks(self.category):
+            preview = tpl["template"].replace("{t}", self.target or "<target>")
+            rows.append(ui.row(
+                tpl["title"],
+                f"{tpl['category']} · {preview}",
+                "external-link",
+                lambda t=tpl: self._open_template(t),
+            ))
+        refill(self.dork_results, ui.group("Templates", rows))
+
+    def _open_template(self, tpl):
+        try:
+            q, url = core.render_dork(tpl["template"], self.target, self.engine)
+        except core.OsintError as exc:
+            return self.fail(exc)
+        self._show_dork_sheet(tpl["title"], q, url)
+
+    def _show_dork_sheet(self, title, query, url):
+        def launch():
+            Gtk.UriLauncher(uri=url).launch(self, None, lambda *_: None)
+
+        footer = ui.line(
+            ui.main_button("Copy query", lambda: self.copy(query)),
+            ui.main_button("Open in browser", launch),
+            homogeneous=True,
+        )
+        ui.sheet(title, card(ui.label("Query", "kaeru-soft"), value_text(query), ui.label("URL", "kaeru-soft"), value_text(url)), footer=footer).present(self)
+
+    # ------------------------------------------------------------ IOC Extractor tab
+
+    def _render_iocs(self):
+        self.ioc_out = ui.column(spacing=8)
+        state = {"raw": ""}
+        box, _ = text_box("Paste logs, emails, reports, or defanged IOCs…", lambda t: state.__setitem__("raw", t))
+
+        def run_extract(defanged=False):
+            iocs = core.extract_iocs(state["raw"])
+            if iocs.total_count == 0:
+                return refill(self.ioc_out, ui.label("No indicators found.", "kaeru-soft"))
+            txt = iocs.to_plain_text(defanged=defanged)
+            refill(
+                self.ioc_out,
+                card(
+                    ui.line(ui.label(f"{iocs.total_count} indicator(s)", "kaeru-section"), ui.badge("Offline", "good")),
+                    value_text(txt),
+                    ui.line(
+                        ui.main_button("Copy", lambda: self.copy(txt)),
+                        ui.main_button("Add to casebook", lambda: self._append_casebook(txt)),
+                        homogeneous=True,
+                    ),
+                ),
+            )
+
+        refill(
+            self.bodies["iocs"],
+            ui.hero("IOC Extractor", "Bulk offline extraction with defang/refang.", ui.Icon("scan-search", 34, tile=64, tint="green")),
+            card(
+                box,
+                ui.line(
+                    ui.main_button("Extract (raw)", lambda: run_extract(False)),
+                    ui.main_button("Extract (defanged)", lambda: run_extract(True)),
+                    homogeneous=True,
+                ),
+            ),
+            self.ioc_out,
+        )
+
+    # ------------------------------------------------------------ Analyze tab (Hash / IP / Domain / JWT / EXIF)
+
+    def _render_inspect(self):
+        self.inspect_mode = "Hash"
+        self.inspect_out = ui.column(spacing=8)
+        self.inspect_input = ""
+        field_box, _ = text_box("Paste hash, IP/CIDR, domain/URL, or JWT…", lambda t: setattr(self, "inspect_input", t))
+
+        def run_analysis():
+            raw = self.inspect_input.strip()
+            try:
+                if self.inspect_mode == "Hash":
+                    res = core.analyze_hash(raw)
+                    lines = [f"Length: {res['length']} chars ({res.get('bits', 0)} bits)", f"Candidates: {', '.join(res['candidates']) or 'Unknown'}"]
+                    if res.get("warning"):
+                        lines.append(f"Warning: {res['warning']}")
+                elif self.inspect_mode == "IP / CIDR":
+                    res = core.analyze_ip(raw)
+                    lines = [f"{k}: {v}" for k, v in res.items()]
+                elif self.inspect_mode == "Domain / URL":
+                    res = core.analyze_domain(raw)
+                    lines = [f"Host: {res['host']}", f"ASCII: {res['ascii_host']}", f"TLD: .{res['tld']}", f"Punycode: {res['punycode']}"]
+                    if res.get("unwrapped_url"):
+                        lines.append(f"Unwrapped: {res['unwrapped_url']}")
+                    lines.extend(f"Warning: {w}" for w in res.get("warnings", []))
+                else:
+                    res = core.analyze_jwt(raw)
+                    lines = [f"Algorithm: {res['alg']}", f"Signature: {res['signature_redacted']}"]
+                    for k, v in res.get("timestamps", {}).items():
+                        lines.append(f"{k}: {v}")
+                    lines.append(f"Payload: {res['payload']}")
+                    lines.extend(f"Warning: {w}" for w in res.get("warnings", []))
+                text = "\n".join(lines)
+                refill(
+                    self.inspect_out,
+                    card(
+                        ui.label(f"{self.inspect_mode} result", "kaeru-section"),
+                        value_text(text),
+                        ui.line(
+                            ui.main_button("Copy", lambda: self.copy(text, secret=self.inspect_mode == "JWT")),
+                            ui.main_button("Add to casebook", lambda: self._append_casebook(text)),
+                            homogeneous=True,
+                        ),
+                    ),
+                )
+            except core.OsintError as exc:
+                refill(self.inspect_out, card(ui.label(str(exc), "warning", wrap=True)))
+
+        def pick_exif():
+            kinds = Gtk.FileFilter()
+            kinds.set_name("JPEG images")
+            kinds.add_mime_type("image/jpeg")
+
+            def picked(dialog, result):
+                try:
+                    path = dialog.open_finish(result).get_path()
+                except GLib.Error:
+                    return
+                if not path:
+                    return
+                try:
+                    info = core.analyze_exif_file(path)
+                except core.OsintError as exc:
+                    return self.fail(exc)
+                lines = [f"File: {info.get('name', path)}", f"SHA-256: {info['sha256']}", f"EXIF present: {info['has_exif']}", f"GPS IFD: {info['has_gps']}"]
+                for k, v in info.get("fields", {}).items():
+                    lines.append(f"{k}: {v}")
+                lines.extend(f"Warning: {w}" for w in info.get("warnings", []))
+                text = "\n".join(lines)
+                refill(self.inspect_out, card(ui.label("EXIF metadata", "kaeru-section"), value_text(text), ui.main_button("Copy", lambda: self.copy(text))))
+
+            Gtk.FileDialog(title="Inspect JPEG EXIF", default_filter=kinds).open(self, None, picked)
+
+        refill(
+            self.bodies["inspect"],
+            ui.hero("Offline Analyzers", "Hash, IP/CIDR, domain/IDN, JWT, and JPEG EXIF.", ui.Icon("code", 34, tile=64, tint="violet")),
+            card(
+                ui.chips(("Hash", "IP / CIDR", "Domain / URL", "JWT"), self.inspect_mode, lambda m: setattr(self, "inspect_mode", m)),
+                field_box,
+                ui.line(
+                    ui.main_button("Analyze", run_analysis),
+                    ui.main_button("Inspect JPEG EXIF", pick_exif),
+                    homogeneous=True,
+                ),
+            ),
+            self.inspect_out,
+        )
+
+    # ------------------------------------------------------------ Encrypted Casebook & .kcase tab
+
+    def _render_casebook(self):
+        body = self.bodies["casebook"]
+        if self.case_text is None:
+            exists = self.case_path.is_file()
+            fields, go = passphrase_fields("Casebook passphrase", exists, self._unlock_casebook)
+            refill(
+                body,
+                ui.hero("Casebook locked", f"AES-256-GCM · {self.case_path}", ui.Icon("folder-lock", 34, tile=64, tint="teal")),
+                card(
+                    ui.label("Encrypted local notes & .kcase bundles", "kaeru-section"),
+                    *fields,
+                    ui.main_button("Unlock casebook" if exists else "Create casebook", go),
+                ),
+                ui.main_button("Verify .kcase bundle", self._verify_kcase_dialog),
+            )
+            return
+
+        box, buf = text_box("Encrypted investigation notes (Markdown)…", lambda t: setattr(self, "case_text", t))
+        buf.set_text(self.case_text)
+        refill(
+            body,
+            ui.hero("Casebook open", f"{len(self.case_text)} chars · encrypted at rest", ui.Icon("shield-check", 34, tile=64, tint="green")),
+            card(
+                box,
+                ui.line(
+                    ui.main_button("Save", self._save_casebook),
+                    ui.main_button("Lock", self._lock_casebook),
+                    homogeneous=True,
+                ),
+            ),
+            card(
+                ui.label("Cross-OS .kcase evidence bundle", "kaeru-section"),
+                ui.line(
+                    ui.main_button("Export .kcase", self._export_kcase_dialog),
+                    ui.main_button("Import .kcase", self._import_kcase_dialog),
+                    homogeneous=True,
+                ),
+                ui.main_button("Verify .kcase", self._verify_kcase_dialog),
+            ),
+        )
+
+    def _unlock_casebook(self, pw, repeat=""):
+        if not pw:
+            return self.say("Enter a passphrase")
+        if self.case_path.is_file():
+            ui.background(
+                lambda: core.load_casebook_file(self.case_path, pw),
+                lambda txt: self._on_casebook_open(txt, pw, "Casebook unlocked"),
+                self.fail,
+            )
+        else:
+            if problem := new_passphrase_problem(pw, repeat):
+                return self.say(problem)
+            ui.background(
+                lambda: core.save_casebook_file(self.case_path, "", pw),
+                lambda _p: self._on_casebook_open("", pw, "Encrypted casebook created"),
+                self.fail,
+            )
+
+    def _on_casebook_open(self, text, pw, msg):
+        self.case_text = text
+        self.case_pass = pw
+        self.say(msg)
+        self._render_casebook()
+
+    def _save_casebook(self):
+        if self.case_text is None or not self.case_pass:
+            return
+        text, pw = self.case_text, self.case_pass
+
+        def work():
+            with self.save_lock:
+                core.save_casebook_file(self.case_path, text, pw)
+
+        ui.background(work, lambda _: self.say("Casebook saved"), self.fail)
+
+    def _append_casebook(self, snippet):
+        if self.case_text is None:
+            return self.say("Unlock the Casebook tab first")
+        self.case_text = (self.case_text.rstrip() + "\n\n---\n\n" + snippet).lstrip()
+        self._save_casebook()
+        self._render_casebook()
+
+    def _lock_casebook(self):
+        self.case_text = None
+        self.case_pass = ""
+        self.say("Casebook locked")
+        self._render_casebook()
+
+    def _export_kcase_dialog(self):
+        if self.case_text is None:
+            return
+        state = {"case_id": "osint-case", "pass": ""}
+
+        def go():
+            if not state["pass"]:
+                return self.say("Bundle passphrase is required")
+
+            def picked(dialog, result):
+                try:
+                    dest = dialog.save_finish(result).get_path()
+                except GLib.Error:
+                    return
+                dlg.close()
+                text = self.case_text or ""
+                ui.background(
+                    lambda: core.export_osint_kcase(dest, state["case_id"], text, state["pass"]),
+                    lambda p: self.say(f"Exported {Path(p).name}"),
+                    self.fail,
+                )
+
+            Gtk.FileDialog(title="Export .kcase bundle", initial_name=f"{state['case_id']}.kcase").save(self, None, picked)
+
+        id_e = entry("Case ID", lambda t: state.__setitem__("case_id", t.strip() or "osint-case"))
+        id_e.set_text(state["case_id"])
+        dlg = ui.sheet(
+            "Export .kcase",
+            card(id_e, entry("Bundle passphrase", lambda t: state.__setitem__("pass", t), secret=True)),
+            footer=ui.main_button("Choose file & export", go),
+        )
+        dlg.present(self)
+
+    def _import_kcase_dialog(self):
+        state = {"pass": ""}
+
+        def go():
+            if not state["pass"]:
+                return self.say("Bundle passphrase is required")
+
+            def picked(dialog, result):
+                try:
+                    src = dialog.open_finish(result).get_path()
+                except GLib.Error:
+                    return
+                dlg.close()
+                ui.background(
+                    lambda: core.import_osint_kcase(src, state["pass"]),
+                    lambda res: self._on_kcase_imported(*res),
+                    self.fail,
+                )
+
+            Gtk.FileDialog(title="Import .kcase bundle").open(self, None, picked)
+
+        dlg = ui.sheet(
+            "Import .kcase",
+            card(entry("Bundle passphrase", lambda t: state.__setitem__("pass", t), secret=True)),
+            footer=ui.main_button("Choose bundle", go),
+        )
+        dlg.present(self)
+
+    def _on_kcase_imported(self, manifest, md):
+        if self.case_text is not None:
+            self._append_casebook(md)
+            self.say(f"Imported {manifest.get('case_id')} into casebook")
+        else:
+            ui.sheet(f"Case {manifest.get('case_id')}", card(value_text(md))).present(self)
+
+    def _verify_kcase_dialog(self):
+        state = {"pass": ""}
+
+        def go():
+            if not state["pass"]:
+                return self.say("Bundle passphrase is required")
+
+            def picked(dialog, result):
+                try:
+                    src = dialog.open_finish(result).get_path()
+                except GLib.Error:
+                    return
+                dlg.close()
+                ui.background(
+                    lambda: kcase.verify_casebook(src, state["pass"]),
+                    lambda info: self.say(f"Verified {info['case_id']} ({info['item_count']} items)"),
+                    self.fail,
+                )
+
+            Gtk.FileDialog(title="Verify .kcase bundle").open(self, None, picked)
+
+        dlg = ui.sheet(
+            "Verify .kcase",
+            card(entry("Bundle passphrase", lambda t: state.__setitem__("pass", t), secret=True)),
+            footer=ui.main_button("Choose bundle", go),
+        )
+        dlg.present(self)
+
+
+if __name__ == "__main__":
+    sys.exit(run_app("org.froggerpro.kaeruosint", Window))

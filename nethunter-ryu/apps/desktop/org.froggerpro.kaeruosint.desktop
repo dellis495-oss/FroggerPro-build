@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kaeru OSINT
+Comment=Offline OSINT dorks, IOC/hash/IP/domain/JWT/EXIF analyzers and encrypted casebook
+Keywords=OSINT;Dork;IOC;Hash;JWT;EXIF;Casebook;
+Exec=kaeru-osint
+Icon=/usr/share/ryukaeru/icons/org.froggerpro.kaeruosint.svg
+Terminal=false
+Categories=Network;Security;Utility;
+StartupNotify=true
+X-Purism-FormFactor=Workstation;Mobile;

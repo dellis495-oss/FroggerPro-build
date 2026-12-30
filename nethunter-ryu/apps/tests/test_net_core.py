@@ -153,3 +153,117 @@ def test_export_snapshot_rejects_path_traversal(tmp_path):
 
 def test_split_ss_addr_handles_malformed_zone_port():
     assert net._split_ss_addr("[fe80::1%wlan0]:badport") == ("fe80::1", 0)
+
+
+_WG_PRIV = "cO+4q2d4X9p2sL5nK8mJ1hG4fD7sA0zX3cV6bN9mQ2E="
+_WG_PUB = "aB+4q2d4X9p2sL5nK8mJ1hG4fD7sA0zX3cV6bN9mQ2E="
+_WG_PSK = "dE+4q2d4X9p2sL5nK8mJ1hG4fD7sA0zX3cV6bN9mQ2E="
+
+
+def test_wireguard_validator_no_secret_leak_and_killswitch_warning():
+    cfg_no_ks = f"""
+[Interface]
+PrivateKey = {_WG_PRIV}
+Address = 10.66.66.2/32, fd42:42:42::2/128
+DNS = 10.66.66.1
+
+[Peer]
+PublicKey = {_WG_PUB}
+PresharedKey = {_WG_PSK}
+AllowedIPs = 0.0.0.0/0
+Endpoint = vpn.example:51820
+"""
+    res = net.parse_and_validate_wireguard(cfg_no_ks)
+    assert res.valid
+    assert res.has_private_key and res.private_key_valid
+    assert res.peers[0].has_preshared_key and res.peers[0].preshared_key_valid
+    assert not res.has_killswitch_hook
+    assert res.risk == net.RISK_HIGH
+    joined = " ".join(res.issues)
+    assert "IPv6 leak" in joined
+    assert "FAIL-CLOSED WARNING" in joined
+    assert _WG_PRIV not in repr(res)
+    assert _WG_PSK not in repr(res)
+
+    cfg_hardened = f"""
+[Interface]
+PrivateKey = {_WG_PRIV}
+Address = 10.66.66.2/32
+DNS = 10.66.66.1
+PostUp = iptables -I OUTPUT ! -o %i -j REJECT
+
+[Peer]
+PublicKey = {_WG_PUB}
+AllowedIPs = 0.0.0.0/0, ::/0
+Endpoint = [2001:db8::1]:51820
+"""
+    res2 = net.parse_and_validate_wireguard(cfg_hardened)
+    assert res2.valid
+    assert res2.has_killswitch_hook
+    assert res2.risk == net.RISK_SAFE
+    assert _WG_PRIV not in repr(res2)
+
+    bad_cfg = "[Interface]\nPrivateKey = NOT-A-KEY-SECRET-12345\n[Peer]\nPublicKey = BAD\nAllowedIPs = 999.0.0.0/1\n"
+    res3 = net.parse_and_validate_wireguard(bad_cfg)
+    assert not res3.valid
+    assert res3.risk == net.RISK_HIGH
+    assert "NOT-A-KEY-SECRET-12345" not in repr(res3)
+
+
+def test_killswitch_rule_generator_and_status():
+    for profile in (net.PROFILE_NORMAL, net.PROFILE_STEALTH, net.PROFILE_TOR_STRICT, net.PROFILE_AIRGAP_HARDENED):
+        nft = net.generate_killswitch_rules(profile, backend="nftables", wg_interface="wg0", tor_uid=110)
+        assert "table inet kaeru_killswitch" in nft
+        ipt = net.generate_killswitch_rules(profile, backend="iptables", wg_interface="wg0", tor_uid=110)
+        assert "iptables -w" in ipt
+
+    tor_nft = net.generate_killswitch_rules(net.PROFILE_TOR_STRICT, tor_uid=110)
+    assert "meta skuid 110 accept" in tor_nft
+    assert "drop all non-Tor egress" in tor_nft
+
+    airgap_nft = net.generate_killswitch_rules(net.PROFILE_AIRGAP_HARDENED)
+    assert "airgap loopback only" in airgap_nft
+
+    with pytest.raises(ValueError):
+        net.generate_killswitch_rules("unknown")
+    with pytest.raises(ValueError):
+        net.generate_killswitch_rules(net.PROFILE_STEALTH, wg_interface="wg0; rm -rf /")
+
+    assert net.evaluate_killswitch_status(net.PROFILE_NORMAL, []).state == net.KS_NOT_REQUIRED
+    assert net.evaluate_killswitch_status(net.PROFILE_TOR_STRICT, []).state == net.KS_INACTIVE
+    drop_chains = [
+        net.NftRuleSummary("inet", "kaeru", "input", "drop", 1),
+        net.NftRuleSummary("inet", "kaeru", "output", "drop", 1),
+    ]
+    assert net.evaluate_killswitch_status(net.PROFILE_TOR_STRICT, drop_chains).state == net.KS_ACTIVE
+
+
+def test_rogue_ap_and_profile_audit():
+    clean = net.score_ap_risk("HomeLab", "aa:bb:cc:dd:ee:01", encryption="WPA3", known_bssids=["aa:bb:cc:dd:ee:01"])
+    assert clean.level == "LOW" and clean.score == 0
+
+    evil = net.score_ap_risk(
+        "Free Airport WiFi",
+        "de:ad:be:ef:00:01",
+        encryption="OPEN",
+        known_bssids=["aa:bb:cc:dd:ee:01"],
+        known_encryption="WPA2",
+        captive_http_status=302,
+        dns_answers=["192.168.1.1"],
+        gateway_ip="192.168.1.1",
+    )
+    assert evil.level == "HIGH" and evil.score == 100
+    assert any("Evil-twin" in s for s in evil.signals)
+    assert any("downgrade" in s for s in evil.signals)
+    assert any("Captive-portal" in s for s in evil.signals)
+
+    flows = net.parse_proc_net_text(SAMPLE_PROC_TCP, "tcp")
+    report = net.audit_opsec_profile(
+        net.PROFILE_AIRGAP_HARDENED,
+        flows,
+        chains=[],
+        mac_randomized=False,
+        radios_active=["wifi"],
+    )
+    assert report.status == "FAIL"
+    assert report.score < 50

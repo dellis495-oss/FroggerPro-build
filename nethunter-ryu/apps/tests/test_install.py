@@ -28,6 +28,7 @@ class InstallTests(unittest.TestCase):
                 "kaeru-files", "kaeru-assistant", "kaeru-camera", "kaeru-qr", "kaeru-privacy",
                 "kaeru-pass", "kaeru-notes", "kaeru-net", "kaeru-drop",
                 "kaeru-recon", "kaeru-dolphy", "kaeru-voice", "kaeru-sdr", "kaeru-glyph",
+                "kaeru-osint", "kaeru-control",
             )
             for app in expected_apps:
                 self.assertTrue(os.access(Path(top, "usr/bin", app), os.X_OK), app)

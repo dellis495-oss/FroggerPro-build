@@ -3,13 +3,18 @@
 """Kaeru Camera without its window: light, colour, focus, zoom, photos and video for the Phone (4a) Pro's four cameras."""
 from concurrent.futures import ThreadPoolExecutor
 import ctypes as C
+import datetime
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
 import queue
+import re
 import select
 import shutil
 import subprocess
+import sys
 import threading
 import time
 
@@ -445,3 +450,345 @@ class Recorder:
 def table():
     with open(find(TABLES, "The camera table")) as f:
         return json.load(f)
+
+
+# ------------------------------------------------------------ Forensic Mode
+
+_METADATA_MARKERS = {
+    0xE1: "APP1 (EXIF/XMP)",
+    0xED: "APP13 (IPTC/Photoshop)",
+    0xFE: "COM (Comment)",
+}
+_STANDALONE_MARKERS = frozenset({0x01, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9})
+_MEDIA_EXTS = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "video/mp4": ".mp4",
+}
+
+
+def inspect_jpeg_metadata(data: bytes) -> dict:
+    """Verify whether JPEG bytes are free of EXIF/XMP/IPTC/COM metadata segments (fail-closed)."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        return {"valid_jpeg": False, "exif_scrubbed": False, "found_markers": [], "error": "Input is not bytes"}
+    raw = bytes(data)
+    n = len(raw)
+    if n < 4 or raw[0] != 0xFF or raw[1] != 0xD8:
+        return {"valid_jpeg": False, "exif_scrubbed": False, "found_markers": [], "error": "Missing JPEG SOI marker"}
+
+    found: list[str] = []
+    pos = 2
+    saw_sos = False
+    while pos < n:
+        if raw[pos] != 0xFF:
+            return {"valid_jpeg": False, "exif_scrubbed": False, "found_markers": found, "error": f"Malformed marker prefix at {pos}"}
+        while pos < n and raw[pos] == 0xFF:
+            pos += 1
+        if pos >= n:
+            return {"valid_jpeg": False, "exif_scrubbed": False, "found_markers": found, "error": "Truncated JPEG marker"}
+        marker = raw[pos]
+        pos += 1
+        if marker == 0xD9:  # EOI
+            break
+        if marker == 0xDA:  # SOS: image scan data follows until EOI
+            if pos + 2 > n:
+                return {"valid_jpeg": False, "exif_scrubbed": False, "found_markers": found, "error": "Truncated SOS segment"}
+            seg_len = int.from_bytes(raw[pos : pos + 2], "big")
+            if seg_len < 2 or pos + seg_len > n:
+                return {"valid_jpeg": False, "exif_scrubbed": False, "found_markers": found, "error": "Invalid SOS length"}
+            saw_sos = True
+            break
+        if marker in _STANDALONE_MARKERS:
+            continue
+        if pos + 2 > n:
+            return {"valid_jpeg": False, "exif_scrubbed": False, "found_markers": found, "error": f"Truncated segment 0xFF{marker:02X}"}
+        seg_len = int.from_bytes(raw[pos : pos + 2], "big")
+        if seg_len < 2 or pos + seg_len > n:
+            return {"valid_jpeg": False, "exif_scrubbed": False, "found_markers": found, "error": f"Invalid length for 0xFF{marker:02X}"}
+        if marker in _METADATA_MARKERS:
+            found.append(_METADATA_MARKERS[marker])
+        pos += seg_len
+
+    if not saw_sos:
+        return {"valid_jpeg": False, "exif_scrubbed": False, "found_markers": found, "error": "Missing JPEG SOS scan data"}
+    return {"valid_jpeg": True, "exif_scrubbed": len(found) == 0, "found_markers": found, "error": None}
+
+
+def strip_jpeg_metadata(data: bytes) -> bytes:
+    """Remove APP1 (EXIF/XMP), APP13 (IPTC/Photoshop), and COM segments from JPEG bytes."""
+    raw = bytes(data)
+    n = len(raw)
+    if n < 4 or raw[0] != 0xFF or raw[1] != 0xD8:
+        raise ValueError("Invalid JPEG: missing SOI marker")
+    out = bytearray(b"\xff\xd8")
+    pos = 2
+    while pos < n:
+        if raw[pos] != 0xFF:
+            raise ValueError(f"Malformed JPEG marker prefix at {pos}")
+        start = pos
+        while pos < n and raw[pos] == 0xFF:
+            pos += 1
+        if pos >= n:
+            raise ValueError("Truncated JPEG marker")
+        marker = raw[pos]
+        pos += 1
+        if marker == 0xD9:
+            out.extend(b"\xff\xd9")
+            break
+        if marker == 0xDA:
+            if pos + 2 > n:
+                raise ValueError("Truncated SOS segment")
+            seg_len = int.from_bytes(raw[pos : pos + 2], "big")
+            if seg_len < 2 or pos + seg_len > n:
+                raise ValueError("Invalid SOS length")
+            out.extend(raw[start:])
+            break
+        if marker in _STANDALONE_MARKERS:
+            out.extend((0xFF, marker))
+            continue
+        if pos + 2 > n:
+            raise ValueError(f"Truncated segment 0xFF{marker:02X}")
+        seg_len = int.from_bytes(raw[pos : pos + 2], "big")
+        if seg_len < 2 or pos + seg_len > n:
+            raise ValueError(f"Invalid length for 0xFF{marker:02X}")
+        if marker not in _METADATA_MARKERS:
+            out.extend((0xFF, marker))
+            out.extend(raw[pos : pos + seg_len])
+        pos += seg_len
+    return bytes(out)
+
+
+def canonical_json_bytes(obj: dict) -> bytes:
+    """Deterministic compact UTF-8 JSON with sorted keys for hashing and HMAC sealing."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _zeroize(buf: bytearray) -> None:
+    for i in range(len(buf)):
+        buf[i] = 0
+
+
+def _compute_receipt_hmac(unsigned_receipt: dict, hmac_key: bytes | bytearray | str) -> str:
+    if isinstance(hmac_key, str):
+        key_buf = bytearray(hmac_key.encode("utf-8"))
+    else:
+        key_buf = bytearray(hmac_key)
+    if not key_buf:
+        raise ValueError("HMAC key must not be empty")
+    try:
+        return hmac.new(bytes(key_buf), canonical_json_bytes(unsigned_receipt), hashlib.sha256).hexdigest()
+    finally:
+        _zeroize(key_buf)
+
+
+def build_custody_receipt(
+    photo_bytes: bytes,
+    *,
+    media_type: str = "image/jpeg",
+    timestamp_utc: str | None = None,
+    lens: str | None = None,
+    note: str | None = None,
+    exif_scrubbed: bool | None = None,
+    hmac_key: bytes | bytearray | str | None = None,
+) -> dict:
+    """Build a canonical chain-of-custody receipt JSON dict (no GPS, IMEI, or device IDs)."""
+    if not photo_bytes:
+        raise ValueError("Capture bytes must not be empty")
+    if media_type not in _MEDIA_EXTS:
+        raise ValueError(f"Unsupported media_type: {media_type}")
+    ts = timestamp_utc or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if exif_scrubbed is None:
+        if media_type == "image/jpeg":
+            scrubbed_flag = bool(inspect_jpeg_metadata(photo_bytes)["exif_scrubbed"])
+        else:
+            scrubbed_flag = False
+    else:
+        scrubbed_flag = bool(exif_scrubbed)
+
+    receipt: dict = {
+        "byte_length": len(photo_bytes),
+        "capture_sha256": hashlib.sha256(photo_bytes).hexdigest(),
+        "exif_scrubbed": scrubbed_flag,
+        "media_type": media_type,
+        "timestamp_utc": ts,
+        "version": 1,
+    }
+    if lens and str(lens).strip():
+        receipt["lens"] = str(lens).strip()[:32]
+    if note and str(note).strip():
+        receipt["note"] = str(note).strip()[:240]
+    if hmac_key is not None:
+        receipt["hmac_sha256"] = _compute_receipt_hmac(receipt, hmac_key)
+    return receipt
+
+
+def verify_custody_receipt(
+    receipt: dict,
+    photo_bytes: bytes,
+    *,
+    hmac_key: bytes | bytearray | str | None = None,
+    require_hmac: bool = False,
+) -> tuple[bool, list[str]]:
+    """Fail-closed verification of a custody receipt against capture bytes and optional HMAC key."""
+    errors: list[str] = []
+    if not isinstance(receipt, dict):
+        return False, ["Receipt must be a JSON object"]
+    required = ("version", "timestamp_utc", "capture_sha256", "byte_length", "media_type", "exif_scrubbed")
+    for key in required:
+        if key not in receipt:
+            errors.append(f"Missing required field: {key}")
+    if errors:
+        return False, errors
+
+    actual_len = len(photo_bytes)
+    if int(receipt["byte_length"]) != actual_len:
+        errors.append("byte_length mismatch")
+
+    expected_sha = str(receipt["capture_sha256"]).lower()
+    actual_sha = hashlib.sha256(photo_bytes).hexdigest()
+    if not hmac.compare_digest(actual_sha, expected_sha):
+        errors.append("capture_sha256 mismatch")
+
+    if receipt["media_type"] == "image/jpeg" and receipt["exif_scrubbed"] is True:
+        meta = inspect_jpeg_metadata(photo_bytes)
+        if not meta["exif_scrubbed"]:
+            errors.append("JPEG EXIF scrub check failed")
+
+    has_seal = "hmac_sha256" in receipt and receipt["hmac_sha256"] is not None
+    if require_hmac and not has_seal:
+        errors.append("Missing required HMAC seal")
+    if has_seal:
+        if hmac_key is None:
+            errors.append("HMAC seal present but no verification key supplied")
+        else:
+            unsigned = {k: v for k, v in receipt.items() if k != "hmac_sha256"}
+            try:
+                expected_mac = _compute_receipt_hmac(unsigned, hmac_key)
+                if not hmac.compare_digest(str(receipt["hmac_sha256"]).lower(), expected_mac):
+                    errors.append("hmac_sha256 mismatch")
+            except ValueError as exc:
+                errors.append(str(exc))
+
+    return len(errors) == 0, errors
+
+
+def _import_casebook():
+    try:
+        import kaeru_casebook  # type: ignore
+        return kaeru_casebook
+    except ImportError:
+        lib_dir = str(Path(__file__).resolve().parent)
+        if lib_dir not in sys.path:
+            sys.path.insert(0, lib_dir)
+        import kaeru_casebook  # type: ignore
+        return kaeru_casebook
+
+
+def _default_cam_case_id(prefix: str = "cam") -> str:
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return f"{prefix}-forensic-{stamp}"
+
+
+def pack_forensic_kcase_bytes(
+    photo_bytes: bytes,
+    passphrase: str,
+    *,
+    media_type: str = "image/jpeg",
+    lens: str | None = None,
+    note: str | None = None,
+    hmac_key: bytes | bytearray | str | None = None,
+    timestamp_utc: str | None = None,
+    case_id: str | None = None,
+    origin: str = "linux",
+    iterations: int | None = None,
+) -> tuple[bytes, dict]:
+    """Build custody receipt and pack photo + canonical receipt into encrypted `.kcase` bytes."""
+    if media_type not in _MEDIA_EXTS:
+        raise ValueError(f"Unsupported media_type: {media_type}")
+    receipt = build_custody_receipt(
+        photo_bytes,
+        media_type=media_type,
+        timestamp_utc=timestamp_utc,
+        lens=lens,
+        note=note,
+        hmac_key=hmac_key,
+    )
+    ext = _MEDIA_EXTS[media_type]
+    cb = _import_casebook()
+    cid = case_id or _default_cam_case_id()
+    items = [
+        {"kind": "camera_receipt", "path": f"camera/capture{ext}", "data": bytes(photo_bytes)},
+        {"kind": "camera_receipt", "path": "camera/receipt.json", "data": canonical_json_bytes(receipt)},
+    ]
+    iters = cb.DEFAULT_ITERATIONS if iterations is None else int(iterations)
+    blob = cb.pack_casebook_bytes(cid, items, passphrase, origin=origin, iterations=iters)
+    return blob, receipt
+
+
+def pack_forensic_kcase(
+    dest_path: Path | str,
+    photo_bytes: bytes,
+    passphrase: str,
+    *,
+    media_type: str = "image/jpeg",
+    lens: str | None = None,
+    note: str | None = None,
+    hmac_key: bytes | bytearray | str | None = None,
+    timestamp_utc: str | None = None,
+    case_id: str | None = None,
+    origin: str = "linux",
+    iterations: int | None = None,
+) -> tuple[Path, dict]:
+    """Write forensic photo + custody receipt into an encrypted `.kcase` archive (0600, atomic, no symlinks)."""
+    if media_type not in _MEDIA_EXTS:
+        raise ValueError(f"Unsupported media_type: {media_type}")
+    receipt = build_custody_receipt(
+        photo_bytes,
+        media_type=media_type,
+        timestamp_utc=timestamp_utc,
+        lens=lens,
+        note=note,
+        hmac_key=hmac_key,
+    )
+    ext = _MEDIA_EXTS[media_type]
+    cb = _import_casebook()
+    cid = case_id or _default_cam_case_id()
+    items = [
+        {"kind": "camera_receipt", "path": f"camera/capture{ext}", "data": bytes(photo_bytes)},
+        {"kind": "camera_receipt", "path": "camera/receipt.json", "data": canonical_json_bytes(receipt)},
+    ]
+    iters = cb.DEFAULT_ITERATIONS if iterations is None else int(iterations)
+    out = cb.pack_casebook(dest_path, cid, items, passphrase, origin=origin, iterations=iters)
+    return out, receipt
+
+
+def verify_forensic_kcase(
+    src_path: Path | str,
+    passphrase: str,
+    *,
+    hmac_key: bytes | bytearray | str | None = None,
+    require_hmac: bool = False,
+    iterations: int | None = None,
+) -> dict:
+    """Decrypt and verify a forensic `.kcase` bundle, its manifest hashes, and its custody receipt."""
+    cb = _import_casebook()
+    src = Path(src_path)
+    if src.is_symlink() or not src.is_file():
+        raise ValueError(f"Casebook source must be a regular non-symlink file: {src}")
+    iters = cb.DEFAULT_ITERATIONS if iterations is None else int(iterations)
+    manifest, files = cb.unpack_casebook_bytes(src.read_bytes(), passphrase, iterations=iters)
+    if "camera/receipt.json" not in files:
+        raise ValueError("Forensic bundle is missing camera/receipt.json")
+    receipt = json.loads(files["camera/receipt.json"].decode("utf-8"))
+    media_type = str(receipt.get("media_type") or "")
+    ext = _MEDIA_EXTS.get(media_type)
+    if not ext or f"camera/capture{ext}" not in files:
+        raise ValueError("Forensic bundle is missing matching capture payload")
+    photo_bytes = files[f"camera/capture{ext}"]
+    ok, errors = verify_custody_receipt(receipt, photo_bytes, hmac_key=hmac_key, require_hmac=require_hmac)
+    return {
+        "valid": ok,
+        "errors": errors,
+        "case_id": manifest.get("case_id"),
+        "receipt": receipt,
+    }
