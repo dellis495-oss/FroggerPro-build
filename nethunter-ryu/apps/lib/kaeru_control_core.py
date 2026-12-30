@@ -35,6 +35,19 @@ CLIP_MIN_TTL = 1
 CLIP_MAX_TTL = 3600
 _CLIP_SLOT_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _CLIP_LABEL_RE = re.compile(r"^[A-Za-z0-9 ._-]{0,48}$")
+BACKUP_APPS: tuple[str, ...] = (
+    "kaeru-pass",
+    "kaeru-notes",
+    "kaeru-osint",
+    "kaeru-camera",
+    "kaeru-recon",
+    "kaeru-sdr",
+    "vault",
+)
+ALLOWED_BACKUP_APPS = frozenset(BACKUP_APPS)
+BACKUP_MIN_KEEP = 1
+BACKUP_MAX_KEEP = 1000
+_BACKUP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 MANAGED_SERVICES: tuple[tuple[str, str], ...] = (
     ("tor", "Tor anonymity daemon"),
@@ -403,6 +416,215 @@ def clip_clear(
         detail = (err or out or f"exit {rc}").strip().splitlines()[-1][:160]
         raise ControlError(f"clip-clear failed: {detail}")
     return {"slot": clean_slot, "cleared": True}
+
+
+# ---------------------------------------------------------------- ryu_shared encrypted vault backups
+
+def validate_backup_app(app: str) -> str:
+    clean = (app or "").strip()
+    if clean not in ALLOWED_BACKUP_APPS:
+        raise ControlError(f"Unsupported backup app: {clean}")
+    return clean
+
+
+def validate_backup_id(snap_id: str) -> str:
+    clean = (snap_id or "").strip()
+    if not _BACKUP_ID_RE.fullmatch(clean) or ".." in clean:
+        raise ControlError("Invalid backup snapshot ID")
+    return clean
+
+
+def validate_backup_keep(keep: int) -> int:
+    if not isinstance(keep, int) or isinstance(keep, bool) or not (BACKUP_MIN_KEEP <= keep <= BACKUP_MAX_KEEP):
+        raise ControlError(f"Retention count must be between {BACKUP_MIN_KEEP} and {BACKUP_MAX_KEEP}")
+    return keep
+
+
+def parse_backup_list(text: str) -> list[dict[str, Any]]:
+    """Parse one or more JSON manifest objects emitted by ``ryu-shared.sh backup-list``."""
+    raw = (text or "").strip()
+    if not raw:
+        return []
+    dec = json.JSONDecoder()
+    items: list[dict[str, Any]] = []
+    pos = 0
+    n = len(raw)
+    while pos < n:
+        while pos < n and raw[pos].isspace():
+            pos += 1
+        if pos >= n:
+            break
+        try:
+            obj, end = dec.raw_decode(raw, pos)
+        except ValueError as exc:
+            raise ControlError("Malformed JSON in backup-list output") from exc
+        if isinstance(obj, dict):
+            items.append(obj)
+        pos = end
+    return items
+
+
+def parse_backup_verify(text: str, returncode: int = 0) -> dict[str, Any]:
+    """Parse ``ryu-shared.sh backup-verify`` output into structured status."""
+    items: list[dict[str, str]] = []
+    checked = ok_count = failed = 0
+    saw_summary = False
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith(("OK ", "FAIL ")):
+            parts = s.split()
+            kv = dict(p.split("=", 1) for p in parts[1:] if "=" in p)
+            items.append({
+                "status": "ok" if parts[0] == "OK" else "fail",
+                "app": kv.get("app", ""),
+                "id": kv.get("id", ""),
+                "detail": kv.get("reason") or (f"{kv['bytes']} B" if "bytes" in kv else ""),
+            })
+        elif s.startswith("checked="):
+            saw_summary = True
+            kv = dict(p.split("=", 1) for p in s.split() if "=" in p)
+            try:
+                checked = int(kv.get("checked", "0"))
+                ok_count = int(kv.get("ok", "0"))
+                failed = int(kv.get("failed", "0"))
+            except ValueError:
+                failed = max(failed, 1)
+    if not saw_summary:
+        checked = len(items)
+        ok_count = sum(1 for it in items if it["status"] == "ok")
+        failed = sum(1 for it in items if it["status"] != "ok")
+    if returncode != 0 or failed > 0:
+        status = "fail"
+    elif checked == 0:
+        status = "empty"
+    else:
+        status = "ok"
+    return {
+        "status": status,
+        "checked": checked,
+        "ok": ok_count,
+        "failed": failed,
+        "items": items,
+    }
+
+
+def backup_list(app: str | None = None, runner=_default_runner, which=shutil.which) -> list[dict[str, Any]]:
+    exe = find_ryu_shared_bin(which)
+    if not exe:
+        raise ControlError("ryu-shared.sh is not installed on this host")
+    argv = [exe, "backup-list"]
+    if app is not None and app != "" and app != "All":
+        argv.extend(["--app", validate_backup_app(app)])
+    rc, out, err = runner(argv, timeout=15.0)
+    if rc != 0:
+        detail = (err or out or f"exit {rc}").strip().splitlines()[-1][:160]
+        raise ControlError(f"backup-list failed: {detail}")
+    return parse_backup_list(out)
+
+
+def backup_verify(
+    app: str | None = None,
+    snap_id: str | None = None,
+    runner=_default_runner,
+    which=shutil.which,
+) -> dict[str, Any]:
+    exe = find_ryu_shared_bin(which)
+    if not exe:
+        raise ControlError("ryu-shared.sh is not installed on this host")
+    argv = [exe, "backup-verify"]
+    if app is not None and app != "" and app != "All":
+        argv.extend(["--app", validate_backup_app(app)])
+    if snap_id is not None and snap_id != "":
+        argv.extend(["--id", validate_backup_id(snap_id)])
+    rc, out, err = runner(argv, timeout=30.0)
+    combined = out if out.strip() else err
+    return parse_backup_verify(combined, returncode=rc)
+
+
+def backup_prune(app: str, keep: int, runner=_default_runner, which=shutil.which) -> dict[str, Any]:
+    clean_app = validate_backup_app(app)
+    clean_keep = validate_backup_keep(keep)
+    exe = find_ryu_shared_bin(which)
+    if not exe:
+        raise ControlError("ryu-shared.sh is not installed on this host")
+    rc, out, err = runner([exe, "backup-prune", "--app", clean_app, "--keep", str(clean_keep)], timeout=20.0)
+    if rc != 0:
+        detail = (err or out or f"exit {rc}").strip().splitlines()[-1][:160]
+        raise ControlError(f"backup-prune failed: {detail}")
+    kv = dict(p.split("=", 1) for p in out.strip().split() if "=" in p)
+    return {
+        "app": clean_app,
+        "keep": clean_keep,
+        "pruned": int(kv["pruned"]) if kv.get("pruned", "").isdigit() else 0,
+        "kept": int(kv["kept"]) if kv.get("kept", "").isdigit() else 0,
+    }
+
+
+# ---------------------------------------------------------------- KPA1 posture summary (read-only)
+
+def get_posture_summary(
+    baseline_path: Path | str | None = None,
+    snapshot: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute live Linux KPA1 hardening score & drift summary against saved baseline."""
+    import kaeru_privacy_core as privacy
+
+    cur = snapshot if snapshot is not None else privacy.capture_linux_posture_snapshot()
+    score = int(cur.get("score") or 0)
+    bpath = Path(baseline_path) if baseline_path is not None else privacy.DEFAULT_BASELINE_FILE
+    if bpath.is_symlink():
+        return {
+            "score": score,
+            "baseline_score": None,
+            "has_baseline": False,
+            "status": "error",
+            "drift_count": 0,
+            "alerts": [],
+            "summary": f"Refusing symlink baseline: {bpath}",
+        }
+    if not bpath.exists():
+        return {
+            "score": score,
+            "baseline_score": None,
+            "has_baseline": False,
+            "status": "no_baseline",
+            "drift_count": 0,
+            "alerts": [],
+            "summary": "No baseline saved",
+        }
+    try:
+        base = privacy.load_posture_baseline(bpath)
+        diff = privacy.diff_linux_posture(base, cur)
+    except Exception as exc:
+        return {
+            "score": score,
+            "baseline_score": None,
+            "has_baseline": False,
+            "status": "error",
+            "drift_count": 0,
+            "alerts": [],
+            "summary": f"Baseline error: {exc}",
+        }
+    raw_alerts = diff.get("alerts") if isinstance(diff, dict) else []
+    alerts = [dict(a) if isinstance(a, dict) else {"kind": getattr(a, "kind", "DRIFT"), "severity": getattr(a, "severity", "MEDIUM"), "detail": getattr(a, "detail", str(a))} for a in (raw_alerts or ())]
+    base_score = int(base.get("score") or 0)
+    status = "drift" if alerts else "ok"
+    summary = (
+        f"{len(alerts)} drift alert(s) vs baseline ({base_score} -> {score})"
+        if alerts
+        else f"No drift vs baseline ({score}/100)"
+    )
+    return {
+        "score": score,
+        "baseline_score": base_score,
+        "has_baseline": True,
+        "status": status,
+        "drift_count": len(alerts),
+        "alerts": alerts,
+        "summary": summary,
+    }
 
 
 # ---------------------------------------------------------------- Switch to Android

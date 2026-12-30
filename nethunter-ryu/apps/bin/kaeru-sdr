@@ -160,6 +160,7 @@ class Window(Pages):
             self.bodies["spectrum"],
             card(self.freq_label, self.source_label, self.view,
                  ui.line(ui.main_button("Pause / Run", self._toggle_run),
+                         ui.main_button("Replay file", self._replay_file),
                          ui.main_button("Export CSV", self._export_csv),
                          ui.main_button("Export .kcase", self._export_kcase),
                          homogeneous=True)),
@@ -387,6 +388,53 @@ class Window(Pages):
             Gtk.FileDialog(title="Export RF Evidence", initial_name=f"sdr-{self.preset.id}.kcase").save(self, None, saved)
 
         ui.ask(self, "Export .kcase Evidence", "Encrypt RF capture metadata, anomalies, and spectrum CSV.", "Export", on_confirm, extra=box)
+
+    def _replay_file(self):
+        def picked(dialog, result):
+            try:
+                src = dialog.open_finish(result).get_path()
+                if not src:
+                    return
+                self.say("Replaying capture…")
+
+                def job():
+                    raw = core.load_replay_file(src)
+                    return core.replay_spectrum_frames(raw)
+
+                def done(summary):
+                    self.running = False
+                    self.last_bins = summary["peak_hold_db"]
+                    self.last_demo = False
+                    self.wf.push(summary["peak_hold_db"])
+                    self.view.update(summary["peak_hold_db"], self.wf.matrix(), [])
+                    self.source_label.set_text(
+                        f"REPLAY · {summary['frame_count']} frames · peak {summary['max_peak_db']:.1f} dBFS · "
+                        f"busiest {core.format_freq_mhz(summary['busiest_freq_hz'])} ({summary['max_occupancy_pct']:.1f}%)"
+                    )
+                    ev_rows = [
+                        ui.row(
+                            f"{ev['kind']}: {core.format_freq_mhz(ev['freq_hz'])}",
+                            f"{ev['power_db']:.1f} dBFS (+{ev['delta_db']:.1f} dB)",
+                            "triangle-alert",
+                            red=True,
+                        )
+                        for ev in summary["anomalies"][:5]
+                    ]
+                    refill(
+                        self.anomaly_list,
+                        ui.group(
+                            f"Replay Peak-Hold ({summary['anomaly_count']} anomalies)",
+                            ev_rows or [ui.row("No burst anomalies in replay", icon="shield-check")],
+                        ),
+                    )
+                    self.say(f"Replayed {summary['frame_count']} frames")
+
+                ui.background(job, done, self.fail)
+            except GLib.Error as exc:
+                if not exc.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                    self.fail(exc)
+
+        Gtk.FileDialog(title="Replay Spectrum Capture (CSV / JSON)").open(self, None, picked)
 
     def _on_bm_label(self, text):
         self.bm_label = text.strip()

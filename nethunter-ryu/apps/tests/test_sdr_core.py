@@ -230,3 +230,44 @@ def test_export_capture_kcase_roundtrip_and_tamper(tmp_path):
     tampered[-1] ^= 0x55
     with pytest.raises(cb.CasebookError):
         cb.unpack_casebook_bytes(bytes(tampered), "rf-passphrase", iterations=1000)
+
+
+def test_spectrum_replay_csv_json_and_safety(tmp_path):
+    csv_data = "\n".join([
+        "2026-12-30, 16:00:00, 433000000, 434000000, 250000, 100, -80.0, -79.0, -80.0, -81.0",
+        "2026-12-30, 16:00:01, 433000000, 434000000, 250000, 100, -80.0, -50.0, -80.0, -81.0",
+        "2026-12-30, 16:00:02, 433000000, 434000000, 250000, 100, -80.0, -52.0, -80.0, -81.0",
+        "2026-12-30, 16:00:03, 433000000, 434000000, 250000, 100, -80.0, -79.0, -80.0, -81.0",
+    ])
+    f_csv = tmp_path / "sweep.csv"
+    f_csv.write_text(csv_data, encoding="utf-8")
+    summary = core.replay_spectrum_frames(core.load_replay_file(f_csv), occupancy_above_floor_db=10.0, spike_threshold_db=15.0)
+    assert summary["frame_count"] == 4
+    assert summary["bin_count"] == 4
+    assert summary["busiest_bin_index"] == 1
+    assert summary["max_peak_db"] == -50.0
+    assert summary["max_occupancy_pct"] == 50.0
+    assert summary["anomaly_count"] >= 1
+
+    # JSON replay round-trip
+    import json
+    js = json.dumps({
+        "frames": [
+            {"timestamp_utc": "2026-12-30T16:00:00Z", "center_hz": 433920000, "sample_rate_hz": 2048000, "bins_db": [-82.0, -81.0, -82.0, -80.0]},
+            {"timestamp_utc": "2026-12-30T16:00:01Z", "center_hz": 433920000, "sample_rate_hz": 2048000, "bins_db": [-82.0, -45.0, -82.0, -80.0]},
+        ]
+    })
+    sum_js = core.replay_spectrum_frames(js, spike_threshold_db=15.0)
+    assert sum_js["frame_count"] == 2
+    assert sum_js["max_peak_db"] == -45.0
+    assert sum_js["busiest_bin_index"] == 1
+
+    # Symlink refusal & oversized cap
+    sym = tmp_path / "sym.csv"
+    sym.symlink_to(f_csv)
+    with pytest.raises(OSError):
+        core.load_replay_file(sym)
+    with pytest.raises(ValueError):
+        core.load_replay_file(f_csv, max_bytes=16)
+    with pytest.raises(ValueError):
+        core.parse_replay_frames("not valid replay data")

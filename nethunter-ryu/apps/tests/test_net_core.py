@@ -393,3 +393,52 @@ def test_pcap_le_be_and_pcapng_leak_inspector(tmp_path):
     sym_f.symlink_to(real_f)
     with pytest.raises(net.PcapParseError, match="regular file"):
         net.inspect_pcap_file(sym_f)
+
+
+VEC_X509_DER_B64 = (
+    "MIIBcjCCAUygAwIBAgIDASNFMA0GCSqGSIb3DQEBBQUAMBwxGjAYBgNVBAMMEXJ5dS5leGFtcGxlLmxvY2FsMB4XDTI0MDEwMTAwMDAwMFoX"
+    "DTI2MDEwMTAwMDAwMFowHDEaMBgGA1UEAwwRcnl1LmV4YW1wbGUubG9jYWwwgZ8wDQYJKoZIhvcNAQEBBQADgY0AMIGJAoGBAMUBAgMEBQYH"
+    "CAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0hJSktMTU5PUFFSU1RVVldY"
+    "WVpbXF1eX2BhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/AgMBAAGjMzAxMC8GA1UdEQQoMCaCEXJ5dS5leGFtcGxlLmxvY2Fsggsq"
+    "LnJ5dS5sb2NhbIcEwAACCjANBgkqhkiG9w0BAQUFAAMRAKurq6urq6urq6urq6urq6s="
+)
+
+
+def test_x509_cert_inspector_der_and_pem_shared_vector():
+    import base64
+
+    der = base64.b64decode(VEC_X509_DER_B64)
+    pem = "-----BEGIN CERTIFICATE-----\n" + "\n".join(VEC_X509_DER_B64[i:i+64] for i in range(0, len(VEC_X509_DER_B64), 64)) + "\n-----END CERTIFICATE-----\n"
+
+    for inp in (der, pem, pem.encode("ascii")):
+        info = net.inspect_x509_cert(inp, now_epoch=1798761600)  # 2027-01-01 -> expired
+        assert info.subject_cn == "ryu.example.local"
+        assert info.issuer_cn == "ryu.example.local"
+        assert info.serial_hex == "012345"
+        assert info.not_before_utc == "2024-01-01T00:00:00Z"
+        assert info.not_after_utc == "2026-01-01T00:00:00Z"
+        assert info.expired is True
+        assert info.not_yet_valid is False
+        assert info.self_signed is True
+        assert info.signature_algorithm == "sha1WithRSAEncryption"
+        assert info.weak_signature is True
+        assert info.public_key_algorithm == "RSA"
+        assert info.rsa_bits == 1024
+        assert info.weak_key is True
+        assert info.san_dns == ("ryu.example.local", "*.ryu.local")
+        assert info.san_ip == ("192.0.2.10",)
+        assert info.cert_sha256_hex == "57e7ae2e84b6e7a7b0fdac1bf03b9e6a051b334032f7c55cf4a39654b919e714"
+        assert info.spki_sha256_hex == "aaa98df756375bcdba36dbc1049d942e8d0bb5612cc240a28abd3ad25854f293"
+        assert info.spki_pin_b64 == "qqmN91Y3W826NtvBBJ2ULo0LtWEswkCiir060lhU8pM="
+        assert len(info.warnings) == 4
+
+    # Inside validity window -> not expired
+    valid_now = net.inspect_x509_cert(der, now_epoch=1735689600)  # 2025-01-01
+    assert valid_now.expired is False and valid_now.not_yet_valid is False
+
+    # Fail-closed on truncated, trailing bytes, indefinite length, corrupt PEM, oversized
+    for bad in (b"", der[:-10], der + b"\x00", b"\x30\x80\x00\x00", "-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----"):
+        with pytest.raises(net.CertParseError):
+            net.inspect_x509_cert(bad)
+    with pytest.raises(net.CertParseError, match="exceeds"):
+        net.inspect_x509_cert(b"\x00" * (net.MAX_CERT_BYTES + 1))

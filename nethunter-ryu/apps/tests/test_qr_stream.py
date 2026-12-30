@@ -228,3 +228,46 @@ def test_kqa1_archive_cross_os_vector_and_validation(tmp_path):
         qs.unpack_archive(blob[:-1])
     with pytest.raises(qs.QrStreamError, match="Trailing"):
         qs.unpack_archive(blob + b"\x00")
+
+
+def test_resumable_session_save_load_and_tamper_rejection(tmp_path):
+    asm = qs.StreamReassembler()
+    asm.add_frame(VEC_PLAIN_FRAMES[2])
+    asm.add_frame(VEC_PLAIN_FRAMES[0])
+    sess_file = tmp_path / "kqr.session.json"
+    qs.save_session(asm, sess_file)
+    assert (sess_file.stat().st_mode & 0o777) == 0o600
+
+    # Resume from saved partial state -> finish transfer
+    restored = qs.load_session(sess_file)
+    assert restored.transfer_id == "0123456789abcdef"
+    assert restored.total == 4
+    assert restored.missing_indices == [2, 4]
+    restored.add_frame(VEC_PLAIN_FRAMES[1])
+    assert restored.add_frame(VEC_PLAIN_FRAMES[3]).complete
+    verified = restored.assemble()
+    assert verified.data == VEC_PT
+    assert verified.payload_sha256 == VEC_PAYLOAD_SHA
+
+    # Symlink refusal
+    sym = tmp_path / "sym.json"
+    sym.symlink_to(sess_file)
+    with pytest.raises(qs.QrStreamError):
+        qs.load_session(sym)
+    with pytest.raises(qs.QrStreamError, match="symlink"):
+        qs.save_session(asm, sym)
+
+    # Empty session rejected
+    with pytest.raises(qs.QrStreamError, match="empty"):
+        qs.save_session(qs.StreamReassembler(), tmp_path / "empty.json")
+
+    # Tampered chunk CRC inside JSON rejected fail-closed
+    raw_json = sess_file.read_text(encoding="utf-8")
+    tampered_crc = raw_json.replace("049a7b8a", "deadbeef")
+    with pytest.raises(qs.QrStreamError, match="CRC-32"):
+        qs.load_session_json(tampered_crc)
+
+    # Mismatched header transfer_id rejected fail-closed
+    tampered_tid = raw_json.replace('"transfer_id":"0123456789abcdef"', '"transfer_id":"aaaaaaaaaaaaaaaa"')
+    with pytest.raises(qs.QrStreamError, match="mismatch"):
+        qs.load_session_json(tampered_tid)

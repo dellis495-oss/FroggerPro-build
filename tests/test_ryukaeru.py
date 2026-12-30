@@ -1068,6 +1068,12 @@ esac
         self.assertIn("flash A|B|both|recovery", hp.stdout)
         self.assertIn("publish rom|apps|site", hp.stdout)
 
+    def test_field_usb_kit_delegates(self):
+        shutil.copy2(FB / "make-field-usb-kit.py", self.fb / "make-field-usb-kit.py")
+        r = self.run_it("field-usb-kit", "--help")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("ryu-field-kit-v1", r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

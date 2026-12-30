@@ -17,6 +17,7 @@
 #   ryukaeru.sh test                        read-only verification runner (packaging, host, offline tests)
 #   ryukaeru.sh clean staging|out|partial|images   see "Clean" below
 #   ryukaeru.sh stage                       stage already-built Android OTA and apps into releases/ without rebuilding
+#   ryukaeru.sh field-usb-kit [args...]     build or verify a FAT32-safe USB Field Kit (make-field-usb-kit.py)
 #   ryukaeru.sh publish rom|apps|site       upload an already built release (rom also uploads apps) or deploy site
 #
 # Every command is a dry run until you add --go. With --go it prints the plan again and asks
@@ -80,6 +81,10 @@ if [[ ! -f $TOOLS/combined-build-only.sh ]]; then
     fi
     echo "Missing frogger-build helpers. Run the installed RyuKaeru checkout." >&2
     exit 1
+fi
+if [[ ${1:-} == field-usb-kit ]]; then
+    shift
+    exec python3 "$TOOLS/make-field-usb-kit.py" "$@"
 fi
 BUILDS=$TOOLS/local-builds
 OTA_URL=https://ota.reapingonline.org/ryukaeruos

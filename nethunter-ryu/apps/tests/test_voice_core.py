@@ -247,3 +247,30 @@ def test_voice_index_lww_sync_and_symlink_refusal(tmp_path):
         core.sync_voice_index(sym, shared)
     with pytest.raises(ValueError):
         core.sync_voice_index(local, sym)
+
+
+def test_transcript_pii_auto_redaction_shared_vector():
+    segs = [
+        core.TranscriptSegment(0, 2000, "Call 555-234-5678 or email alice@example.org"),
+        core.TranscriptSegment(1500, 3500, "Meet at 37.7749, -122.4194 with Project Falcon"),
+        core.TranscriptSegment(5000, 7000, "SSN 123-45-6789 card 4111-1111-1111-1111"),
+        core.TranscriptSegment(8000, 9500, "Nothing sensitive here"),
+    ]
+    res = core.detect_pii_redaction_spans(segs, keywords=["project falcon"], mode="silence")
+    assert res["spans"] == [
+        core.RedactSpan(0, 3500, "silence"),
+        core.RedactSpan(5000, 7000, "silence"),
+    ]
+    assert res["counts"] == {
+        "credit_card": 1,
+        "email": 1,
+        "gps": 1,
+        "keyword": 1,
+        "phone": 1,
+        "ssn": 1,
+    }
+    assert res["total_matches"] == 6
+    # Privacy guarantee: NEVER leak matched raw PII strings
+    as_text = str(res)
+    for secret in ("555-234-5678", "alice@example.org", "37.7749", "123-45-6789", "4111-1111-1111-1111", "Falcon"):
+        assert secret not in as_text

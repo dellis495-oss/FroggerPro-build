@@ -27,11 +27,13 @@ import base64
 from dataclasses import dataclass
 import hashlib
 import hmac
+import json
 import os
 from pathlib import Path
 import re
 import secrets
 import shutil
+import stat
 import struct
 import subprocess
 import unicodedata
@@ -482,6 +484,110 @@ class StreamReassembler:
             encrypted=encrypted,
             total_chunks=self.total,
         )
+
+    def to_session_dict(self) -> dict:
+        """Export current partial KQR1 receiver state as a canonical re-verifiable dict."""
+        if self.transfer_id is None or self.total is None or self.sha256_prefix is None or not self._chunks:
+            raise QrStreamError("Cannot save an empty KQR1 receiver session")
+        frames = [
+            f"{PROTOCOL_MAGIC}|{self.transfer_id}|{idx}/{self.total}|"
+            f"{crc32_hex(self._chunks[idx])}|{self.sha256_prefix}|{b64url_encode(self._chunks[idx])}"
+            for idx in sorted(self._chunks)
+        ]
+        return {
+            "version": 1,
+            "transfer_id": self.transfer_id,
+            "total": self.total,
+            "sha256_prefix": self.sha256_prefix,
+            "frames": frames,
+        }
+
+
+MAX_SESSION_BYTES = 2 * 1024 * 1024
+
+
+def save_session(reassembler: StreamReassembler, path: str | Path) -> Path:
+    """Atomically save a partial KQR1 receiver session (mode 0600, symlink-refused)."""
+    dest = Path(path)
+    if dest.is_symlink():
+        raise QrStreamError("Session path must not be a symlink")
+    if dest.parent.is_symlink():
+        raise QrStreamError("Session parent directory must not be a symlink")
+    payload = json.dumps(reassembler.to_session_dict(), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    if len(payload) > MAX_SESSION_BYTES:
+        raise QrStreamError("Session state exceeds maximum size")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.parent / f".kqr-session-{secrets.token_hex(6)}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, dest)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return dest
+
+
+def load_session_json(json_text: str) -> StreamReassembler:
+    """Load and strictly re-validate every chunk of a saved KQR1 session JSON."""
+    if not isinstance(json_text, str) or len(json_text.encode("utf-8")) > MAX_SESSION_BYTES:
+        raise QrStreamError("Session JSON size out of bounds")
+    try:
+        doc = json.loads(json_text)
+    except json.JSONDecodeError as exc:
+        raise QrStreamError("Malformed KQR1 session JSON") from exc
+    if not isinstance(doc, dict) or doc.get("version") != 1:
+        raise QrStreamError("Unsupported KQR1 session version")
+    tid = doc.get("transfer_id")
+    total = doc.get("total")
+    sha_pfx = doc.get("sha256_prefix")
+    frames = doc.get("frames")
+    if not isinstance(tid, str) or not _TRANSFER_ID_RE.match(tid):
+        raise QrStreamError("Invalid transfer_id in KQR1 session")
+    if not isinstance(total, int) or isinstance(total, bool) or not (1 <= total <= MAX_CHUNKS):
+        raise QrStreamError("Invalid total chunk count in KQR1 session")
+    if not isinstance(sha_pfx, str) or not _SHA_PREFIX_RE.match(sha_pfx):
+        raise QrStreamError("Invalid sha256_prefix in KQR1 session")
+    if not isinstance(frames, list) or not frames or len(frames) > total:
+        raise QrStreamError("Invalid frames list in KQR1 session")
+
+    asm = StreamReassembler()
+    for raw in frames:
+        if not isinstance(raw, str):
+            raise QrStreamError("Non-string frame entry in KQR1 session")
+        asm.add_frame(raw)
+    if asm.transfer_id != tid or asm.total != total or asm.sha256_prefix != sha_pfx:
+        raise QrStreamError("KQR1 session header metadata mismatch")
+    return asm
+
+
+def load_session(path: str | Path) -> StreamReassembler:
+    """Safely read (O_RDONLY | O_NOFOLLOW) and re-validate a saved KQR1 session file."""
+    src = Path(path)
+    try:
+        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise QrStreamError(f"Cannot safely open session file: {src.name}") from exc
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise QrStreamError("Session path is not a regular file")
+        if st.st_size > MAX_SESSION_BYTES:
+            raise QrStreamError("Session file exceeds maximum size")
+        raw = fh.read(MAX_SESSION_BYTES + 1)
+    if len(raw) > MAX_SESSION_BYTES:
+        raise QrStreamError("Session file exceeds maximum size")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise QrStreamError("Session file is not valid UTF-8") from exc
+    return load_session_json(text)
 
 
 def decode_stream(frames: list[str] | tuple[str, ...], passphrase: str | None = None) -> QrStreamPayload:

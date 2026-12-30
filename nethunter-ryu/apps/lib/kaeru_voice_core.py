@@ -969,3 +969,95 @@ def sync_voice_index(local_path: str | Path, shared_path: str | Path) -> tuple[l
     _atomic_write_private(local, payload)
     _atomic_write_private(shared, payload)
     return merged, backup_path
+
+
+# ------------------------------------------------------------ Transcript PII / Keyword Auto-Redaction Mapper
+
+_PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("email", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
+    ("ssn", re.compile(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)")),
+    ("phone", re.compile(r"(?<!\w)(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]\d{3}[\s.-]\d{4}(?!\w)")),
+    ("gps", re.compile(r"(?<![\w.])-?(?:90(?:\.0+)?|[1-8]?\d\.\d{4,})\s*,\s*-?(?:180(?:\.0+)?|(?:1[0-7]\d|[1-9]?\d)\.\d{4,})(?![\w.])")),
+    ("credit_card", re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")),
+)
+
+
+def _merge_spans(spans: list[RedactSpan]) -> list[RedactSpan]:
+    if not spans:
+        return []
+    ordered = sorted(spans, key=lambda s: (s.start_ms, s.end_ms, s.mode))
+    merged: list[RedactSpan] = [ordered[0]]
+    for cur in ordered[1:]:
+        prev = merged[-1]
+        if cur.mode == prev.mode and cur.start_ms <= prev.end_ms:
+            merged[-1] = RedactSpan(prev.start_ms, max(prev.end_ms, cur.end_ms), prev.mode)
+        else:
+            merged.append(cur)
+    return merged
+
+
+def detect_pii_redaction_spans(
+    segments: list[TranscriptSegment | dict],
+    *,
+    keywords: list[str] | tuple[str, ...] = (),
+    mode: str = "silence",
+) -> dict:
+    """Scan timestamped transcript segments for PII/keywords; returns merged spans + category-only counts.
+
+    Privacy guarantee: NEVER returns, retains, or logs matched raw PII strings.
+    """
+    norm_mode = str(mode or "silence").strip().lower()
+    if norm_mode not in _SAFE_SPAN_MODES:
+        raise ValueError(f"Unsupported redaction mode: {mode}")
+
+    kw_patterns: list[re.Pattern[str]] = []
+    for kw in keywords or ():
+        clean = str(kw or "").strip()
+        if clean:
+            kw_patterns.append(re.compile(rf"(?<!\w){re.escape(clean)}(?!\w)", re.IGNORECASE))
+
+    counts: dict[str, int] = {}
+    raw_spans: list[RedactSpan] = []
+
+    for seg in segments or ():
+        if isinstance(seg, TranscriptSegment):
+            s_ms, e_ms, text = int(seg.start_ms), int(seg.end_ms), seg.text
+        elif isinstance(seg, dict):
+            s_ms = int(seg.get("start_ms") or 0)
+            e_ms = int(seg.get("end_ms") or 0)
+            text = str(seg.get("text") or "")
+        else:
+            continue
+        if s_ms < 0 or e_ms <= s_ms or not text:
+            continue
+
+        matched_any = False
+        for category, pat in _PII_PATTERNS:
+            hits = 0
+            for m in pat.finditer(text):
+                if category == "credit_card":
+                    digits_len = sum(1 for ch in m.group(0) if ch.isdigit())
+                    if not (13 <= digits_len <= 19):
+                        continue
+                hits += 1
+            if hits:
+                counts[category] = counts.get(category, 0) + hits
+                matched_any = True
+
+        kw_hits = 0
+        for pat in kw_patterns:
+            kw_hits += sum(1 for _ in pat.finditer(text))
+        if kw_hits:
+            counts["keyword"] = counts.get("keyword", 0) + kw_hits
+            matched_any = True
+
+        if matched_any:
+            raw_spans.append(RedactSpan(s_ms, e_ms, norm_mode))
+
+    merged = _merge_spans(raw_spans)
+    sorted_counts = dict(sorted(counts.items()))
+    return {
+        "spans": merged,
+        "counts": sorted_counts,
+        "total_matches": sum(sorted_counts.values()),
+    }

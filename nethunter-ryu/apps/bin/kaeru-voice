@@ -164,15 +164,39 @@ class Window(Pages):
         start_row.set_text("0")
         end_row = Adw.EntryRow(title="End (ms)")
         end_row.set_text(str(min(500, self.stats.duration_ms if self.stats else 500)))
+        kw_row = Adw.EntryRow(title="Custom keywords (comma-separated, optional)")
+        pii_status = ui.label("", "kaeru-soft", wrap=True)
+        detected = {"spans": []}
         mode_box = ui.chips(("silence", "beep"), "silence", lambda m: setattr(self, "_redact_mode", m))
         self._redact_mode = "silence"
-        extra = ui.column(start_row, end_row, mode_box, spacing=6)
+
+        def auto_detect():
+            kws = [k.strip() for k in kw_row.get_text().split(",") if k.strip()]
+            segs = list(self.segments)
+            if not segs and self.meta and self.meta.transcript.strip():
+                segs = [core.TranscriptSegment(0, self.stats.duration_ms if self.stats else 1000, self.meta.transcript)]
+            if not segs:
+                return pii_status.set_text("No transcript segments available for PII scan.")
+            res = core.detect_pii_redaction_spans(segs, keywords=kws, mode=self._redact_mode)
+            detected["spans"] = res["spans"]
+            if not res["spans"]:
+                pii_status.set_text("No PII or keyword matches found.")
+            else:
+                cats = ", ".join(f"{k}={v}" for k, v in res["counts"].items())
+                pii_status.set_text(f"Found {len(res['spans'])} span(s): {cats}")
+
+        detect_btn = ui.main_button("Auto-detect PII spans", auto_detect)
+        extra = ui.column(start_row, end_row, mode_box, kw_row, detect_btn, pii_status, spacing=6)
 
         def apply():
             try:
-                s_ms = int(start_row.get_text().strip())
-                e_ms = int(end_row.get_text().strip())
-                new_wav, applied = core.redact_wav_spans(self.wav, [core.RedactSpan(s_ms, e_ms, self._redact_mode)])
+                if detected["spans"]:
+                    to_apply = detected["spans"]
+                else:
+                    s_ms = int(start_row.get_text().strip())
+                    e_ms = int(end_row.get_text().strip())
+                    to_apply = [core.RedactSpan(s_ms, e_ms, self._redact_mode)]
+                new_wav, applied = core.redact_wav_spans(self.wav, to_apply)
             except (ValueError, TypeError) as exc:
                 return self.say(f"Invalid span: {exc}")
             if not applied:
@@ -181,7 +205,7 @@ class Window(Pages):
             self.stats = core.analyze_wav(new_wav)
             self.redacted_spans.extend(applied)
             self._render()
-            self.say(f"Redacted {s_ms}-{e_ms} ms ({self._redact_mode})")
+            self.say(f"Redacted {len(applied)} span(s) ({self._redact_mode})")
 
         ui.ask(self, "Redact Audio Span", "Losslessly overwrite PCM16 samples in memory.", "Redact", apply, extra=extra)
 

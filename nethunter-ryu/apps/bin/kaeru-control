@@ -29,8 +29,12 @@ class Window(Pages):
     def __init__(self, app):
         super().__init__(app)
         self.doctor_report = None
+        self.posture_summary = None
         self.usb_status = {}
         self.yk_status = {}
+        self.backup_app = "All"
+        self.backup_items = []
+        self.backup_verify_state = None
         self._render_status()
         self._render_usb()
         self._render_handoff()
@@ -39,6 +43,7 @@ class Window(Pages):
 
     def refresh_all(self):
         ui.background(core.run_doctor_check, lambda r: (setattr(self, "doctor_report", r), self._render_status()), self.fail)
+        ui.background(core.get_posture_summary, lambda p: (setattr(self, "posture_summary", p), self._render_status()), self.fail)
         ui.background(core.get_usb_gadget_status, lambda s: (setattr(self, "usb_status", s), self._render_usb()), self.fail)
         ui.background(core.probe_yubikeys, lambda s: (setattr(self, "yk_status", s), self._render_usb()), self.fail)
         self._render_handoff()
@@ -73,6 +78,36 @@ class Window(Pages):
                 row.add_suffix(ui.icon_button("refresh-cw", f"{btn_label} {s['name']}", lambda n=s["name"], en=not s["active"]: self._toggle_svc(n, en)))
             svc_rows.append(row)
 
+        ps = self.posture_summary
+        if ps is None:
+            posture_card = card(
+                ui.line(ui.label("Privacy posture (KPA1)", "kaeru-section", hexpand=True), ui.badge("CHECKING", "")),
+                ui.label("Reading live Linux hardening posture…", "kaeru-soft", wrap=True),
+            )
+        else:
+            p_kind = "good" if ps["status"] == "ok" else "warn"
+            p_rows = [
+                ui.row(
+                    f"{a.get('kind', 'DRIFT')} ({a.get('severity', '')})",
+                    a.get("detail", ""),
+                    "triangle-alert",
+                    red=a.get("severity") in ("CRITICAL", "HIGH"),
+                )
+                for a in ps.get("alerts", ())[:10]
+            ]
+            posture_card = card(
+                ui.line(
+                    ui.label("Privacy posture (KPA1)", "kaeru-section", hexpand=True),
+                    ui.badge(f"{ps['score']}/100", p_kind),
+                ),
+                ui.label(ps["summary"], "kaeru-soft", wrap=True),
+                *(p_rows if p_rows else ()),
+                ui.main_button(
+                    "Refresh posture",
+                    lambda: ui.background(core.get_posture_summary, lambda p: (setattr(self, "posture_summary", p), self._render_status()), self.fail),
+                ),
+            )
+
         refill(
             self.bodies["status"],
             ui.hero("Boot Integrity", hero_sub, ui.Icon("shield-check", 34, tile=64, tint="green" if badge_kind == "good" else "red")),
@@ -80,6 +115,7 @@ class Window(Pages):
                 ui.badge(f"Doctor: {badge_text}", badge_kind),
                 ui.main_button("Re-check doctor", lambda: ui.background(core.run_doctor_check, lambda r: (setattr(self, "doctor_report", r), self._render_status()), self.fail)),
             ),
+            posture_card,
             ui.group("ryu-doctor checks", doc_rows or [ui.row("No check details", icon="info")]),
             ui.group("Managed services", svc_rows),
         )
@@ -228,12 +264,100 @@ class Window(Pages):
                 homogeneous=True,
             ),
         )] if core.find_ryu_shared_bin() else []
+        has_shared = bool(core.find_ryu_shared_bin())
+        backup_card = self._build_backup_card(has_shared)
         refill(
             self.bodies["handoff"],
             ui.hero("Handoff Queue", f"{core.DEFAULT_HANDOFF_DIR} · {len(items)} item(s)", ui.Icon("files", 34, tile=64, tint="violet")),
             *bridge,
+            backup_card,
             ui.main_button("Refresh queue", self._render_handoff),
             ui.group("Queued transfers", rows or [ui.row("Queue empty", icon="check")]),
+        )
+
+    def _build_backup_card(self, has_shared):
+        if not has_shared:
+            return card(
+                ui.line(
+                    ui.label("Encrypted vault backups", "kaeru-section", hexpand=True),
+                    ui.badge("Unavailable", "warn"),
+                ),
+                ui.label("ryu-shared.sh is not installed on this host.", "kaeru-soft", wrap=True),
+            )
+        bv = self.backup_verify_state
+        if bv is None:
+            v_badge = ui.badge("Not verified", "")
+            v_note = "Run List or Verify All to inspect ryu_shared snapshots."
+        elif bv["status"] == "ok":
+            v_badge = ui.badge(f"OK ({bv['ok']}/{bv['checked']})", "good")
+            v_note = f"Verified {bv['checked']} snapshot(s); zero failures."
+        elif bv["status"] == "empty":
+            v_badge = ui.badge("No snapshots", "")
+            v_note = "No snapshots found for the selected filter."
+        else:
+            v_badge = ui.badge(f"FAIL ({bv['failed']})", "warn")
+            v_note = f"{bv['failed']} of {bv['checked']} snapshot(s) failed integrity check."
+
+        keep_state = {"keep": "5"}
+        keep_e = entry("Keep N snapshots (1-1000)", lambda t: keep_state.__setitem__("keep", t.strip()))
+        keep_e.set_text("5")
+
+        def do_list():
+            app_f = None if self.backup_app == "All" else self.backup_app
+            ui.background(
+                lambda: core.backup_list(app_f),
+                lambda res: (setattr(self, "backup_items", res), self.say(f"Found {len(res)} snapshot(s)"), self._render_handoff()),
+                self.fail,
+            )
+
+        def do_verify():
+            app_f = None if self.backup_app == "All" else self.backup_app
+            ui.background(
+                lambda: core.backup_verify(app_f),
+                lambda res: (setattr(self, "backup_verify_state", res), self.say(f"Backup verify: {res['status'].upper()}"), self._render_handoff()),
+                self.fail,
+            )
+
+        def do_prune():
+            if self.backup_app == "All":
+                return self.say("Select a specific app before pruning")
+            if not keep_state["keep"].isdigit():
+                return self.say("Keep count must be an integer (1-1000)")
+            keep_n = int(keep_state["keep"])
+            target_app = self.backup_app
+            ui.ask(
+                self,
+                f"Prune {target_app} backups?",
+                f"Deletes oldest snapshots beyond the newest {keep_n}.",
+                "Prune",
+                lambda: ui.background(
+                    lambda: core.backup_prune(target_app, keep_n),
+                    lambda res: (self.say(f"Pruned {res['pruned']}, kept {res['kept']} ({res['app']})"), do_list()),
+                    self.fail,
+                ),
+                red=True,
+            )
+
+        snap_rows = [
+            ui.row(
+                f"{it.get('app', '?')} · {it.get('id', '?')}",
+                f"{it.get('bytes', 0)} B · {it.get('origin', '')} · {it.get('created_utc', '')}",
+                "archive",
+            )
+            for it in self.backup_items[:15]
+        ]
+        return card(
+            ui.line(ui.label("Encrypted vault backups", "kaeru-section", hexpand=True), v_badge),
+            ui.label(v_note, "kaeru-soft", wrap=True),
+            ui.chips(["All", *core.BACKUP_APPS], self.backup_app, lambda a: (setattr(self, "backup_app", a), self._render_handoff())),
+            ui.line(
+                ui.main_button("List", do_list),
+                ui.main_button("Verify All", do_verify),
+                homogeneous=True,
+            ),
+            keep_e,
+            ui.main_button("Prune old snapshots", do_prune, red=True),
+            *(snap_rows if snap_rows else ()),
         )
 
     def _drop_handoff(self, name):

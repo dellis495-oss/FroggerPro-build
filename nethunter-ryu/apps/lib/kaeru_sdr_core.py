@@ -13,6 +13,7 @@ import math
 import os
 import re
 import socket
+import stat
 import struct
 import sys
 import tempfile
@@ -589,3 +590,171 @@ def export_capture_kcase(
     items = _build_capture_items(capture_payload, csv_text=csv_text, lat=lat, lon=lon)
     iters = cb.DEFAULT_ITERATIONS if iterations is None else int(iterations)
     return cb.pack_casebook(dest_path, cid, items, passphrase, origin=origin, iterations=iters)
+
+
+# ------------------------------------------------------------ Recorded Spectrum Replay & Peak-Hold Summary
+
+MAX_REPLAY_BYTES = 8 * 1024 * 1024
+
+
+def load_replay_file(path: str | Path, *, max_bytes: int = MAX_REPLAY_BYTES) -> str:
+    """Safely read a regular non-symlink spectrum replay file (O_NOFOLLOW, S_ISREG, 8 MiB cap)."""
+    p = Path(path)
+    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Replay input must be a regular file: {p}")
+        if st.st_size > max_bytes:
+            raise ValueError(f"Replay file exceeds {max_bytes} byte limit")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            block = os.read(fd, 65536)
+            if not block:
+                break
+            total += len(block)
+            if total > max_bytes:
+                raise ValueError(f"Replay file exceeds {max_bytes} byte limit")
+            chunks.append(block)
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8")
+
+
+def parse_replay_frames(text: str) -> list[dict]:
+    """Parse recorded spectrum sweep CSV (rtl_power/hackrf_sweep) or JSON frames (fail-closed)."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Replay input is empty")
+    if len(text.encode("utf-8")) > MAX_REPLAY_BYTES:
+        raise ValueError("Replay input exceeds 8 MiB limit")
+    stripped = text.strip()
+
+    if stripped.startswith("{") or stripped.startswith("["):
+        try:
+            raw = json.loads(stripped)
+        except ValueError as exc:
+            raise ValueError(f"Malformed replay JSON: {exc}") from exc
+        raw_frames = raw["frames"] if isinstance(raw, dict) and isinstance(raw.get("frames"), list) else (raw if isinstance(raw, list) else [raw])
+        out: list[dict] = []
+        for idx, item in enumerate(raw_frames):
+            if not isinstance(item, dict):
+                raise ValueError(f"Replay frame {idx} must be an object")
+            bins_raw = item.get("bins_db") if "bins_db" in item else item.get("bins_dbfs")
+            if not isinstance(bins_raw, list) or len(bins_raw) < 3:
+                raise ValueError(f"Replay frame {idx} missing valid bins_db/bins_dbfs")
+            bins = [float(x) for x in bins_raw]
+            if any(not math.isfinite(x) for x in bins):
+                raise ValueError(f"Replay frame {idx} contains non-finite value")
+            center_hz = float(item.get("center_hz") or 0.0)
+            sample_rate_hz = float(item.get("sample_rate_hz") or 0.0)
+            if center_hz <= 0 or sample_rate_hz <= 0:
+                raise ValueError(f"Replay frame {idx} requires positive center_hz and sample_rate_hz")
+            out.append({
+                "timestamp_utc": str(item.get("timestamp_utc") or item.get("captured_at_utc") or ""),
+                "center_hz": center_hz,
+                "sample_rate_hz": sample_rate_hz,
+                "bins_db": bins,
+                "band": str(item.get("band") or item.get("band_name") or ""),
+            })
+        if not out:
+            raise ValueError("Replay JSON contains no frames")
+        return out
+
+    # CSV fallback: rtl_power / hackrf_sweep format
+    parsed = parse_rtl_power_csv(stripped)
+    if not parsed:
+        raise ValueError("No valid spectrum replay frames found in CSV input")
+    out_csv: list[dict] = []
+    for row in csv.reader(io.StringIO(stripped)):
+        if len(row) < 7:
+            continue
+        try:
+            date_s = row[0].strip()
+            time_s = row[1].strip()
+            low_hz = float(row[2].strip())
+            high_hz = float(row[3].strip())
+            bins = [float(x.strip()) for x in row[6:] if x.strip()]
+        except ValueError:
+            continue
+        if len(bins) < 3 or high_hz <= low_hz or any(not math.isfinite(x) for x in bins):
+            continue
+        ts = f"{date_s}T{time_s}Z" if date_s and time_s else ""
+        out_csv.append({
+            "timestamp_utc": ts,
+            "center_hz": (low_hz + high_hz) / 2.0,
+            "sample_rate_hz": high_hz - low_hz,
+            "bins_db": bins,
+            "band": "",
+        })
+    if not out_csv:
+        raise ValueError("No valid spectrum replay frames found in CSV input")
+    return out_csv
+
+
+def replay_spectrum_frames(
+    frames_or_text: str | list[dict],
+    *,
+    occupancy_above_floor_db: float = 10.0,
+    spike_threshold_db: float = 16.0,
+    floor_jump_db: float = 8.0,
+) -> dict:
+    """Replay spectrum frames: per-bucket peak-hold, average, occupancy %, and burst anomalies."""
+    frames = parse_replay_frames(frames_or_text) if isinstance(frames_or_text, str) else list(frames_or_text)
+    if not frames:
+        raise ValueError("No replay frames provided")
+
+    bin_count = len(frames[0]["bins_db"])
+    center_hz = float(frames[0]["center_hz"])
+    sample_rate_hz = float(frames[0]["sample_rate_hz"])
+    if bin_count < 3:
+        raise ValueError("Replay frames must have at least 3 bins")
+
+    mat_rows: list[np.ndarray] = []
+    det = RfBurstDetector(spike_threshold_db=spike_threshold_db, floor_jump_db=floor_jump_db, min_history=1)
+    for fr in frames:
+        arr = np.asarray(fr["bins_db"], dtype=np.float32)
+        if len(arr) != bin_count:
+            arr = np.interp(np.linspace(0, len(arr) - 1, bin_count), np.arange(len(arr)), arr).astype(np.float32)
+        mat_rows.append(arr)
+        det.analyze(
+            arr,
+            float(fr.get("center_hz") or center_hz),
+            float(fr.get("sample_rate_hz") or sample_rate_hz),
+            band=str(fr.get("band") or ""),
+            timestamp_utc=str(fr.get("timestamp_utc") or "") or None,
+        )
+
+    mat = np.vstack(mat_rows)
+    floor_db = float(np.median(mat))
+    occ_cutoff = floor_db + float(occupancy_above_floor_db)
+    peak_hold = np.max(mat, axis=0)
+    avg_bins = np.mean(mat, axis=0)
+    occ_pct = np.mean(mat >= occ_cutoff, axis=0) * 100.0
+
+    busiest_idx = int(np.argmax(occ_pct))
+    if float(occ_pct[busiest_idx]) == 0.0:
+        busiest_idx = int(np.argmax(peak_hold))
+    low_hz = center_hz - sample_rate_hz / 2.0
+    bin_hz = sample_rate_hz / float(bin_count)
+    busiest_freq_hz = low_hz + busiest_idx * bin_hz
+
+    ev_list = [dataclasses.asdict(e) for e in det.events]
+    return {
+        "version": 1,
+        "frame_count": len(frames),
+        "bin_count": bin_count,
+        "center_hz": center_hz,
+        "sample_rate_hz": sample_rate_hz,
+        "overall_floor_db": round(floor_db, 2),
+        "occupancy_cutoff_db": round(occ_cutoff, 2),
+        "max_peak_db": round(float(np.max(peak_hold)), 2),
+        "busiest_bin_index": busiest_idx,
+        "busiest_freq_hz": round(busiest_freq_hz, 1),
+        "max_occupancy_pct": round(float(np.max(occ_pct)), 2),
+        "peak_hold_db": [round(float(x), 2) for x in peak_hold],
+        "avg_db": [round(float(x), 2) for x in avg_bins],
+        "occupancy_pct": [round(float(x), 2) for x in occ_pct],
+        "anomaly_count": len(ev_list),
+        "anomalies": ev_list,
+    }

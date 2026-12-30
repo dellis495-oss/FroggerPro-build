@@ -1721,3 +1721,391 @@ def export_leak_report_kcase(
         fh.flush()
         os.fsync(fh.fileno())
     return out
+
+
+# ------------------------------------------------------------------ Wave 8: Pure DER/ASN.1 X.509 Certificate Inspector
+
+MAX_CERT_BYTES = 256 * 1024
+
+_SIG_OIDS: dict[str, tuple[str, bool]] = {
+    "1.2.840.113549.1.1.4": ("md5WithRSAEncryption", True),
+    "1.2.840.113549.1.1.5": ("sha1WithRSAEncryption", True),
+    "1.2.840.113549.1.1.11": ("sha256WithRSAEncryption", False),
+    "1.2.840.113549.1.1.12": ("sha384WithRSAEncryption", False),
+    "1.2.840.113549.1.1.13": ("sha512WithRSAEncryption", False),
+    "1.2.840.10045.4.1": ("ecdsa-with-SHA1", True),
+    "1.2.840.10045.4.3.2": ("ecdsa-with-SHA256", False),
+    "1.2.840.10045.4.3.3": ("ecdsa-with-SHA384", False),
+    "1.2.840.10045.4.3.4": ("ecdsa-with-SHA512", False),
+    "1.3.101.112": ("Ed25519", False),
+}
+
+_PK_OIDS: dict[str, str] = {
+    "1.2.840.113549.1.1.1": "RSA",
+    "1.2.840.10045.2.1": "EC",
+    "1.3.101.112": "Ed25519",
+}
+
+_PEM_CERT_RE = re.compile(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", re.S)
+
+
+class CertParseError(ValueError):
+    """Fail-closed error parsing DER/PEM X.509 certificate."""
+
+
+@dataclass(frozen=True)
+class CertInfo:
+    subject_cn: str
+    issuer_cn: str
+    serial_hex: str
+    not_before_utc: str
+    not_after_utc: str
+    expired: bool
+    not_yet_valid: bool
+    self_signed: bool
+    signature_algorithm: str
+    weak_signature: bool
+    public_key_algorithm: str
+    rsa_bits: int | None
+    weak_key: bool
+    san_dns: tuple[str, ...]
+    san_ip: tuple[str, ...]
+    cert_sha256_hex: str
+    spki_sha256_hex: str
+    spki_pin_b64: str
+    warnings: tuple[str, ...]
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _der_read_tlv(buf: bytes, pos: int, end: int) -> tuple[int, int, int, int]:
+    """Read a strict DER TLV -> (tag, val_start, val_end, next_pos)."""
+    if pos >= end:
+        raise CertParseError("Unexpected end of ASN.1 DER data")
+    tag = buf[pos]
+    pos += 1
+    if pos >= end:
+        raise CertParseError("Truncated ASN.1 length")
+    first = buf[pos]
+    pos += 1
+    if first == 0x80:
+        raise CertParseError("Indefinite ASN.1 length not permitted in DER")
+    if (first & 0x80) == 0:
+        length = first
+    else:
+        nbytes = first & 0x7F
+        if nbytes > 4 or pos + nbytes > end:
+            raise CertParseError("Malformed or oversized ASN.1 length")
+        if buf[pos] == 0:
+            raise CertParseError("Non-minimal DER length encoding")
+        length = 0
+        for i in range(nbytes):
+            length = (length << 8) | buf[pos + i]
+        pos += nbytes
+        if length < 128:
+            raise CertParseError("Non-canonical DER long-form length")
+    val_end = pos + length
+    if val_end > end:
+        raise CertParseError("ASN.1 value exceeds buffer bounds")
+    return tag, pos, val_end, val_end
+
+
+def _der_decode_oid(val: bytes) -> str:
+    if not val:
+        raise CertParseError("Empty ASN.1 OID")
+    first = val[0]
+    arcs = [min(2, first // 40), first - 40 * min(2, first // 40)]
+    cur = 0
+    in_num = False
+    for b in val[1:]:
+        if not in_num and b == 0x80:
+            raise CertParseError("Non-minimal OID subidentifier")
+        cur = (cur << 7) | (b & 0x7F)
+        in_num = True
+        if (b & 0x80) == 0:
+            arcs.append(cur)
+            cur = 0
+            in_num = False
+    if in_num:
+        raise CertParseError("Truncated ASN.1 OID")
+    return ".".join(str(a) for a in arcs)
+
+
+def _der_extract_cn(name_bytes: bytes) -> str:
+    pos = 0
+    end = len(name_bytes)
+    while pos < end:
+        tag, vs, ve, pos = _der_read_tlv(name_bytes, pos, end)
+        if tag != 0x31:  # SET (RDN)
+            continue
+        rpos = vs
+        while rpos < ve:
+            rtag, rvs, rve, rpos = _der_read_tlv(name_bytes, rpos, ve)
+            if rtag != 0x30:
+                continue
+            otag, ovs, ove, after_o = _der_read_tlv(name_bytes, rvs, rve)
+            if otag != 0x06 or _der_decode_oid(name_bytes[ovs:ove]) != "2.5.4.3":
+                continue
+            _vtag, vvs, vve, _ = _der_read_tlv(name_bytes, after_o, rve)
+            return name_bytes[vvs:vve].decode("utf-8", errors="replace").strip()
+    return ""
+
+
+def _der_parse_time(tag: int, val: bytes) -> tuple[str, int]:
+    """Parse DER UTCTime (0x17) or GeneralizedTime (0x18) -> (iso_utc, epoch_sec)."""
+    import calendar
+
+    s = val.decode("ascii", errors="strict")
+    if not s.endswith("Z"):
+        raise CertParseError("ASN.1 time must be UTC (ending in Z)")
+    body = s[:-1]
+    if tag == 0x17:  # UTCTime YYMMDDHHMMSSZ
+        if len(body) != 12 or not body.isdigit():
+            raise CertParseError("Malformed UTCTime")
+        yy = int(body[0:2])
+        year = 2000 + yy if yy < 50 else 1900 + yy
+        rest = body[2:]
+    elif tag == 0x18:  # GeneralizedTime YYYYMMDDHHMMSSZ
+        if len(body) != 14 or not body.isdigit():
+            raise CertParseError("Malformed GeneralizedTime")
+        year = int(body[0:4])
+        rest = body[4:]
+    else:
+        raise CertParseError("Expected UTCTime or GeneralizedTime")
+    mon, day, hour, minute, sec = int(rest[0:2]), int(rest[2:4]), int(rest[4:6]), int(rest[6:8]), int(rest[8:10])
+    try:
+        tup = (year, mon, day, hour, minute, sec, 0, 0, 0)
+        epoch = int(calendar.timegm(tup))
+    except (OverflowError, ValueError) as exc:
+        raise CertParseError("Invalid calendar date in certificate") from exc
+    return f"{year:04d}-{mon:02d}-{day:02d}T{hour:02d}:{minute:02d}:{sec:02d}Z", epoch
+
+
+def _parse_san_extension(ext_val: bytes) -> tuple[list[str], list[str]]:
+    dns_list: list[str] = []
+    ip_list: list[str] = []
+    tag, vs, ve, next_p = _der_read_tlv(ext_val, 0, len(ext_val))
+    if tag != 0x30 or next_p != len(ext_val):
+        raise CertParseError("Malformed SAN extension sequence")
+    pos = vs
+    while pos < ve:
+        gtag, gvs, gve, pos = _der_read_tlv(ext_val, pos, ve)
+        if gtag == 0x82:  # dNSName [2]
+            name = ext_val[gvs:gve].decode("ascii", errors="replace").strip()
+            if name and len(dns_list) < 64:
+                dns_list.append(name)
+        elif gtag == 0x87:  # iPAddress [7]
+            raw_ip = ext_val[gvs:gve]
+            if len(raw_ip) in (4, 16) and len(ip_list) < 64:
+                ip_list.append(str(ipaddress.ip_address(raw_ip)))
+    return dns_list, ip_list
+
+
+def _pem_or_der_to_bytes(raw: bytes | str) -> bytes:
+    if isinstance(raw, str):
+        text = raw.strip()
+        m = _PEM_CERT_RE.search(text)
+        if not m:
+            raise CertParseError("No PEM CERTIFICATE block found")
+        b64 = re.sub(r"\s+", "", m.group(1))
+        if not b64:
+            raise CertParseError("Empty PEM certificate")
+        try:
+            der = base64.b64decode(b64, validate=True)
+        except Exception as exc:
+            raise CertParseError("Invalid base64 in PEM certificate") from exc
+    else:
+        b = bytes(raw)
+        if b.lstrip().startswith(b"-----BEGIN CERTIFICATE-----"):
+            return _pem_or_der_to_bytes(b.decode("ascii", errors="strict"))
+        der = b
+    if not der:
+        raise CertParseError("Empty certificate data")
+    if len(der) > MAX_CERT_BYTES:
+        raise CertParseError(f"Certificate exceeds {MAX_CERT_BYTES} bytes")
+    return der
+
+
+def inspect_x509_cert(raw: bytes | str, *, now_epoch: int | None = None) -> CertInfo:
+    """Pure-Python DER/ASN.1 X.509 certificate inspector (zero openssl CLI dependency)."""
+    import hashlib as _hl
+
+    if isinstance(raw, str) and len(raw.encode("utf-8", errors="replace")) > MAX_CERT_BYTES:
+        raise CertParseError(f"Certificate exceeds {MAX_CERT_BYTES} bytes")
+    if isinstance(raw, (bytes, bytearray)) and len(raw) > MAX_CERT_BYTES:
+        raise CertParseError(f"Certificate exceeds {MAX_CERT_BYTES} bytes")
+    der = _pem_or_der_to_bytes(raw)
+    ref_ts = int(time.time()) if now_epoch is None else int(now_epoch)
+
+    # Top-level Certificate SEQUENCE with zero trailing bytes allowed
+    ctag, cvs, cve, cnext = _der_read_tlv(der, 0, len(der))
+    if ctag != 0x30 or cnext != len(der):
+        raise CertParseError("Top-level DER object must be a single Certificate SEQUENCE")
+
+    # tbsCertificate SEQUENCE
+    ttag, tvs, tve, pos = _der_read_tlv(der, cvs, cve)
+    if ttag != 0x30:
+        raise CertParseError("Expected tbsCertificate SEQUENCE")
+
+    # signatureAlgorithm AlgorithmIdentifier
+    satag, savs, save, pos = _der_read_tlv(der, pos, cve)
+    if satag != 0x30:
+        raise CertParseError("Expected signatureAlgorithm SEQUENCE")
+    sao_tag, sao_vs, sao_ve, _ = _der_read_tlv(der, savs, save)
+    if sao_tag != 0x06:
+        raise CertParseError("Expected signature algorithm OID")
+    sig_oid = _der_decode_oid(der[sao_vs:sao_ve])
+
+    # signatureValue BIT STRING
+    svtag, _svvs, _svve, end_pos = _der_read_tlv(der, pos, cve)
+    if svtag != 0x03 or end_pos != cve:
+        raise CertParseError("Expected signatureValue BIT STRING with no trailing data")
+
+    # Parse tbsCertificate fields
+    p = tvs
+    ftag, fvs, fve, fnext = _der_read_tlv(der, p, tve)
+    if ftag == 0xA0:  # optional explicit [0] version
+        p = fnext
+        ftag, fvs, fve, fnext = _der_read_tlv(der, p, tve)
+    if ftag != 0x02 or fvs == fve:
+        raise CertParseError("Expected serialNumber INTEGER")
+    serial_hex = der[fvs:fve].hex()
+    p = fnext
+
+    # inner signature AlgorithmIdentifier
+    istag, _isvs, _isve, p = _der_read_tlv(der, p, tve)
+    if istag != 0x30:
+        raise CertParseError("Expected tbs signature AlgorithmIdentifier")
+
+    # issuer Name (preserve raw DER slice for exact self-signed comparison)
+    itag, _ivs, _ive, p_after_issuer = _der_read_tlv(der, p, tve)
+    if itag != 0x30:
+        raise CertParseError("Expected issuer Name SEQUENCE")
+    issuer_der = der[p:p_after_issuer]
+    issuer_cn = _der_extract_cn(der[_ivs:_ive])
+    p = p_after_issuer
+
+    # validity SEQUENCE
+    vtag, vvs, vve, p = _der_read_tlv(der, p, tve)
+    if vtag != 0x30:
+        raise CertParseError("Expected validity SEQUENCE")
+    nb_tag, nb_vs, nb_ve, vp = _der_read_tlv(der, vvs, vve)
+    not_before_str, not_before_ts = _der_parse_time(nb_tag, der[nb_vs:nb_ve])
+    na_tag, na_vs, na_ve, vp_end = _der_read_tlv(der, vp, vve)
+    not_after_str, not_after_ts = _der_parse_time(na_tag, der[na_vs:na_ve])
+    if vp_end != vve:
+        raise CertParseError("Trailing bytes in validity SEQUENCE")
+
+    # subject Name
+    stag, svs, sve, p_after_subj = _der_read_tlv(der, p, tve)
+    if stag != 0x30:
+        raise CertParseError("Expected subject Name SEQUENCE")
+    subject_der = der[p:p_after_subj]
+    subject_cn = _der_extract_cn(der[svs:sve])
+    p = p_after_subj
+
+    # subjectPublicKeyInfo (preserve exact raw DER slice for SHA-256 SPKI pin hash)
+    spki_tag, spki_vs, spki_ve, p_after_spki = _der_read_tlv(der, p, tve)
+    if spki_tag != 0x30:
+        raise CertParseError("Expected subjectPublicKeyInfo SEQUENCE")
+    spki_der = der[p:p_after_spki]
+    p = p_after_spki
+
+    pka_tag, pka_vs, pka_ve, pka_next = _der_read_tlv(der, spki_vs, spki_ve)
+    if pka_tag != 0x30:
+        raise CertParseError("Expected public key AlgorithmIdentifier")
+    pko_tag, pko_vs, pko_ve, _ = _der_read_tlv(der, pka_vs, pka_ve)
+    if pko_tag != 0x06:
+        raise CertParseError("Expected public key OID")
+    pk_oid = _der_decode_oid(der[pko_vs:pko_ve])
+    pk_alg = _PK_OIDS.get(pk_oid, pk_oid)
+
+    pkb_tag, pkb_vs, pkb_ve, _ = _der_read_tlv(der, pka_next, spki_ve)
+    if pkb_tag != 0x03 or pkb_vs == pkb_ve:
+        raise CertParseError("Expected subjectPublicKey BIT STRING")
+    rsa_bits: int | None = None
+    if pk_alg == "RSA":
+        # First byte of BIT STRING is unused bits count (must be 0 for DER RSAPublicKey)
+        rsa_raw = der[pkb_vs + 1 : pkb_ve]
+        rt, rvs, rve, rnext = _der_read_tlv(rsa_raw, 0, len(rsa_raw))
+        if rt == 0x30 and rnext == len(rsa_raw):
+            mt, mvs, mve, _ = _der_read_tlv(rsa_raw, rvs, rve)
+            if mt == 0x02:
+                mod_bytes = rsa_raw[mvs:mve].lstrip(b"\x00")
+                rsa_bits = int.from_bytes(mod_bytes, "big").bit_length()
+
+    # Optional [3] extensions
+    san_dns: list[str] = []
+    san_ip: list[str] = []
+    while p < tve:
+        etag, evs, eve, p = _der_read_tlv(der, p, tve)
+        if etag != 0xA3:
+            continue
+        extseq_tag, esvs, esve, _ = _der_read_tlv(der, evs, eve)
+        if extseq_tag != 0x30:
+            raise CertParseError("Malformed extensions SEQUENCE")
+        ep = esvs
+        while ep < esve:
+            ex_tag, exvs, exve, ep = _der_read_tlv(der, ep, esve)
+            if ex_tag != 0x30:
+                continue
+            oid_t, ovs, ove, after_oid = _der_read_tlv(der, exvs, exve)
+            if oid_t != 0x06:
+                continue
+            oid_s = _der_decode_oid(der[ovs:ove])
+            if oid_s != "2.5.29.17":  # subjectAltName
+                continue
+            nt, nvs, nve, nnext = _der_read_tlv(der, after_oid, exve)
+            if nt == 0x01:  # optional critical BOOLEAN
+                nt, nvs, nve, _ = _der_read_tlv(der, nnext, exve)
+            if nt != 0x04:  # OCTET STRING
+                raise CertParseError("Expected SAN extnValue OCTET STRING")
+            d_list, i_list = _parse_san_extension(der[nvs:nve])
+            san_dns.extend(d_list)
+            san_ip.extend(i_list)
+
+    sig_name, weak_sig = _SIG_OIDS.get(sig_oid, (sig_oid, False))
+    weak_key = rsa_bits is not None and rsa_bits < 2048
+    expired = ref_ts > not_after_ts
+    not_yet_valid = ref_ts < not_before_ts
+    self_signed = subject_der == issuer_der
+
+    cert_fp = _hl.sha256(der).hexdigest()
+    spki_digest = _hl.sha256(spki_der).digest()
+    spki_hex = spki_digest.hex()
+    spki_pin_b64 = base64.b64encode(spki_digest).decode("ascii")
+
+    warnings: list[str] = []
+    if expired:
+        warnings.append(f"Certificate expired ({not_after_str}).")
+    if not_yet_valid:
+        warnings.append(f"Certificate not yet valid (starts {not_before_str}).")
+    if self_signed:
+        warnings.append("Self-signed certificate (subject DN equals issuer DN).")
+    if weak_sig:
+        warnings.append(f"Weak signature algorithm: {sig_name}.")
+    if weak_key:
+        warnings.append(f"Weak RSA key length: {rsa_bits} bits (< 2048).")
+
+    return CertInfo(
+        subject_cn=subject_cn,
+        issuer_cn=issuer_cn,
+        serial_hex=serial_hex,
+        not_before_utc=not_before_str,
+        not_after_utc=not_after_str,
+        expired=expired,
+        not_yet_valid=not_yet_valid,
+        self_signed=self_signed,
+        signature_algorithm=sig_name,
+        weak_signature=weak_sig,
+        public_key_algorithm=pk_alg,
+        rsa_bits=rsa_bits,
+        weak_key=weak_key,
+        san_dns=tuple(san_dns),
+        san_ip=tuple(san_ip),
+        cert_sha256_hex=cert_fp,
+        spki_sha256_hex=spki_hex,
+        spki_pin_b64=spki_pin_b64,
+        warnings=tuple(warnings),
+    )

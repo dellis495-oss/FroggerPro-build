@@ -156,6 +156,114 @@ class ControlCoreTests(unittest.TestCase):
         with self.assertRaises(ctrl.ControlError):
             ctrl.clip_clear("ops-1", which=lambda _: None)
 
+    def test_backup_helpers_validation_and_parsers(self):
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.validate_backup_app("not-allowed")
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.validate_backup_id("../escape")
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.validate_backup_keep(0)
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.validate_backup_keep(1001)
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.backup_list(which=lambda _: None)
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.backup_verify(which=lambda _: None)
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.backup_prune("kaeru-pass", 3, which=lambda _: None)
+
+        raw_list = (
+            '{"app":"kaeru-pass","id":"snap1","bytes":128,"origin":"linux"}\n'
+            '{"app":"kaeru-notes","id":"snap2","bytes":256,"origin":"android"}\n'
+        )
+        items = ctrl.backup_list(
+            runner=lambda a, timeout=15.0: (0, raw_list, ""),
+            which=lambda c: "/usr/sbin/ryu-shared.sh" if "ryu-shared" in c else None,
+        )
+        self.assertEqual([i["id"] for i in items], ["snap1", "snap2"])
+
+        with self.assertRaises(ctrl.ControlError):
+            ctrl.parse_backup_list("{broken-json")
+
+        v_ok = ctrl.backup_verify(
+            runner=lambda a, timeout=30.0: (0, "OK app=kaeru-pass id=snap1 bytes=128\nchecked=1 ok=1 failed=0\n", ""),
+            which=lambda c: "/usr/sbin/ryu-shared.sh" if "ryu-shared" in c else None,
+        )
+        self.assertEqual(v_ok["status"], "ok")
+        self.assertEqual(v_ok["ok"], 1)
+
+        v_fail = ctrl.backup_verify(
+            runner=lambda a, timeout=30.0: (1, "FAIL app=kaeru-pass id=snap1 reason=hmac_mismatch\nchecked=1 ok=0 failed=1\n", ""),
+            which=lambda c: "/usr/sbin/ryu-shared.sh" if "ryu-shared" in c else None,
+        )
+        self.assertEqual(v_fail["status"], "fail")
+        self.assertEqual(v_fail["failed"], 1)
+
+        v_empty = ctrl.parse_backup_verify("checked=0 ok=0 failed=0\n", returncode=0)
+        self.assertEqual(v_empty["status"], "empty")
+
+        pr = ctrl.backup_prune(
+            "kaeru-pass",
+            2,
+            runner=lambda a, timeout=20.0: (0, "pruned=3 kept=2 app=kaeru-pass\n", ""),
+            which=lambda c: "/usr/sbin/ryu-shared.sh" if "ryu-shared" in c else None,
+        )
+        self.assertEqual(pr["pruned"], 3)
+        self.assertEqual(pr["kept"], 2)
+
+    def test_posture_summary_and_no_baseline(self):
+        import kaeru_privacy_core as priv
+
+        base_snap = priv.capture_linux_posture_snapshot(
+            timestamp_utc="2026-12-30T20:00:00Z",
+            ss_output="",
+            sshd_config_text="PermitRootLogin no\nPasswordAuthentication no\n",
+            suid_binaries=["/usr/bin/sudo"],
+            firewall_active=True,
+            sysctls={
+                "kptr_restrict": 2,
+                "dmesg_restrict": 1,
+                "yama.ptrace_scope": 1,
+                "unprivileged_bpf_disabled": 1,
+                "randomize_va_space": 2,
+            },
+        )
+        drifted_snap = priv.capture_linux_posture_snapshot(
+            timestamp_utc="2026-12-30T21:00:00Z",
+            ss_output="tcp LISTEN 0 128 0.0.0.0:2222 0.0.0.0:*\n",
+            sshd_config_text="PermitRootLogin yes\nPasswordAuthentication no\n",
+            suid_binaries=["/usr/bin/sudo"],
+            firewall_active=False,
+            sysctls={
+                "kptr_restrict": 0,
+                "dmesg_restrict": 1,
+                "yama.ptrace_scope": 1,
+                "unprivileged_bpf_disabled": 1,
+                "randomize_va_space": 2,
+            },
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing.json"
+            no_base = ctrl.get_posture_summary(baseline_path=missing, snapshot=base_snap)
+            self.assertEqual(no_base["status"], "no_baseline")
+            self.assertFalse(no_base["has_baseline"])
+            self.assertIn("No baseline", no_base["summary"])
+
+            bfile = Path(tmp) / "baseline.kpa1.json"
+            priv.save_posture_baseline(bfile, base_snap)
+            clean = ctrl.get_posture_summary(baseline_path=bfile, snapshot=base_snap)
+            self.assertEqual(clean["status"], "ok")
+            self.assertEqual(clean["drift_count"], 0)
+
+            drift = ctrl.get_posture_summary(baseline_path=bfile, snapshot=drifted_snap)
+            self.assertEqual(drift["status"], "drift")
+            self.assertGreater(drift["drift_count"], 0)
+
+            link = Path(tmp) / "link.json"
+            link.symlink_to(bfile)
+            err = ctrl.get_posture_summary(baseline_path=link, snapshot=base_snap)
+            self.assertEqual(err["status"], "error")
+
     def test_switch_to_android_requires_confirm(self):
         with self.assertRaises(ctrl.ControlError):
             ctrl.trigger_switch_to_android(confirmed=False)
