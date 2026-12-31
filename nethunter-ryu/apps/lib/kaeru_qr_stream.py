@@ -39,6 +39,8 @@ import subprocess
 import unicodedata
 import zlib
 
+import kaeru_fs as kfs
+
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 PROTOCOL_MAGIC = "KQR1"
@@ -191,8 +193,7 @@ def _derive_key(passphrase: str, salt: bytes, iterations: int) -> bytearray:
 
 
 def _zeroize(buf: bytearray) -> None:
-    for i in range(len(buf)):
-        buf[i] = 0
+    kfs.zeroize_bytes(buf)
 
 
 def build_envelope(
@@ -508,30 +509,13 @@ MAX_SESSION_BYTES = 2 * 1024 * 1024
 
 def save_session(reassembler: StreamReassembler, path: str | Path) -> Path:
     """Atomically save a partial KQR1 receiver session (mode 0600, symlink-refused)."""
-    dest = Path(path)
-    if dest.is_symlink():
-        raise QrStreamError("Session path must not be a symlink")
-    if dest.parent.is_symlink():
-        raise QrStreamError("Session parent directory must not be a symlink")
     payload = json.dumps(reassembler.to_session_dict(), sort_keys=True, separators=(",", ":")).encode("utf-8")
     if len(payload) > MAX_SESSION_BYTES:
         raise QrStreamError("Session state exceeds maximum size")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.parent / f".kqr-session-{secrets.token_hex(6)}.tmp"
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(payload)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, dest)
-    except Exception:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
-    return dest
+        return kfs.atomic_write_0600(path, payload, refuse_symlink_parents=True)
+    except kfs.FsError as exc:
+        raise QrStreamError(str(exc)) from exc
 
 
 def load_session_json(json_text: str) -> StreamReassembler:
@@ -571,18 +555,9 @@ def load_session(path: str | Path) -> StreamReassembler:
     """Safely read (O_RDONLY | O_NOFOLLOW) and re-validate a saved KQR1 session file."""
     src = Path(path)
     try:
-        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError as exc:
-        raise QrStreamError(f"Cannot safely open session file: {src.name}") from exc
-    with os.fdopen(fd, "rb") as fh:
-        st = os.fstat(fh.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            raise QrStreamError("Session path is not a regular file")
-        if st.st_size > MAX_SESSION_BYTES:
-            raise QrStreamError("Session file exceeds maximum size")
-        raw = fh.read(MAX_SESSION_BYTES + 1)
-    if len(raw) > MAX_SESSION_BYTES:
-        raise QrStreamError("Session file exceeds maximum size")
+        raw = kfs.read_regular_bytes(src, MAX_SESSION_BYTES)
+    except kfs.FsError as exc:
+        raise QrStreamError(str(exc)) from exc
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:

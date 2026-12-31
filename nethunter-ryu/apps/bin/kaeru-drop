@@ -354,14 +354,20 @@ class Window(Pages):
                 ui.main_button("Save verified file(s)", self._ag_save_verified),
             ),
             card(
-                ui.label("PNG Cover Carrier (KCV1)", "kaeru-section"),
-                ui.label(
-                    "Embed an AES-256-GCM encrypted file (<=256 KiB) inside a PNG kaEr chunk before IEND (cover <=16 MiB). Zero trailing garbage.",
-                    "kaeru-soft",
-                    wrap=True,
+                Gtk.Expander(
+                    label="PNG Cover Carrier (KCV1)",
+                    expanded=False,
+                    child=ui.column(
+                        ui.label(
+                            "Embed an AES-256-GCM encrypted file (<=256 KiB) inside a PNG kaEr chunk before IEND (cover <=16 MiB). Zero trailing garbage.",
+                            "kaeru-soft",
+                            wrap=True,
+                        ),
+                        self._build_cover_pack_ui(),
+                        self._build_cover_unpack_ui(),
+                        spacing=8,
+                    ),
                 ),
-                self._build_cover_pack_ui(),
-                self._build_cover_unpack_ui(),
             ),
         )
 

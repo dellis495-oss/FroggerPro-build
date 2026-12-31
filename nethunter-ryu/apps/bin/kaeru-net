@@ -3,12 +3,11 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Kaeru Net for Linux: visual firewall, live connection map, and offline tracker inspector."""
 from pathlib import Path
-import os
-import stat
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import kaeru_fs as kfs
 import kaeru_net_core as core
 import kaeru_ui as ui
 from kaeru_pages import Pages, card, entry, refill, run_app, value_text
@@ -302,14 +301,20 @@ class Window(Pages):
                 ui.main_button("Copy ruleset", lambda: self.copy(self.ks_rules_out.get_label())),
             ),
             card(
-                ui.label("Offline DoH/DoT Resolver Auditor", "kaeru-section"),
-                self.dns_target_entry,
-                ui.chips(("auto", "doh", "dot", "dnscrypt", "plain"), "auto", pick_dns_proto),
-                self.dns_dnssec,
-                self.dns_fallback,
-                self.dns_verify_tls,
-                ui.main_button("Audit resolver offline", run_dns_audit),
-                self.dns_audit_out,
+                Gtk.Expander(
+                    label="Offline DoH/DoT Resolver Auditor",
+                    expanded=False,
+                    child=ui.column(
+                        self.dns_target_entry,
+                        ui.chips(("auto", "doh", "dot", "dnscrypt", "plain"), "auto", pick_dns_proto),
+                        self.dns_dnssec,
+                        self.dns_fallback,
+                        self.dns_verify_tls,
+                        ui.main_button("Audit resolver offline", run_dns_audit),
+                        self.dns_audit_out,
+                        spacing=6,
+                    ),
+                ),
             ),
             card(
                 ui.label("WireGuard Config Validator", "kaeru-section"),
@@ -378,18 +383,9 @@ class Window(Pages):
                 except GLib.Error:
                     return
                 try:
-                    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-                except OSError:
-                    return self.say("Refusing non-regular certificate file")
-                with os.fdopen(fd, "rb") as fh:
-                    st = os.fstat(fh.fileno())
-                    if not stat.S_ISREG(st.st_mode):
-                        return self.say("Refusing non-regular certificate file")
-                    if st.st_size > core.MAX_CERT_BYTES:
-                        return self.say("Certificate exceeds 256 KiB")
-                    raw = fh.read(core.MAX_CERT_BYTES + 1)
-                if len(raw) > core.MAX_CERT_BYTES:
-                    return self.say("Certificate exceeds 256 KiB")
+                    raw = kfs.read_regular_bytes(path, core.MAX_CERT_BYTES)
+                except kfs.FsError as exc:
+                    return self.say("Certificate exceeds 256 KiB" if "exceeds" in str(exc) else "Refusing non-regular certificate file")
                 show_cert(raw, path.name)
 
             Gtk.FileDialog(title="Select DER / PEM Certificate").open(self, None, picked)
@@ -426,22 +422,34 @@ class Window(Pages):
                 ui.Icon("download", 34, tile=64, tint="green"),
             ),
             card(
-                ui.label("Offline PCAP / PCAPNG Leak Inspector", "kaeru-section"),
-                ui.main_button("Inspect capture file", pick_pcap),
-                self.pcap_status,
-                self.pcap_report_out,
-                ui.main_button("Copy leak summary", lambda: self.copy(self.pcap_report_out.get_label(), secret=True)),
+                Gtk.Expander(
+                    label="Offline PCAP / PCAPNG Leak Inspector",
+                    expanded=False,
+                    child=ui.column(
+                        ui.main_button("Inspect capture file", pick_pcap),
+                        self.pcap_status,
+                        self.pcap_report_out,
+                        ui.main_button("Copy leak summary", lambda: self.copy(self.pcap_report_out.get_label(), secret=True)),
+                        spacing=6,
+                    ),
+                ),
             ),
             card(
-                ui.label("X.509 Certificate Inspector (Pure DER)", "kaeru-section"),
-                cert_scroll,
-                ui.line(
-                    ui.main_button("Inspect PEM", inspect_cert_text),
-                    ui.main_button("Open .pem/.der", pick_cert),
+                Gtk.Expander(
+                    label="X.509 Certificate Inspector (Pure DER)",
+                    expanded=False,
+                    child=ui.column(
+                        cert_scroll,
+                        ui.line(
+                            ui.main_button("Inspect PEM", inspect_cert_text),
+                            ui.main_button("Open .pem/.der", pick_cert),
+                        ),
+                        self.cert_status,
+                        self.cert_out,
+                        ui.main_button("Copy SPKI pin", lambda: self.copy(self.last_cert_pin, secret=True) if self.last_cert_pin else self.say("Inspect a certificate first")),
+                        spacing=6,
+                    ),
                 ),
-                self.cert_status,
-                self.cert_out,
-                ui.main_button("Copy SPKI pin", lambda: self.copy(self.last_cert_pin, secret=True) if self.last_cert_pin else self.say("Inspect a certificate first")),
             ),
             card(
                 ui.label("ryu_shared Export", "kaeru-section"),

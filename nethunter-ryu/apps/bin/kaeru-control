@@ -269,11 +269,12 @@ class Window(Pages):
         )] if core.find_ryu_shared_bin() else []
         has_shared = bool(core.find_ryu_shared_bin())
         backup_card = self._build_backup_card(has_shared)
+        backup_expander = Gtk.Expander(label="Encrypted vault backups", child=backup_card, expanded=bool(self.backup_items or self.backup_verify_state))
         refill(
             self.bodies["handoff"],
             ui.hero("Handoff Queue", f"{core.DEFAULT_HANDOFF_DIR} · {len(items)} item(s)", ui.Icon("files", 34, tile=64, tint="violet")),
             *bridge,
-            backup_card,
+            backup_expander,
             ui.main_button("Refresh queue", self._render_handoff),
             ui.group("Queued transfers", rows or [ui.row("Queue empty", icon="check")]),
         )
@@ -414,6 +415,20 @@ class Window(Pages):
             row = ui.row(k["kit_id"], sub, "usb", lambda p=kpath: verify_kit(p), badge)
             kit_rows.append(row)
 
+        kit_card = card(
+            ui.line(
+                ui.label("USB Field Kit verifier", "kaeru-section", hexpand=True),
+                ui.badge(f"{len(self.usb_kits)} found" if self.usb_kits else "None", "good" if self.usb_kits else ""),
+            ),
+            ui.label(
+                "Scans /run/media, /media, and /mnt for KaeruOS/field-kit* and verifies every SHA-256.",
+                "kaeru-soft",
+                wrap=True,
+            ),
+            ui.main_button("Scan USB kits", scan_kits),
+            *(kit_rows if kit_rows else [ui.label("No USB kit mounted", "kaeru-soft")]),
+        )
+        kit_expander = Gtk.Expander(label="USB Field Kit verifier", child=kit_card, expanded=bool(self.usb_kits))
         refill(
             self.bodies["boot"],
             ui.hero(
@@ -421,19 +436,7 @@ class Window(Pages):
                 "Reboot from Slot B Linux back into LineageOS Slot A.",
                 ui.Icon("smartphone", 34, tile=64, tint="red"),
             ),
-            card(
-                ui.line(
-                    ui.label("USB Field Kit verifier", "kaeru-section", hexpand=True),
-                    ui.badge(f"{len(self.usb_kits)} found" if self.usb_kits else "None", "good" if self.usb_kits else ""),
-                ),
-                ui.label(
-                    "Scans /run/media, /media, and /mnt for KaeruOS/field-kit* and verifies every SHA-256.",
-                    "kaeru-soft",
-                    wrap=True,
-                ),
-                ui.main_button("Scan USB kits", scan_kits),
-                *(kit_rows if kit_rows else [ui.label("No USB kit mounted", "kaeru-soft")]),
-            ),
+            kit_expander,
             card(
                 ui.label("Dual-boot helper", "kaeru-section"),
                 ui.label(f"Command: {exe or 'not installed on this host'}", "kaeru-soft", wrap=True),

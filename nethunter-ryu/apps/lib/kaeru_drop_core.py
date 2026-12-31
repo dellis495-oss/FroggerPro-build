@@ -30,6 +30,8 @@ from typing import Callable
 import unicodedata
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
+import kaeru_fs as kfs
+
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -639,22 +641,13 @@ def encode_airgap_bytes(
 
 
 def _read_regular_file_bounded(src: Path, max_bytes: int) -> bytes:
-    import stat as _stat
-
     try:
-        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError as exc:
+        return kfs.read_regular_bytes(src, max_bytes)
+    except kfs.FsError as exc:
+        msg = str(exc)
+        if "exceeds" in msg:
+            raise DropError(f"File exceeds {max_bytes // 1024} KiB air-gap QR limit") from exc
         raise DropError(f"Not a regular file: {src}") from exc
-    with os.fdopen(fd, "rb") as fh:
-        st = os.fstat(fh.fileno())
-        if not _stat.S_ISREG(st.st_mode):
-            raise DropError(f"Not a regular file: {src}")
-        if st.st_size > max_bytes:
-            raise DropError(f"File exceeds {max_bytes // 1024} KiB air-gap QR limit")
-        data = fh.read(max_bytes + 1)
-    if len(data) > max_bytes:
-        raise DropError(f"File exceeds {max_bytes // 1024} KiB air-gap QR limit")
-    return data
 
 
 def encode_airgap_file(
@@ -775,8 +768,7 @@ class CoverCarrierPayload:
 
 
 def _zeroize_buf(buf: bytearray) -> None:
-    for i in range(len(buf)):
-        buf[i] = 0
+    kfs.zeroize_bytes(buf)
 
 
 def _crc32_u32(data: bytes) -> int:
@@ -990,29 +982,10 @@ def unpack_cover_png(carrier_png: bytes, passphrase: str) -> CoverCarrierPayload
 
 def _atomic_write_private(target: Path, data: bytes) -> Path:
     """Atomically write bytes with 0600 permissions, refusing symlink targets or parent escapes."""
-    parent = target.parent
-    if parent.is_symlink():
-        raise DropError("Refusing to write into symlink directory")
-    if target.is_symlink():
-        raise DropError("Refusing to overwrite symlink target")
-    parent.mkdir(parents=True, exist_ok=True)
-    tmp = parent / f".kcv1-{secrets.token_hex(8)}.tmp"
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, target)
-    except OSError as exc:
-        raise DropError(f"Atomic write failed: {exc}") from exc
-    finally:
-        if tmp.is_symlink() or tmp.exists():
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-    return target
+        return kfs.atomic_write_0600(target, data, refuse_symlink_parents=True)
+    except (kfs.FsError, OSError) as exc:
+        raise DropError(str(exc)) from exc
 
 
 def pack_cover_png_files(

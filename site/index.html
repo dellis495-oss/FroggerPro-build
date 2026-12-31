@@ -225,17 +225,20 @@
             <code>SHA256SUMS</code>. Large <code>ryu_linux.simg</code> files split into FAT32-safe
             <code>.part00</code> / <code>.part01</code> chunks verified before a single byte is written.
           </p>
-          <div class="code-block">
-            <div class="code-bar">
-              <span>Create &amp; verify a Field USB Kit</span>
-              <button class="copy-btn" type="button" data-copy-target="#usb-kit-cmd">Copy</button>
-            </div>
-            <pre><code id="usb-kit-cmd">python3 make-field-usb-kit.py \
+          <details>
+            <summary>Show Field USB Kit builder command</summary>
+            <div class="code-block">
+              <div class="code-bar">
+                <span>Create &amp; verify a Field USB Kit</span>
+                <button class="copy-btn" type="button" data-copy-target="#usb-kit-cmd">Copy</button>
+              </div>
+              <pre><code id="usb-kit-cmd">python3 make-field-usb-kit.py \
   --linux-dir local-builds/.../nethunter \
   --android-ota local-builds/.../ota.zip \
   --split-mb 3500 \
   --out /media/USB</code></pre>
-          </div>
+            </div>
+          </details>
         </div>
 
         <div class="card span-4">

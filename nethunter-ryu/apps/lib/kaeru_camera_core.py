@@ -742,8 +742,12 @@ def canonical_json_bytes(obj: dict) -> bytes:
 
 
 def _zeroize(buf: bytearray) -> None:
-    for i in range(len(buf)):
-        buf[i] = 0
+    try:
+        import kaeru_fs as _kfs  # type: ignore
+        _kfs.zeroize_bytes(buf)
+    except ImportError:
+        for i in range(len(buf)):
+            buf[i] = 0
 
 
 def _compute_receipt_hmac(unsigned_receipt: dict, hmac_key: bytes | bytearray | str) -> str:

@@ -30,6 +30,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import kaeru_casebook as casebook
+import kaeru_fs as kfs
 
 CASEBOOK_MAGIC = b"KCSB1\x00\x00\x00"
 SALT_LEN = 16
@@ -683,8 +684,7 @@ def default_casebook_path() -> Path:
 
 
 def _zeroize(buf: bytearray) -> None:
-    for i in range(len(buf)):
-        buf[i] = 0
+    kfs.zeroize_bytes(buf)
 
 
 def _derive_key(passphrase: str, salt: bytes, iterations: int = DEFAULT_ITERATIONS) -> bytes:
@@ -742,21 +742,11 @@ def save_casebook_file(path: Path | str, text: str, passphrase: str, *, iteratio
     dest = Path(path)
     if dest.is_symlink():
         raise OsintError(f"Refusing symlink destination: {dest}")
-    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     blob = encrypt_casebook(text, passphrase, iterations=iterations)
-    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(blob)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, dest)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    return dest
+        return kfs.atomic_write_0600(dest, blob)
+    except kfs.FsError as exc:
+        raise OsintError(str(exc)) from exc
 
 
 def load_casebook_file(path: Path | str, passphrase: str) -> str:

@@ -1005,13 +1005,7 @@ class Window(Pages):
         security_cards = []
         if self.vault is not None and not self.is_duress:
             yk_badge = ui.badge("KPV2 bound", "good") if self.yk_header else ui.badge("KPV1", "")
-            security_cards.append(card(
-                ui.line(ui.label("Hardware key & protection", "kaeru-section"), yk_badge),
-                ui.line(
-                    ui.main_button("Bind YubiKey", self._yubikey_setup_sheet),
-                    ui.main_button("Decoy slot", self._duress_setup_sheet),
-                    homogeneous=True,
-                ),
+            adv_tools = ui.column(
                 ui.line(
                     ui.main_button("Shamir split (KSS1)", self._shamir_sheet),
                     ui.main_button("Health audit", self._health_sheet),
@@ -1022,6 +1016,17 @@ class Window(Pages):
                     ui.main_button("Import KOTP1", self._totp_import_sheet),
                     homogeneous=True,
                 ),
+                spacing=8,
+            )
+            adv_expander = Gtk.Expander(label="Advanced recovery & audit", child=adv_tools, expanded=False)
+            security_cards.append(card(
+                ui.line(ui.label("Hardware key & protection", "kaeru-section"), yk_badge),
+                ui.line(
+                    ui.main_button("Bind YubiKey", self._yubikey_setup_sheet),
+                    ui.main_button("Decoy slot", self._duress_setup_sheet),
+                    homogeneous=True,
+                ),
+                adv_expander,
             ))
         refill(
             self.bodies["tools"],

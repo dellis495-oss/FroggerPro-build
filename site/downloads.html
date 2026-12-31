@@ -276,7 +276,14 @@
           and writes canonical <code>manifest.json</code> + <code>SHA256SUMS</code>. Refuses symlinks, traversal,
           critical partitions, and unset login passwords (unless explicitly overridden).
         </p>
-        <pre><code id="cmd-field-kit"># Build a dual Linux + Android Field USB Kit
+        <details>
+          <summary>Show PC kit builder commands</summary>
+          <div class="code-block">
+            <div class="code-bar">
+              <span>make-field-usb-kit.py / ryukaeru.sh</span>
+              <button type="button" class="copy-btn" data-copy-target="#cmd-field-kit">Copy Commands</button>
+            </div>
+            <pre><code id="cmd-field-kit"># Build a dual Linux + Android Field USB Kit
 python3 make-field-usb-kit.py \
   --linux-dir /path/to/ryu_linux-bundle \
   --android-ota /path/to/RyuKaeruOS-1.0.11-20261230-FroggerPro.zip \
@@ -290,9 +297,8 @@ python3 make-field-usb-kit.py \
 
 # Fail-closed verification before heading offline
 python3 make-field-usb-kit.py --verify /media/usb/KaeruOS/field-kit-nethunter</code></pre>
-        <div class="actions">
-          <button type="button" class="copy-btn" data-copy-target="#cmd-field-kit">Copy Commands</button>
-        </div>
+          </div>
+        </details>
       </div>
       <div class="card">
         <span class="tag">OFFLINE · SLOT SAFE</span>
@@ -573,7 +579,14 @@ Public Cert: https://reapingonline.org/keys/ryukaeruos-releasekey.x509.pem</code
       </div>
     </div>
 
-    <pre><code id="cmd-verify"># 1. Verify the downloaded ROM archive against SHA256SUMS
+    <details>
+      <summary>Show CLI verification commands (sha256sum, openssl, avbtool, gpg)</summary>
+      <div class="code-block">
+        <div class="code-bar">
+          <span>Verify downloaded artifacts</span>
+          <button type="button" class="copy-btn" data-copy-target="#cmd-verify">Copy Verification Commands</button>
+        </div>
+        <pre><code id="cmd-verify"># 1. Verify the downloaded ROM archive against SHA256SUMS
 sha256sum -c SHA256SUMS
 
 # 2. Verify the public signing certificate fingerprint matches above
@@ -584,9 +597,8 @@ avbtool info_image --image vbmeta.img
 
 # 4. (When published with detached GPG signatures)
 gpg --verify SHA256SUMS.asc SHA256SUMS</code></pre>
-    <div class="actions mb-md">
-      <button type="button" class="copy-btn" data-copy-target="#cmd-verify">Copy Verification Commands</button>
-    </div>
+      </div>
+    </details>
 
     <h2 id="install">Flashing &amp; OTA Updates (Android)</h2>
     <div class="grid">

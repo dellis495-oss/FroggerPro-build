@@ -677,8 +677,12 @@ def canonical_json_bytes(obj: dict) -> bytes:
 
 
 def _zeroize(buf: bytearray) -> None:
-    for i in range(len(buf)):
-        buf[i] = 0
+    try:
+        import kaeru_fs as _kfs  # type: ignore
+        _kfs.zeroize_bytes(buf)
+    except ImportError:
+        for i in range(len(buf)):
+            buf[i] = 0
 
 
 def _compute_hmac_hex(unsigned_obj: dict, hmac_key: bytes | bytearray | str) -> str:
@@ -921,21 +925,12 @@ def decode_voice_index(raw: bytes | str) -> list[VoiceIndexEntry]:
 
 
 def _atomic_write_private(path: Path, data: bytes) -> None:
-    if path.is_symlink():
-        raise ValueError(f"Refusing symlink target: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
+    import kaeru_fs as _kfs  # type: ignore
+
     try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+        _kfs.atomic_write_0600(path, data)
+    except _kfs.FsError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def sync_voice_index(local_path: str | Path, shared_path: str | Path) -> tuple[list[VoiceIndexEntry], Path | None]:

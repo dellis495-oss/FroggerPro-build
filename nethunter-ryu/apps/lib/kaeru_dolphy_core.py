@@ -11,6 +11,8 @@ import select
 import stat
 import time
 
+import kaeru_fs as kfs
+
 try:
     import serial  # type: ignore
 except ImportError:
@@ -431,19 +433,12 @@ def read_audit_file_safe(path: str | Path, max_bytes: int = MAX_AUDIT_BYTES) -> 
     """Read a regular non-symlink file safely via O_RDONLY | O_NOFOLLOW with strict size cap."""
     src = Path(path)
     try:
-        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError as exc:
+        return kfs.read_regular_bytes(src, max_bytes)
+    except kfs.FsError as exc:
+        msg = str(exc)
+        if "exceeds" in msg:
+            raise ValueError(f"File exceeds {max_bytes // (1024 * 1024)} MiB audit limit") from exc
         raise ValueError(f"Refusing non-regular or unreadable file: {src.name}") from exc
-    with os.fdopen(fd, "rb") as fh:
-        st = os.fstat(fh.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"Not a regular file: {src.name}")
-        if st.st_size > max_bytes:
-            raise ValueError(f"File exceeds {max_bytes // (1024 * 1024)} MiB audit limit")
-        data = fh.read(max_bytes + 1)
-    if len(data) > max_bytes:
-        raise ValueError(f"File exceeds {max_bytes // (1024 * 1024)} MiB audit limit")
-    return data
 
 
 def _norm_hex(val: str) -> str:
@@ -770,10 +765,7 @@ def export_dolphy_audit_kcase(
         ],
         passphrase,
     )
-    out.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(blob)
-        fh.flush()
-        os.fsync(fh.fileno())
-    return out
+    try:
+        return kfs.atomic_write_0600(out, blob, refuse_symlink_parents=True)
+    except (kfs.FsError, OSError) as exc:
+        raise ValueError(str(exc)) from exc

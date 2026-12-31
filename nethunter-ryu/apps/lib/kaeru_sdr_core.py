@@ -599,27 +599,14 @@ MAX_REPLAY_BYTES = 8 * 1024 * 1024
 
 def load_replay_file(path: str | Path, *, max_bytes: int = MAX_REPLAY_BYTES) -> str:
     """Safely read a regular non-symlink spectrum replay file (O_NOFOLLOW, S_ISREG, 8 MiB cap)."""
-    p = Path(path)
-    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    import kaeru_fs as _kfs  # type: ignore
+
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"Replay input must be a regular file: {p}")
-        if st.st_size > max_bytes:
-            raise ValueError(f"Replay file exceeds {max_bytes} byte limit")
-        chunks: list[bytes] = []
-        total = 0
-        while True:
-            block = os.read(fd, 65536)
-            if not block:
-                break
-            total += len(block)
-            if total > max_bytes:
-                raise ValueError(f"Replay file exceeds {max_bytes} byte limit")
-            chunks.append(block)
-    finally:
-        os.close(fd)
-    return b"".join(chunks).decode("utf-8")
+        return _kfs.read_regular_bytes(path, max_bytes).decode("utf-8")
+    except _kfs.FsError as exc:
+        if isinstance(exc.__cause__, OSError):
+            raise exc.__cause__ from exc
+        raise ValueError(str(exc)) from exc
 
 
 def parse_replay_frames(text: str) -> list[dict]:

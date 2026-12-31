@@ -415,20 +415,10 @@ def validate_baseline(data: dict) -> dict:
 
 def save_baseline(path: Path | str, data: dict) -> Path:
     validate_baseline(data)
-    target = Path(path)
-    target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=2)
-            fh.flush()
-            os.fsync(fh.fileno())
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    os.replace(tmp, target)
-    return target
+    import kaeru_fs as _kfs  # type: ignore
+
+    payload = json.dumps(data, indent=2).encode("utf-8")
+    return _kfs.atomic_write_0600(path, payload)
 
 
 def load_baseline(path: Path | str) -> dict:

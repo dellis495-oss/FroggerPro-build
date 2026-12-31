@@ -768,52 +768,22 @@ def diff_linux_posture(baseline: dict, current: dict) -> dict:
 
 def save_posture_baseline(path: Path | str, snapshot: dict) -> Path:
     """Atomically write KPA1 baseline JSON with mode 0600, refusing symlinks."""
-    dest = Path(path)
-    if dest.is_symlink():
-        raise ValueError(f"Refusing symlink baseline path: {dest}")
+    import kaeru_fs as kfs
+
     payload = serialize_posture_snapshot(snapshot).encode("utf-8")
     if len(payload) > BASELINE_MAX_BYTES:
         raise ValueError("Baseline payload exceeds maximum allowed size")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.parent.is_symlink():
-        raise ValueError(f"Refusing symlink baseline directory: {dest.parent}")
-    fd, tmp_name = _tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(payload)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp, 0o600)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    os.replace(tmp, dest)
-    return dest
+    return kfs.atomic_write_0600(path, payload)
 
 
 def load_posture_baseline(path: Path | str) -> dict:
     """Read KPA1 baseline JSON safely using O_NOFOLLOW + regular file + size cap."""
-    p = Path(path)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    import kaeru_fs as kfs
+
     try:
-        fd = os.open(p, flags)
-    except OSError as exc:
-        raise ValueError(f"Refusing unsafe or unreadable baseline path: {p}") from exc
-    try:
-        st = os.fstat(fd)
-        if not _stat.S_ISREG(st.st_mode):
-            raise ValueError("Baseline path is not a regular file")
-        if st.st_size > BASELINE_MAX_BYTES:
-            raise ValueError("Baseline file exceeds maximum allowed size")
-        with os.fdopen(fd, "rb") as fh:
-            fd = -1
-            raw = fh.read(BASELINE_MAX_BYTES + 1)
-    finally:
-        if fd >= 0:
-            os.close(fd)
-    if len(raw) > BASELINE_MAX_BYTES:
-        raise ValueError("Baseline file exceeds maximum allowed size")
+        raw = kfs.read_regular_bytes(path, BASELINE_MAX_BYTES)
+    except kfs.FsError as exc:
+        raise ValueError(f"Refusing unsafe or unreadable baseline path: {path}") from exc
     return parse_posture_snapshot(raw.decode("utf-8"))
 
 
@@ -853,23 +823,7 @@ def export_privacy_kcase_file(
     *,
     iterations: int = 210_000,
 ) -> Path:
-    dest = Path(dest_path)
-    if dest.is_symlink():
-        raise ValueError(f"Refusing symlink export path: {dest}")
+    import kaeru_fs as kfs
+
     blob = export_privacy_kcase_bytes(case_id, snapshot, passphrase, drift_report=drift_report, iterations=iterations)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.parent.is_symlink():
-        raise ValueError(f"Refusing symlink export directory: {dest.parent}")
-    fd, tmp_name = _tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(blob)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp, 0o600)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    os.replace(tmp, dest)
-    return dest
+    return kfs.atomic_write_0600(dest_path, blob)

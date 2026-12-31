@@ -25,6 +25,7 @@ import stat
 import subprocess
 from typing import Any
 
+import kaeru_fs as kfs
 import kaeru_yubikey as yk
 
 DEFAULT_HANDOFF_DIR = Path("/mnt/ryu-shared/handoff")
@@ -636,32 +637,23 @@ def get_posture_summary(
 # ---------------------------------------------------------------- USB Field Kit verifier
 
 def _read_regular_nofollow(path: Path, max_bytes: int) -> bytes:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    with os.fdopen(fd, "rb") as fh:
-        st = os.fstat(fh.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            raise ControlError(f"Not a regular file: {path}")
-        if st.st_size > max_bytes:
-            raise ControlError(f"File exceeds {max_bytes} byte limit: {path}")
-        data = fh.read(max_bytes + 1)
-    if len(data) > max_bytes:
-        raise ControlError(f"File exceeds {max_bytes} byte limit: {path}")
-    return data
+    try:
+        return kfs.read_regular_bytes(path, max_bytes)
+    except kfs.FsError as exc:
+        raise ControlError(str(exc)) from exc
 
 
 def _safe_kit_relpath(kit_root: Path, rel: str) -> Path:
-    if not isinstance(rel, str) or not rel or "\x00" in rel or "\\" in rel or rel.startswith("/"):
-        raise ControlError(f"Unsafe kit relative path: {rel!r}")
-    parts = rel.split("/")
-    if any(p in ("", ".", "..") for p in parts):
-        raise ControlError(f"Traversal rejected in kit path: {rel!r}")
+    try:
+        clean = kfs.safe_rel_path(rel)
+    except kfs.FsError as exc:
+        raise ControlError(str(exc)) from exc
     cur = kit_root
-    for part in parts:
+    for part in clean.split("/"):
         cur = cur / part
         if cur.is_symlink():
             raise ControlError(f"Refusing symlink inside kit: {rel}")
-    resolved = cur.resolve()
-    if not resolved.is_relative_to(kit_root.resolve()):
+    if not cur.resolve().is_relative_to(kit_root.resolve()):
         raise ControlError(f"Kit path escaped root: {rel}")
     return cur
 

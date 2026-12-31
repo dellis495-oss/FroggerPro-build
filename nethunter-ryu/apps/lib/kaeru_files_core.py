@@ -25,6 +25,8 @@ import urllib.parse
 import zipfile
 import zlib
 
+import kaeru_fs as kfs
+
 MIN_PASSPHRASE = 8
 PBKDF2_ITERS = 600_000
 MAX_ITERS = 10_000_000
@@ -1582,16 +1584,12 @@ def triage_bytes(data: bytes, filename: str = "") -> dict:
 def triage_file(path: Path | str) -> dict:
     """Safely open regular non-symlink file (O_RDONLY|O_NOFOLLOW) and run binary triage."""
     p = Path(path)
-    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    with os.fdopen(fd, "rb") as fh:
-        info = os.fstat(fh.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            raise FilesError("Only regular files can be triaged")
-        if info.st_size > TRIAGE_MAX_BYTES:
-            raise FilesError(f"File exceeds {TRIAGE_MAX_BYTES // (1024 * 1024)} MiB triage limit")
-        data = fh.read(TRIAGE_MAX_BYTES + 1)
-    if len(data) > TRIAGE_MAX_BYTES:
-        raise FilesError(f"File exceeds {TRIAGE_MAX_BYTES // (1024 * 1024)} MiB triage limit")
+    try:
+        data = kfs.read_regular_bytes(p, TRIAGE_MAX_BYTES)
+    except kfs.FsError as exc:
+        if isinstance(exc.__cause__, OSError):
+            raise exc.__cause__
+        raise FilesError(str(exc)) from exc
     report = triage_bytes(data, p.name)
     report["name"] = _printable(p.name)
     return report

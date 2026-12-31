@@ -23,6 +23,8 @@ import subprocess
 import time
 from typing import Iterable, Sequence
 
+import kaeru_fs as kfs
+
 # Endpoint classifications matching Android NetFlowParser.kt
 CLASS_LOCAL = "LOCAL"
 CLASS_LAN = "LAN"
@@ -1899,22 +1901,13 @@ def inspect_pcap_leaks(
 
 def inspect_pcap_file(path: str | Path, *, allowlist_ips: Sequence[str] = ()) -> PcapLeakReport:
     """Safely read and inspect a non-symlink PCAP/PCAPNG file (capped at 16 MiB)."""
-    import stat as _stat
-
     src = Path(path)
     try:
-        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError as exc:
+        data = kfs.read_regular_bytes(src, MAX_PCAP_BYTES)
+    except kfs.FsError as exc:
+        if "exceeds" in str(exc):
+            raise PcapParseError(f"Capture exceeds maximum {MAX_PCAP_BYTES} bytes") from exc
         raise PcapParseError(f"Not a regular file: {src}") from exc
-    with os.fdopen(fd, "rb") as fh:
-        st = os.fstat(fh.fileno())
-        if not _stat.S_ISREG(st.st_mode):
-            raise PcapParseError(f"Not a regular file: {src}")
-        if st.st_size > MAX_PCAP_BYTES:
-            raise PcapParseError(f"Capture exceeds maximum {MAX_PCAP_BYTES} bytes")
-        data = fh.read(MAX_PCAP_BYTES + 1)
-    if len(data) > MAX_PCAP_BYTES:
-        raise PcapParseError(f"Capture exceeds maximum {MAX_PCAP_BYTES} bytes")
     return inspect_pcap_leaks(data, allowlist_ips=allowlist_ips)
 
 
@@ -1929,21 +1922,16 @@ def export_leak_report_kcase(
     import kaeru_casebook as cb
 
     out = Path(out_path)
-    if out.is_symlink():
-        raise PcapParseError("Output path must not be a symlink")
     payload = json.dumps(report.to_dict(), indent=2, sort_keys=True).encode("utf-8")
     blob = cb.pack_casebook_bytes(
         case_id,
         [{"kind": "net_pcap", "path": "net/leak_report.json", "data": payload}],
         passphrase,
     )
-    out.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(blob)
-        fh.flush()
-        os.fsync(fh.fileno())
-    return out
+    try:
+        return kfs.atomic_write_0600(out, blob, refuse_symlink_parents=True)
+    except (kfs.FsError, OSError) as exc:
+        raise PcapParseError(str(exc)) from exc
 
 
 # ------------------------------------------------------------------ Wave 8: Pure DER/ASN.1 X.509 Certificate Inspector

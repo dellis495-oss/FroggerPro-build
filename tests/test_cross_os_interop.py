@@ -182,6 +182,15 @@ def test_kqr1_and_kqa1_exact_parity_with_kaeruqr_and_kaerudrop():
 # ---------------------------------------------------------------------------
 
 def test_kcase_constants_and_python_kotlin_contract_parity():
+    common_kcase = FP_ROOT / "apps" / "KaeruCommon" / "src" / "org" / "froggerpro" / "common" / "KaeruCaseBundle.kt"
+    common_src = common_kcase.read_text(encoding="utf-8")
+    assert "SALT_LEN = 16" in common_src
+    assert "NONCE_LEN = 12" in common_src
+    assert "DEFAULT_ITERATIONS = 210_000" in common_src
+    assert "is Number" in common_src and "is String" in common_src, "KaeruCaseBundle.kt must accept both numeric & string created_at"
+    for kind in casebook.ALLOWED_KINDS:
+        assert f'"{kind}"' in common_src, f"KaeruCaseBundle.kt missing allowed kind {kind}"
+
     kt_files = [
         FP_ROOT / "apps" / "KaeruOSINT" / "src" / "org" / "froggerpro" / "osint" / "FieldCaseBundle.kt",
         FP_ROOT / "apps" / "KaeruRecon" / "src" / "org" / "froggerpro" / "recon" / "KcaseExporter.kt",
@@ -190,12 +199,7 @@ def test_kcase_constants_and_python_kotlin_contract_parity():
     ]
     for kf in kt_files:
         src = kf.read_text(encoding="utf-8")
-        assert "SALT_LEN = 16" in src, kf.name
-        assert "NONCE_LEN = 12" in src, kf.name
-        assert "DEFAULT_ITERATIONS = 210_000" in src, kf.name
-        assert "is Number" in src and "is String" in src, f"{kf.name} must accept both numeric & string created_at"
-        for kind in casebook.ALLOWED_KINDS:
-            assert f'"{kind}"' in src, f"{kf.name} missing allowed kind {kind}"
+        assert "KaeruCaseBundle" in src, f"{kf.name} must delegate to KaeruCaseBundle"
 
     # Python round-trip with numeric epoch created_at (default Linux format)
     blob = casebook.pack_casebook_bytes(
@@ -236,7 +240,7 @@ def test_kcase_constants_and_python_kotlin_contract_parity():
         out_dir = tmp / "cls"
         out_dir.mkdir()
         sdr_src = FP_ROOT / "apps" / "KaeruSDR" / "core" / "src" / "org" / "froggerpro" / "sdr" / "core" / "SdrKcaseBundle.kt"
-        subprocess.run([str(kotlinc), "-d", str(out_dir), str(sdr_src), str(driver)], check=True, capture_output=True, text=True)
+        subprocess.run([str(kotlinc), "-d", str(out_dir), str(common_kcase), str(sdr_src), str(driver)], check=True, capture_output=True, text=True)
         res = subprocess.run(["java", "-cp", f"{out_dir}:{stdlib}", "CheckKt", str(kcase_in)], check=True, capture_output=True, text=True)
         assert "KOTLIN_OK" in res.stdout
 
@@ -562,10 +566,12 @@ def test_kaeruprivacy_kpa1_kcase_and_slotb_recovery_qr_kss1():
     assert '"privacy/posture.json"' in kt_test.read_text(encoding="utf-8")
     kt_src = (FP_ROOT / "apps" / "KaeruPrivacyAudit" / "src" / "org" / "froggerpro" / "privacyaudit" / "PostureBaseline.kt").read_text(encoding="utf-8")
     assert 'FORMAT = "KPA1"' in kt_src
-    assert 'DEFAULT_ITERATIONS = 210_000' in kt_src
-    assert 'is Number' in kt_src and 'is String' in kt_src
+    assert 'KaeruCaseBundle' in kt_src
+    common_kcase_src = (FP_ROOT / "apps" / "KaeruCommon" / "src" / "org" / "froggerpro" / "common" / "KaeruCaseBundle.kt").read_text(encoding="utf-8")
+    assert 'DEFAULT_ITERATIONS = 210_000' in common_kcase_src
+    assert 'is Number' in common_kcase_src and 'is String' in common_kcase_src
     for kind in casebook.ALLOWED_KINDS:
-        assert f'"{kind}"' in kt_src
+        assert f'"{kind}"' in common_kcase_src
 
     snap = priv.capture_linux_posture_snapshot(
         timestamp_utc="2026-12-30T21:00:00Z", ss_output="", sshd_config_text="",
@@ -806,7 +812,8 @@ def test_vault_health_audit_parity_and_no_plaintext_leak():
             out_dir.mkdir()
             pass_core = FP_ROOT / "apps" / "KaeruPass" / "core" / "src" / "org" / "froggerpro" / "pass" / "core"
             common_yk = FP_ROOT / "apps" / "KaeruCommon" / "src" / "org" / "froggerpro" / "common" / "YubiKeyAccess.kt"
-            kt_files = [str(common_yk)] + [str(p) for p in sorted(pass_core.glob("*.kt"))] + [str(driver)]
+            common_duress = FP_ROOT / "apps" / "KaeruCommon" / "src" / "org" / "froggerpro" / "common" / "KaeruDuressEnvelope.kt"
+            kt_files = [str(common_yk), str(common_duress)] + [str(p) for p in sorted(pass_core.glob("*.kt"))] + [str(driver)]
             subprocess.run([str(kotlinc), "-d", str(out_dir), *kt_files], check=True, capture_output=True, text=True)
             res = subprocess.run(["java", "-cp", f"{out_dir}:{stdlib}", "AuditCheckKt"], check=True, capture_output=True, text=True)
             want = f"{report['score']}|{report['rating']}|{report['reused_count']}|{len(report['weak_entries'])}|{len(report['stale_entries'])}|{len(report['missing_totp_entries'])}"
