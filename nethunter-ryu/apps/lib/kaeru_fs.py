@@ -68,6 +68,18 @@ def read_regular_bytes(path: Path | str, max_bytes: int) -> bytes:
     return data
 
 
+def _sync_dir(folder: Path) -> None:
+    """Make a rename survive a power loss. Not every file system can sync a folder, and the file is there either way."""
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def atomic_write_0600(
     path: Path | str,
     data: bytes | bytearray | memoryview,
@@ -102,6 +114,7 @@ def atomic_write_0600(
             os.fsync(fh.fileno())
         os.chmod(tmp, 0o600)
         os.replace(tmp, dest)
+        _sync_dir(dest.parent)
     except BaseException:
         try:
             tmp.unlink(missing_ok=True)

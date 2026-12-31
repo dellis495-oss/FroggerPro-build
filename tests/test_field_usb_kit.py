@@ -5,11 +5,13 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 FB = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("make_field_usb_kit", FB / "make-field-usb-kit.py")
@@ -142,6 +144,108 @@ class FieldUsbKitTest(unittest.TestCase):
             man_path.write_text(json.dumps(man))
             with self.assertRaises(kit.FieldKitError):
                 kit.verify_kit(kdir)
+
+    def test_images_must_match_the_bundle_checksums(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            lb = _make_linux_bundle(t)
+            # An image that SHA256SUMS does not list was copied without any check before.
+            (lb / "pvmfw.img").write_bytes(b"unlisted")
+            with self.assertRaisesRegex(kit.FieldKitError, "pvmfw.img is not listed"):
+                kit.build_kit(t / "usb", linux_dir=lb)
+            self.assertFalse((t / "usb/KaeruOS/field-kit").exists(), "a failed kit must not stay on the drive")
+            (lb / "pvmfw.img").unlink()
+            sums = (lb / "SHA256SUMS").read_text()
+            (lb / "SHA256SUMS").write_text("".join(x + "\n" for x in sums.splitlines() if "simg" not in x))
+            with self.assertRaisesRegex(kit.FieldKitError, "ryu_linux.simg is not listed"):
+                kit.build_kit(t / "usb", linux_dir=lb)
+            (lb / "SHA256SUMS").write_text(sums)
+
+            # The file changes between the check and the copy: the copy itself must be compared.
+            for name, split in (("boot.img", 3500), ("ryu_linux.simg", 3500)):
+                good = (lb / name).read_bytes()
+                real = kit._verify_linux_source_hashes
+
+                def swap(folder, name=name, good=good):
+                    hashes = real(folder)
+                    (lb / name).write_bytes(good[:-1] + b"!")
+                    return hashes
+                with patch.object(kit, "_verify_linux_source_hashes", swap):
+                    with self.assertRaisesRegex(kit.FieldKitError, "checksum mismatch"):
+                        kit.build_kit(t / "usb", linux_dir=lb, split_mb=split)
+                (lb / name).write_bytes(good)
+            kit.build_kit(t / "usb", linux_dir=lb)
+
+    def test_split_rootfs_is_compared_with_the_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            lb = _make_linux_bundle(t, sparse_blks=400)
+            with self.assertRaisesRegex(kit.FieldKitError, "checksum mismatch"):
+                kit._split_copy(lb / "ryu_linux.simg", t / "out", "ryu_linux.simg", 2**20, "0" * 64)
+            with self.assertRaisesRegex(kit.FieldKitError, "more than 100 parts"):
+                kit._split_copy(lb / "ryu_linux.simg", t / "out", "ryu_linux.simg", 8192, "0" * 64)
+
+    def test_android_checksums_next_to_the_files_are_used(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            ad, ota = _make_android_dir(t)
+            sidecar = ota.with_name(ota.name + ".sha256")
+            sidecar.write_text(f"{'0' * 64}  {ota.name}\n")
+            with self.assertRaisesRegex(kit.FieldKitError, "checksum mismatch"):
+                kit.build_kit(t / "usb", android_ota=ota)
+            sidecar.write_text(f"{hashlib.sha256(ota.read_bytes()).hexdigest()}  {ota.name}\n")
+            kit.build_kit(t / "usb", android_ota=ota, label="ota")
+            sums = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(ad.glob("*.img"))]
+            (ad / "SHA256SUMS").write_text("".join(sums))
+            kit.build_kit(t / "usb", android_images_dir=ad, label="imgs")
+            (ad / "boot.img").write_bytes(b"other build")
+            with self.assertRaisesRegex(kit.FieldKitError, "checksum mismatch"):
+                kit.build_kit(t / "usb", android_images_dir=ad, label="bad")
+
+    def test_fat32_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            ota = t / "big.zip"
+            with ota.open("wb") as f:
+                f.truncate(5 * 2**30)  # sparse; the real 1.0.10 OTA is 4.88 GiB
+            with patch.object(kit, "_filesystem_of", return_value=("/media/usb", "vfat")):
+                with self.assertRaisesRegex(kit.FieldKitError, "exFAT"):
+                    kit.build_kit(t / "usb", android_ota=ota)
+                kit.build_kit(t / "usb", linux_dir=_make_linux_bundle(t))
+            with self.assertRaisesRegex(kit.FieldKitError, "4095"):
+                kit.build_kit(t / "usb2", linux_dir=t / "linux-bundle", split_mb=4096)
+            usage = shutil.disk_usage(t)._replace(free=1000)
+            with patch.object(kit.shutil, "disk_usage", return_value=usage):
+                with self.assertRaisesRegex(kit.FieldKitError, "not enough space"):
+                    kit.build_kit(t / "usb2", linux_dir=t / "linux-bundle")
+
+    def test_real_bundle_labels(self):
+        """The files that combined-build-only.sh and solo/login_slot.py really write."""
+        spec = importlib.util.spec_from_file_location("login_slot", FB / "solo/login_slot.py")
+        slot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(slot)
+        for product, distro in (("Ryu Arch · FroggerPro\nArch Linux ARM\n", "arch"),
+                                ("RyuKaeru NetHunter Pro · FroggerPro\nKali Rolling ARM64\n", "nethunter"),
+                                ("Kali NetHunter Pro · FroggerPro\n", "nethunter"),
+                                ("RyuKaeru Linux 13 · FroggerPro\nDebian ARM64\n", "debian")):
+            with self.subTest(product=product), tempfile.TemporaryDirectory() as tmp:
+                t = Path(tmp)
+                lb = _make_linux_bundle(t, public_text="public\n")
+                (lb / "PRODUCT.txt").write_text(product)
+                simg = lb / "ryu_linux.simg"
+                sums = (lb / "SHA256SUMS").read_text()
+                old = simg.read_bytes()
+
+                def fill(data):
+                    new = old[:4096] + data + old[4096 + len(data):]
+                    simg.write_bytes(new)
+                    (lb / "SHA256SUMS").write_text(sums.replace(hashlib.sha256(old).hexdigest(),
+                                                                hashlib.sha256(new).hexdigest()))
+                fill(slot.empty_slot())
+                with self.assertRaisesRegex(kit.FieldKitError, "unset login password"):
+                    kit.build_kit(t / "usb", linux_dir=lb)
+                fill(slot.filled_slot("$6$salt$" + "a" * 86))
+                self.assertEqual(kit.verify_kit(kit.build_kit(t / "usb", linux_dir=lb))["linux"]["distro"], distro)
 
     def test_cli_verify_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:

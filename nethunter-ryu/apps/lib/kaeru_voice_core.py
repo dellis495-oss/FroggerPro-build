@@ -653,7 +653,8 @@ def redact_wav_spans(
     applied: list[RedactSpan] = []
     for sp in normalized:
         start_frame = min(layout.frame_count, (sp.start_ms * layout.sample_rate) // 1000)
-        end_frame = min(layout.frame_count, (sp.end_ms * layout.sample_rate) // 1000)
+        # The length in ms is rounded down: a span up to it must also cover the last samples.
+        end_frame = layout.frame_count if sp.end_ms >= layout.duration_ms else (sp.end_ms * layout.sample_rate) // 1000
         if end_frame <= start_frame:
             continue
         if sp.mode == "silence":
@@ -661,14 +662,15 @@ def redact_wav_spans(
             b_end = layout.data_offset + end_frame * layout.block_align
             out[b_start:b_end] = bytes(b_end - b_start)
         else:
-            for f in range(start_frame, end_frame):
-                val = _deterministic_beep_sample(f - start_frame, layout.sample_rate)
-                sample_bytes = struct.pack("<h", val)
-                f_off = layout.data_offset + f * layout.block_align
-                for ch in range(layout.channels):
-                    c_off = f_off + ch * 2
-                    out[c_off : c_off + 2] = sample_bytes
-        applied.append(sp)
+            # The tone repeats, so build one period and copy it: a loop over every frame froze the window.
+            period = layout.sample_rate // math.gcd(layout.sample_rate, BEEP_FREQ_HZ)
+            tone = b"".join(struct.pack("<h", _deterministic_beep_sample(f, layout.sample_rate)) * layout.channels
+                            for f in range(min(period, end_frame - start_frame)))
+            b_start = layout.data_offset + start_frame * layout.block_align
+            size = (end_frame - start_frame) * layout.block_align
+            out[b_start:b_start + size] = (tone * (size // len(tone) + 1))[:size]
+        # The receipt states what was overwritten, not what was asked for.
+        applied.append(dataclasses.replace(sp, end_ms=min(sp.end_ms, max(layout.duration_ms, sp.start_ms + 1))))
     return bytes(out), applied
 
 

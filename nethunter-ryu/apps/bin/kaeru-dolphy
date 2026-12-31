@@ -129,16 +129,22 @@ class Window(Pages):
                 sig_over,
                 self.audit_out,
             ),
-            card(
-                ui.label("DuckyScript Static Risk Scanner", "kaeru-section"),
-                duck_over,
-                self.ducky_out,
+            Gtk.Expander(
+                label="DuckyScript static risk scanner",
+                child=card(
+                    duck_over,
+                    self.ducky_out,
+                ),
+                expanded=False,
             ),
-            card(
-                ui.label("Export Encrypted .kcase", "kaeru-section"),
-                self.audit_kcase_pass,
-                ui.main_button("Export .kcase audit", self._export_audit_kcase),
-                self.audit_kcase_status,
+            Gtk.Expander(
+                label="Export encrypted .kcase audit",
+                child=card(
+                    self.audit_kcase_pass,
+                    ui.main_button("Export .kcase audit", self._export_audit_kcase),
+                    self.audit_kcase_status,
+                ),
+                expanded=False,
             ),
         )
 

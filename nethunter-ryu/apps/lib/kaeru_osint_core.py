@@ -847,6 +847,23 @@ def extract_typed_iocs(raw_text: str) -> dict[str, list[str]]:
     }
 
 
+def split_cases(raw: str) -> dict[str, str]:
+    """Split pasted text on ``=== case-name ===`` lines. A name used twice is one case; blank text before the first
+    line is none."""
+    cases: dict[str, list[str]] = {}
+    cur: str | None = None
+    for line in str(raw or "").splitlines():
+        s = line.strip()
+        if s.startswith("===") and s.endswith("===") and len(s) > 6:
+            cur = s.strip("=").strip() or f"case-{len(cases) + 1}"
+            cases.setdefault(cur, [])
+        elif cur is not None or s:
+            if cur is None:
+                cur = "case-1"
+            cases.setdefault(cur, []).append(line)
+    return {cid: "\n".join(lines) for cid, lines in cases.items()}
+
+
 def correlate_case_iocs(cases: dict[str, str]) -> dict[str, Any]:
     """Correlate overlapping IOCs across multiple named casebook notes / .kcase texts."""
     if not isinstance(cases, dict):

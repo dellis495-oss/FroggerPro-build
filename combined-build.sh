@@ -63,6 +63,16 @@ set +e
     m installclean || exit 6
   fi
   m bacon || exit $?
+  reports="${LOG%.log}-audits"
+  mkdir -p "$reports" || exit 9
+  failed=0
+  for audit in java-runtime vendor-runtime privapp-permissions; do
+    if ! python3 "$DEV/tools/audit-$audit.py" "$TREE/out/target/product/FroggerPro" --output "$reports/$audit.json"; then
+      echo "FAILED: $audit. See $reports"
+      failed=1
+    fi
+  done
+  (( failed == 0 )) || exit 9
   # Host tools the slot b build and dual-boot flash use; m bacon alone may not rebuild them.
   m avbtool mkbootimg unpack_bootimg img2simg lpmake fastboot adb || exit 8
   bash "$TREE/frogger-build/select-built-ota.sh" "$TREE/out/target/product/FroggerPro" || exit 7

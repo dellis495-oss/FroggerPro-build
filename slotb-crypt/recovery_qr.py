@@ -62,25 +62,29 @@ def parse_recovery_uri(uri: str) -> dict:
     """Parse and verify a recovery URI. Always returns ``sensitive=True``."""
     if not isinstance(uri, str) or not uri.strip():
         raise RecoveryQrError("empty recovery URI")
-    parts = urlsplit(uri.strip())
+    # The errors of these two parsers quote their input, which here is the key.
+    try:
+        parts = urlsplit(uri.strip())
+        params = parse_qs(parts.query, keep_blank_values=True, strict_parsing=True)
+    except ValueError:
+        raise RecoveryQrError("malformed recovery URI") from None
     if parts.scheme != SCHEME or parts.netloc != VERSION or parts.path not in ("", "/") or parts.fragment:
         raise RecoveryQrError("invalid recovery URI scheme or version")
-    params = parse_qs(parts.query, keep_blank_values=True, strict_parsing=True)
     for required in ("target", "slot", "key", "crc"):
         vals = params.get(required)
         if not vals or len(vals) != 1:
             raise RecoveryQrError(f"missing or duplicate parameter: {required}")
     extra = set(params) - {"target", "slot", "key", "crc"}
     if extra:
-        raise RecoveryQrError(f"unexpected parameter(s): {sorted(extra)}")
+        raise RecoveryQrError("unexpected parameter(s)")
 
     target = params["target"][0]
     if target not in VALID_TARGETS:
-        raise RecoveryQrError(f"invalid target: {target!r}")
+        raise RecoveryQrError("invalid target")
 
     slot_str = params["slot"][0]
-    if not slot_str.isascii() or not slot_str.isdigit():
-        raise RecoveryQrError(f"invalid slot: {slot_str!r}")
+    if not re.fullmatch(r"[0-9]{1,2}", slot_str):
+        raise RecoveryQrError("invalid slot")
     slot = int(slot_str)
     if not (0 <= slot <= MAX_SLOT):
         raise RecoveryQrError(f"slot out of range: {slot}")

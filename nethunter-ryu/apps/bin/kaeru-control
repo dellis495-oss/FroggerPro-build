@@ -299,8 +299,8 @@ class Window(Pages):
             v_badge = ui.badge("No snapshots", "")
             v_note = "No snapshots found for the selected filter."
         else:
-            v_badge = ui.badge(f"FAIL ({bv['failed']})", "warn")
-            v_note = f"{bv['failed']} of {bv['checked']} snapshot(s) failed integrity check."
+            v_badge = ui.badge("Not checked" if bv.get("error") else f"FAIL ({bv['failed']})", "warn")
+            v_note = bv.get("error") or f"{bv['failed']} of {bv['checked']} snapshot(s) failed integrity check."
 
         keep_state = {"keep": "5"}
         keep_e = entry("Keep N snapshots (1-1000)", lambda t: keep_state.__setitem__("keep", t.strip()))
@@ -345,7 +345,7 @@ class Window(Pages):
         snap_rows = [
             ui.row(
                 f"{it.get('app', '?')} · {it.get('id', '?')}",
-                f"{it.get('bytes', 0)} B · {it.get('origin', '')} · {it.get('created_utc', '')}",
+                f"{it.get('bytes', 0)} B · {it.get('origin', '')} · {it.get('created_at', '')}",
                 "archive",
             )
             for it in self.backup_items[:15]

@@ -13,7 +13,7 @@ import unittest
 
 class LiveLog(unittest.TestCase):
     def test_stream_and_status(self):
-        for code in (0, 42):
+        for code in (0, 42, 9):
             with self.subTest(code=code), tempfile.TemporaryDirectory() as td:
                 root = Path(td)
                 fb = root / "frogger-build"
@@ -25,6 +25,13 @@ class LiveLog(unittest.TestCase):
                     tool = fb / name
                     tool.write_text("#!/bin/sh\n" + body + "\n")
                     tool.chmod(0o755)
+                audits = root / "device/nothing/FroggerPro/tools"
+                audits.mkdir(parents=True)
+                for name in ("java-runtime", "vendor-runtime", "privapp-permissions"):
+                    (audits / f"audit-{name}.py").write_text(
+                        "import sys, pathlib\npathlib.Path(sys.argv[-1]).write_text('{}')\n"
+                        f"sys.exit({int(code == 9 and name == 'vendor-runtime')})\n"
+                    )
                 (root / "build").mkdir()
                 (root / "build/envsetup.sh").write_text("""
 lunch() { TARGET_PRODUCT=ryukaeruos_FroggerPro; TARGET_BUILD_VARIANT=user; }
@@ -38,7 +45,7 @@ m() {
 }
 """)
                 (fb / "select-built-ota.sh").write_text("exit 0\n")
-                env = dict(PATH=f"{fb}:/usr/bin:/bin", HOME=td, CODE=str(code))
+                env = dict(PATH=f"{fb}:/usr/bin:/bin", HOME=td, CODE=str(0 if code == 9 else code))
                 with subprocess.Popen(["bash", script], env=env, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
                     out = b""
@@ -54,5 +61,6 @@ m() {
                     self.assertEqual(log.read_bytes(), b"progress-stdout\nprogress-stderr\n")
                     out += proc.communicate(b"continue\n", timeout=5)[0]
                     self.assertEqual(proc.returncode, code, out)
+                    self.assertEqual(len(list(fb.glob("logs/*-audits/*.json"))), 0 if code == 42 else 3)
                     self.assertEqual(out.count(b"progress-stdout"), 1)
                     self.assertIn(b"finished\n", log.read_bytes())

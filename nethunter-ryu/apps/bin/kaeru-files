@@ -1005,8 +1005,9 @@ class Window(Adw.ApplicationWindow):
                     triage_rows.append(ui.row(
                         "ELF hardening",
                         f"ELF{elf['elf_class']} {elf['endian'].upper()} {elf['elf_type']} · "
-                        f"PIE={'yes' if elf['is_pie'] else 'no'} · NX={'yes' if elf['nx_enabled'] else 'no'} · "
-                        f"RELRO={'yes' if elf['has_relro'] else 'no'} · {'stripped' if elf['stripped'] else 'symbols'}",
+                        + (f"PIE={'yes' if elf['is_pie'] else 'no'} · NX={'yes' if elf['nx_enabled'] else 'no'} · "
+                           f"RELRO={'yes' if elf['has_relro'] else 'no'} · " if elf["elf_type"] in ("ET_EXEC", "ET_DYN") else "")
+                        + ("stripped" if elf["stripped"] else "symbols"),
                     ))
                 extra_groups.append(ui.group("Binary triage", triage_rows))
                 if triage["warnings"]:
@@ -1051,6 +1052,8 @@ class Window(Adw.ApplicationWindow):
                 "Summary",
                 [
                     ui.row("Files scanned", f"{report['scanned']} (skipped {report['skipped']})"),
+                    *([ui.row("Not the whole folder", f"Stopped after {report['scanned']} files. Scan its subfolders one by one.",
+                              "triangle-alert", red=True)] if report["limit_reached"] else []),
                     ui.row("Flagged files", str(report["flagged"]),
                            "triangle-alert" if report["flagged"] else "shield-check",
                            red=bool(report["flagged"])),
@@ -1072,7 +1075,7 @@ class Window(Adw.ApplicationWindow):
             ]
             findings_group = ui.group(
                 "Flagged items",
-                flag_rows or [ui.row("Clean", "No triage warnings found", "shield-check")],
+                flag_rows or [ui.row("No warnings", "In the files that were scanned", "shield-check")],
             )
 
             def export_kcase():

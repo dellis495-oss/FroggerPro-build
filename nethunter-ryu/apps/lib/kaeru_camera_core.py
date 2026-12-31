@@ -844,10 +844,12 @@ def verify_custody_receipt(
     errors: list[str] = []
     if not isinstance(receipt, dict):
         return False, ["Receipt must be a JSON object"]
-    required = ("version", "timestamp_utc", "capture_sha256", "byte_length", "media_type", "exif_scrubbed")
+    required = ("timestamp_utc", "capture_sha256", "byte_length", "media_type", "exif_scrubbed")
     for key in required:
         if key not in receipt:
             errors.append(f"Missing required field: {key}")
+    if receipt.get("version", 1) != 1:  # Android writes none
+        errors.append("Unsupported receipt version")
     if errors:
         return False, errors
 
@@ -1004,14 +1006,18 @@ def verify_forensic_kcase(
         raise ValueError(f"Casebook source must be a regular non-symlink file: {src}")
     iters = cb.DEFAULT_ITERATIONS if iterations is None else int(iterations)
     manifest, files = cb.unpack_casebook_bytes(src.read_bytes(), passphrase, iterations=iters)
-    if "camera/receipt.json" not in files:
+    # Android names them camera/photo.jpg or camera/<id>.jpg and camera/<id>.receipt.json. The receipt holds the
+    # hash of the photo, so the names prove nothing.
+    receipts = [name for name in files if name.startswith("camera/") and name.endswith("receipt.json")]
+    if len(receipts) != 1:
         raise ValueError("Forensic bundle is missing camera/receipt.json")
-    receipt = json.loads(files["camera/receipt.json"].decode("utf-8"))
+    receipt = json.loads(files[receipts[0]].decode("utf-8"))
     media_type = str(receipt.get("media_type") or "")
     ext = _MEDIA_EXTS.get(media_type)
-    if not ext or f"camera/capture{ext}" not in files:
+    photos = [name for name in files if name.startswith("camera/") and name not in receipts]
+    if not ext or len(photos) != 1:
         raise ValueError("Forensic bundle is missing matching capture payload")
-    photo_bytes = files[f"camera/capture{ext}"]
+    photo_bytes = files[photos[0]]
     ok, errors = verify_custody_receipt(receipt, photo_bytes, hmac_key=hmac_key, require_hmac=require_hmac)
     return {
         "valid": ok,

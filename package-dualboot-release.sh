@@ -20,7 +20,10 @@
 # `Flags: 0`, and both share the exact same rollback index.
 #
 # Usage:
-#   frogger-build/package-dualboot-release.sh [--check] [--ryu-dir DIR] [--out-dir DIR] [--version VER]
+#   frogger-build/package-dualboot-release.sh [--check] [--private] [--ryu-dir DIR] [--out-dir DIR] [--version VER]
+#
+# A Linux image without PUBLIC.txt holds its owner's login hash and phone calibration. It is only
+# packed with --private, and the archive is then named ...-PRIVATE.tar.zst. Never upload that one.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,6 +35,7 @@ LPMAKE="$ROOT/out/host/linux-x86/bin/lpmake"
 AVB_KEY="${AVB_KEY:-$ROOT/vendor/lineage-priv/keys/avb_rsa4096.pem}"
 
 CHECK_ONLY=0
+PRIVATE=""
 RYU_DIR=""
 REL_OUT="$ROOT/frogger-build/releases"
 VER=""
@@ -39,10 +43,11 @@ VER=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --check)   CHECK_ONLY=1 ;;
+        --private) PRIVATE=-PRIVATE ;;
         --ryu-dir) RYU_DIR="${2:?--ryu-dir requires a dir}"; shift ;;
         --out-dir) REL_OUT="${2:?--out-dir requires a dir}"; shift ;;
         --version) VER="${2:?--version requires a string}"; shift ;;
-        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
         *)         echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -59,10 +64,12 @@ if [ -z "$RYU_DIR" ]; then
     RYU_DIR="$(ls -dt "$RYU_ROOT"/images/ryu-linux-* 2>/dev/null | head -n1 || true)"
 fi
 [ -n "$RYU_DIR" ] && [ -d "$RYU_DIR" ] || fail "no Ryu Linux image bundle found (pass --ryu-dir)"
+[ -n "$PRIVATE" ] || [ -f "$RYU_DIR/PUBLIC.txt" ] ||
+    fail "$RYU_DIR is not a public image: it can hold your login hash and this phone's calibration (--private packs it for yourself)"
 
 if [ -z "$VER" ]; then
     VER="$(sed -n 's/^ro\.kaeru\.version=//p' "$OUT/product/etc/build.prop" "$OUT/system/build.prop" 2>/dev/null | head -n1 || true)"
-    [ -n "$VER" ] || VER="1.0.5"
+    [ -n "$VER" ] || fail "cannot read the Android version from $OUT (pass --version)"
 fi
 
 echo "========================================================================"
@@ -165,7 +172,7 @@ echo "========================================================================"
 echo "  [4/4] Staging & Packing Release Bundle"
 echo "========================================================================"
 STAMP="$(date +%Y%m%d)"
-BUNDLE_NAME="RyuKaeruOS-DualBoot-${VER}-FroggerPro-${STAMP}"
+BUNDLE_NAME="RyuKaeruOS-DualBoot-${VER}-FroggerPro-${STAMP}${PRIVATE}"
 STAGE="$TMPWORK/$BUNDLE_NAME"
 mkdir -p "$STAGE/android-slot-a" "$STAGE/linux-slot-b" "$STAGE/radio" "$REL_OUT"
 
@@ -251,7 +258,9 @@ echo "  ok  all images match SHA256SUMS"
 [ "$MODE" = "check" ] && exit 0
 
 command -v fastboot >/dev/null 2>&1 || die "fastboot not found in PATH"
-fastboot devices | grep -q fastboot || die "no device in fastboot bootloader mode"
+[ "$(fastboot devices | grep -c fastboot)" -eq 1 ] || die "connect exactly one device in fastboot bootloader mode"
+PRODUCT="$(fastboot getvar product 2>&1 | tr -d '\r' | awk '/^product:/{print $2; exit}')"
+[ "${PRODUCT,,}" = froggerpro ] || die "this is '${PRODUCT:-unknown}', not a Nothing Phone (4a) Pro (FroggerPro)"
 
 if [ "$MODE" = "flash" ]; then
     UNLOCKED="$(fastboot getvar unlocked 2>&1 | tr -d '\r' | awk '/unlocked:/{print $2; exit}')"

@@ -21,7 +21,6 @@ import os
 from pathlib import Path
 import secrets
 import struct
-import tempfile
 import time
 from urllib.parse import parse_qs, quote, unquote, urlparse
 import uuid
@@ -29,6 +28,8 @@ import xml.etree.ElementTree as ET
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+import kaeru_fs as kfs
 
 MAGIC = b"KPV1"
 VERSION = 1
@@ -38,6 +39,7 @@ SALT_LEN = 16
 NONCE_LEN = 12
 HEADER_LEN = 4 + 1 + 4 + SALT_LEN + NONCE_LEN  # 37 bytes
 KEY_LEN = 32
+MAX_VAULT_FILE_BYTES = 160 * 1024 * 1024
 DEFAULT_VAULT_DIR = Path("/mnt/ryu-shared/vaults")
 DEFAULT_VAULT_FILE = DEFAULT_VAULT_DIR / "kaerupass.kpv"
 FALLBACK_VAULT_DIR = Path.home() / ".local/share/ryukaeru/vaults"
@@ -75,6 +77,17 @@ DIGITS = "0123456789"
 
 def _utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _utc_ms(iso: str) -> int:
+    """Epoch ms of an ``updated_utc`` text. Android writes only that one, so sync takes its time from there."""
+    try:
+        parsed = datetime.datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
+        return 0
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return int(parsed.timestamp() * 1000)
 
 
 def _new_id() -> str:
@@ -146,7 +159,7 @@ class PassEntry:
             tags=[str(t).strip() for t in tags if str(t).strip()],
             created_utc=str(data.get("created_utc") or _utc_now()),
             updated_utc=str(data.get("updated_utc") or _utc_now()),
-            updated_at=int(data.get("updatedAt") or 0),
+            updated_at=int(data.get("updatedAt") or 0) or _utc_ms(str(data.get("updated_utc") or "")),
             deleted=bool(data.get("deleted", False)),
             device_id=str(data.get("deviceId") or "linux"),
         )
@@ -179,6 +192,7 @@ class PassVault:
 
     def add_or_update(self, entry: PassEntry) -> None:
         entry.updated_utc = _utc_now()
+        entry.updated_at = int(time.time() * 1000)  # what sync compares
         self.updated_utc = entry.updated_utc
         for idx, existing in enumerate(self.entries):
             if existing.id == entry.id:
@@ -270,8 +284,7 @@ def decrypt_vault(blob: bytes, passphrase: str, hmac_response: bytes | bytearray
     except InvalidTag as exc:
         raise ValueError("Wrong passphrase or tampered vault") from exc
     finally:
-        for i in range(len(key)):
-            key[i] = 0
+        kfs.zeroize_bytes(key)
     data = json.loads(plaintext.decode("utf-8"))
     if not isinstance(data, dict):
         raise ValueError("Malformed vault payload")
@@ -440,9 +453,6 @@ def save_vault_with_duress(
     hmac_response: bytes | bytearray | None = None,
 ) -> Path:
     dest = Path(path)
-    if dest.is_symlink():
-        raise ValueError(f"Refusing symlink vault path: {dest}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
     blob = encrypt_vault_with_duress(
         vault,
         passphrase,
@@ -452,26 +462,19 @@ def save_vault_with_duress(
         yubikey_header=yubikey_header,
         hmac_response=hmac_response,
     )
-    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(blob)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, 0o600)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    os.replace(tmp, dest)
-    return dest
+        return kfs.atomic_write_0600(dest, blob)
+    except kfs.FsError as exc:
+        raise ValueError(f"Refusing unsafe or symlink vault path: {dest}") from exc
 
 
 def load_vault_open(path: Path | str, passphrase: str, hmac_response: bytes | bytearray | None = None):
     p = Path(path)
-    if p.is_symlink():
-        raise ValueError(f"Refusing symlink vault path: {p}")
-    return decrypt_vault_open(p.read_bytes(), passphrase, hmac_response=hmac_response)
+    try:
+        raw = kfs.read_regular_bytes(p, MAX_VAULT_FILE_BYTES)
+    except kfs.FsError as exc:
+        raise ValueError(f"Refusing unsafe or symlink vault path: {p}") from exc
+    return decrypt_vault_open(raw, passphrase, hmac_response=hmac_response)
 
 
 def encrypt_vault_yubikey(
@@ -559,24 +562,20 @@ def decrypt_vault_v2(blob: bytes, passphrase: str, hmac_response: bytes | bytear
 
 def save_vault_file(path: Path | str, vault: PassVault, passphrase: str, iterations: int = DEFAULT_ITERATIONS) -> Path:
     dest = Path(path)
-    dest.parent.mkdir(parents=True, exist_ok=True)
     blob = encrypt_vault(vault, passphrase, iterations=iterations)
-    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(blob)
-            f.flush()
-            os.fsync(f.fileno())
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    os.replace(tmp, dest)
-    return dest
+        return kfs.atomic_write_0600(dest, blob)
+    except kfs.FsError as exc:
+        raise ValueError(f"Refusing unsafe or symlink vault path: {dest}") from exc
 
 
 def load_vault_file(path: Path | str, passphrase: str) -> PassVault:
-    return decrypt_vault(Path(path).read_bytes(), passphrase)
+    p = Path(path)
+    try:
+        raw = kfs.read_regular_bytes(p, MAX_VAULT_FILE_BYTES)
+    except kfs.FsError as exc:
+        raise ValueError(f"Refusing unsafe or symlink vault path: {p}") from exc
+    return decrypt_vault(raw, passphrase)
 
 
 # ---------------------------------------------------------------- CSV / KeePass XML import & export
@@ -1063,8 +1062,7 @@ def audit_vault_health(
                 try:
                     tag = hmac.new(key_bytes, pw_bytes, hashlib.sha256).hexdigest()
                 finally:
-                    for i in range(len(pw_bytes)):
-                        pw_bytes[i] = 0
+                    kfs.zeroize_bytes(pw_bytes)
                 groups_by_tag.setdefault(tag, []).append({"id": entry.id, "title": entry.title})
                 bits, _ = estimate_entropy(entry.password)
                 if bits < threshold_bits:
@@ -1080,8 +1078,7 @@ def audit_vault_health(
             if not (entry.totp_uri or "").strip():
                 missing_totp_entries.append({"id": entry.id, "title": entry.title})
     finally:
-        for i in range(len(key_buf)):
-            key_buf[i] = 0
+        kfs.zeroize_bytes(key_buf)
 
     reused_groups: list[dict] = []
     for members in groups_by_tag.values():
@@ -1138,8 +1135,7 @@ KOTP_MAX_FILE_BYTES = 1_048_576
 
 
 def _zeroize_bytearray(buf: bytearray) -> None:
-    for i in range(len(buf)):
-        buf[i] = 0
+    kfs.zeroize_bytes(buf)
 
 
 def _collect_totp_specs(source: PassVault | list[TotpSpec] | list[str]) -> list[TotpSpec]:
@@ -1243,7 +1239,7 @@ def import_totp_ring(blob: bytes, passphrase: str) -> list[TotpSpec]:
         data = json.loads(pt_buf.decode("utf-8"))
     except InvalidTag as exc:
         raise ValueError("Wrong passphrase or tampered KOTP1 container") from exc
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError("Malformed KOTP1 payload") from exc
     finally:
         _zeroize_bytearray(key_buf)
@@ -1275,49 +1271,44 @@ def save_totp_ring_file(
 ) -> Path:
     """Atomically write a KOTP1 container with mode 0600, refusing symlinks."""
     dest = Path(path)
-    if dest.is_symlink() or dest.parent.is_symlink():
-        raise ValueError(f"Refusing symlink TOTP ring path: {dest}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
     blob = export_totp_ring(source, passphrase, iterations=iterations)
-    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(blob)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, 0o600)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    os.replace(tmp, dest)
-    return dest
+        return kfs.atomic_write_0600(dest, blob)
+    except kfs.FsError as exc:
+        raise ValueError(f"Refusing symlink or unsafe TOTP ring path: {dest}") from exc
 
 
 def load_totp_ring_file(path: Path | str, passphrase: str, *, max_bytes: int = KOTP_MAX_FILE_BYTES) -> list[TotpSpec]:
     """Read a regular non-symlink KOTP1 container with O_NOFOLLOW and decrypt it."""
-    import stat
-
     p = Path(path)
     if p.parent.is_symlink():
         raise ValueError(f"Refusing symlink parent directory: {p.parent}")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(p, flags)
-    except OSError as exc:
-        raise ValueError(f"Refusing unsafe or unreadable TOTP ring path: {p}") from exc
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"TOTP ring path is not a regular file: {p}")
-        if st.st_size > max_bytes:
-            raise ValueError("KOTP1 file exceeds maximum allowed size")
-        with os.fdopen(fd, "rb") as f:
-            fd = -1
-            blob = f.read(max_bytes + 1)
-    finally:
-        if fd >= 0:
-            os.close(fd)
-    if len(blob) > max_bytes:
-        raise ValueError("KOTP1 file exceeds maximum allowed size")
+        blob = kfs.read_regular_bytes(p, max_bytes)
+    except kfs.FsError as exc:
+        msg = str(exc)
+        if "byte limit" in msg:
+            raise ValueError("KOTP1 file exceeds maximum allowed size") from exc
+        raise ValueError(f"Refusing unsafe or symlink TOTP ring path: {p}") from exc
     return import_totp_ring(blob, passphrase)
+
+
+def add_totp_specs(vault: PassVault, specs: list[TotpSpec]) -> int:
+    """Add the codes ``vault`` does not hold yet. The same code may be written as another URI, so compare them parsed."""
+    seen = set()
+    for item in vault.entries:
+        if item.totp_uri:
+            try:
+                seen.add(parse_otpauth(item.totp_uri).to_uri())
+            except ValueError:
+                seen.add(item.totp_uri.strip())
+    added = 0
+    for spec in specs:
+        uri = spec.to_uri()
+        if uri in seen:
+            continue
+        seen.add(uri)
+        title = f"{spec.issuer}: {spec.account}".strip(": ") if (spec.issuer or spec.account) else "Imported TOTP"
+        vault.add_or_update(PassEntry(title=title, username=spec.account, totp_uri=uri, group="TOTP"))
+        added += 1
+    return added

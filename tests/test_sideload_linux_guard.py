@@ -31,6 +31,8 @@ case "$1" in
     shell)
         shift
         case "$*" in
+            "cat /sys/class/power_supply/battery/capacity") cat battery 2>/dev/null || echo 80 ;;
+            "df -k /data") echo "disk 5000000 1000 $(cat free 2>/dev/null || echo 4000000) 1% /data" ;;
             "getprop ro.product.device") echo FroggerPro ;;
             "getprop ro.boot.slot_suffix") cat active-slot ;;
             "getprop ro.build.date.utc") [ -e installed ] && echo 200 || echo 100 ;;
@@ -98,6 +100,17 @@ class SideloadGuard(unittest.TestCase):
         calls = self.phone / "calls"
         return result, installed, calls.read_text() if calls.exists() else ""
 
+    def test_preflight_refuses_before_reboot(self):
+        self.start("_a", header())
+        for name, value in (("battery", "29"), ("free", "8000")):
+            path = self.phone / name
+            path.write_text(value)
+            result, installed, calls = self.sideload()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(installed)
+            self.assertNotIn("reboot", calls)
+            path.unlink()
+
     def test_android_target_installs(self):
         self.start("_a", header())
         result, installed, _ = self.sideload()
@@ -154,6 +167,37 @@ class SideloadGuard(unittest.TestCase):
         result, installed, calls = self.sideload("--check-only")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, "")
+
+    def test_same_name_as_the_release_but_other_content(self):
+        import hashlib
+        folder = self.tree / "frogger-build/releases/ota"
+        folder.mkdir(parents=True)
+        listed = folder / "ota.zip.sha256"
+        good = hashlib.sha256(self.zip.read_bytes()).hexdigest()
+        picker = self.tree / "frogger-build/select-built-ota.sh"
+        self.script(picker, f"#!/bin/sh\necho '{self.zip}'\n")
+        (self.tree / "out/target/product/FroggerPro").mkdir(parents=True)
+        (self.tree / "out/target/product/FroggerPro/system_ext.img").touch()
+        os.utime(self.tree / "out/target/product/FroggerPro/system_ext.img", (1, 1))
+        env = dict(os.environ, ROOT=str(self.tree), FAKE_PHONE=str(self.phone),
+                   PATH=f"{self.bin}:{os.environ['PATH']}")
+
+        def auto():
+            return subprocess.run(["bash", str(FB / "sideload-ota.sh"), "--check-only"],
+                                  env=env, capture_output=True, text=True, timeout=60)
+        listed.write_text(f"{good}  ota.zip\n")
+        result = auto()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("same file as the staged release", result.stdout)
+        listed.write_text(f"{'0' * 64}  ota.zip\n")
+        result = auto()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("different content", result.stderr)
+        # Naming the file is a clear choice, so it goes on, with a warning.
+        result, _, _ = self.sideload("--check-only")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("NOT the staged release", result.stdout)
+        self.assertIn(good, result.stdout)
 
     def test_unknown_option(self):
         result, installed, _ = self.sideload("--force")

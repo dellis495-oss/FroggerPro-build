@@ -595,6 +595,14 @@ def export_capture_kcase(
 # ------------------------------------------------------------ Recorded Spectrum Replay & Peak-Hold Summary
 
 MAX_REPLAY_BYTES = 8 * 1024 * 1024
+MAX_REPLAY_BINS = 16_384
+MAX_REPLAY_CELLS = 64_000_000
+MAX_REPLAY_EVENTS = 200
+NO_DATA_DB = -120.0
+
+
+def _plausible_band(center_hz: float, width_hz: float) -> bool:
+    return 0.0 < center_hz <= 1e12 and 1.0 <= width_hz <= 1e12
 
 
 def load_replay_file(path: str | Path, *, max_bytes: int = MAX_REPLAY_BYTES) -> str:
@@ -620,7 +628,7 @@ def parse_replay_frames(text: str) -> list[dict]:
     if stripped.startswith("{") or stripped.startswith("["):
         try:
             raw = json.loads(stripped)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise ValueError(f"Malformed replay JSON: {exc}") from exc
         raw_frames = raw["frames"] if isinstance(raw, dict) and isinstance(raw.get("frames"), list) else (raw if isinstance(raw, list) else [raw])
         out: list[dict] = []
@@ -630,12 +638,15 @@ def parse_replay_frames(text: str) -> list[dict]:
             bins_raw = item.get("bins_db") if "bins_db" in item else item.get("bins_dbfs")
             if not isinstance(bins_raw, list) or len(bins_raw) < 3:
                 raise ValueError(f"Replay frame {idx} missing valid bins_db/bins_dbfs")
-            bins = [float(x) for x in bins_raw]
+            try:
+                bins = [float(x) for x in bins_raw]
+                center_hz = float(item.get("center_hz") or 0.0)
+                sample_rate_hz = float(item.get("sample_rate_hz") or 0.0)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"Replay frame {idx} has a non-numeric value") from exc
             if any(not math.isfinite(x) for x in bins):
                 raise ValueError(f"Replay frame {idx} contains non-finite value")
-            center_hz = float(item.get("center_hz") or 0.0)
-            sample_rate_hz = float(item.get("sample_rate_hz") or 0.0)
-            if center_hz <= 0 or sample_rate_hz <= 0:
+            if not _plausible_band(center_hz, sample_rate_hz):
                 raise ValueError(f"Replay frame {idx} requires positive center_hz and sample_rate_hz")
             out.append({
                 "timestamp_utc": str(item.get("timestamp_utc") or item.get("captured_at_utc") or ""),
@@ -664,7 +675,7 @@ def parse_replay_frames(text: str) -> list[dict]:
             bins = [float(x.strip()) for x in row[6:] if x.strip()]
         except ValueError:
             continue
-        if len(bins) < 3 or high_hz <= low_hz or any(not math.isfinite(x) for x in bins):
+        if len(bins) < 3 or not _plausible_band((low_hz + high_hz) / 2.0, high_hz - low_hz) or any(not math.isfinite(x) for x in bins):
             continue
         ts = f"{date_s}T{time_s}Z" if date_s and time_s else ""
         out_csv.append({
@@ -691,42 +702,70 @@ def replay_spectrum_frames(
     if not frames:
         raise ValueError("No replay frames provided")
 
-    bin_count = len(frames[0]["bins_db"])
-    center_hz = float(frames[0]["center_hz"])
-    sample_rate_hz = float(frames[0]["sample_rate_hz"])
-    if bin_count < 3:
-        raise ValueError("Replay frames must have at least 3 bins")
-
-    mat_rows: list[np.ndarray] = []
-    det = RfBurstDetector(spike_threshold_db=spike_threshold_db, floor_jump_db=floor_jump_db, min_history=1)
+    # rtl_power and hackrf_sweep write one row per frequency segment. Every row goes to its own place
+    # on one axis; a segment seen again starts the next sweep. Each segment has its own noise floor.
+    rows = []
+    detectors: dict[tuple[float, float], RfBurstDetector] = {}
+    events: list[RfAnomaly] = []
+    sweep, seen = 0, set()
     for fr in frames:
         arr = np.asarray(fr["bins_db"], dtype=np.float32)
-        if len(arr) != bin_count:
-            arr = np.interp(np.linspace(0, len(arr) - 1, bin_count), np.arange(len(arr)), arr).astype(np.float32)
-        mat_rows.append(arr)
-        det.analyze(
-            arr,
-            float(fr.get("center_hz") or center_hz),
-            float(fr.get("sample_rate_hz") or sample_rate_hz),
-            band=str(fr.get("band") or ""),
-            timestamp_utc=str(fr.get("timestamp_utc") or "") or None,
-        )
+        center, rate = float(fr["center_hz"]), float(fr["sample_rate_hz"])
+        if arr.size < 3:
+            raise ValueError("Replay frames must have at least 3 bins")
+        if not _plausible_band(center, rate):
+            raise ValueError("Replay frames require a plausible center_hz and sample_rate_hz")
+        if center in seen:
+            sweep += 1
+            seen.clear()
+        seen.add(center)
+        rows.append((sweep, center - rate / 2.0, rate, arr))
+        det = detectors.get((center, rate))
+        if det is None:
+            det = detectors[(center, rate)] = RfBurstDetector(
+                spike_threshold_db=spike_threshold_db, floor_jump_db=floor_jump_db, min_history=1, max_events=1)
+        events += det.analyze(arr, center, rate, band=str(fr.get("band") or ""),
+                              timestamp_utc=str(fr.get("timestamp_utc") or "") or None)
 
-    mat = np.vstack(mat_rows)
-    floor_db = float(np.median(mat))
+    low_hz = min(low for _, low, _, _ in rows)
+    sample_rate_hz = max(low + rate for _, low, rate, _ in rows) - low_hz
+    center_hz = low_hz + sample_rate_hz / 2.0
+    finest_hz = min(rate / arr.size for _, _, rate, arr in rows)
+    bin_count = max(3, int(min(math.ceil(sample_rate_hz / finest_hz - 1e-6), MAX_REPLAY_BINS,
+                               MAX_REPLAY_CELLS // (sweep + 1))))
+    bin_hz = sample_rate_hz / bin_count
+
+    every = np.concatenate([arr for _, _, _, arr in rows])
+    floor_db = float(np.median(every))
     occ_cutoff = floor_db + float(occupancy_above_floor_db)
-    peak_hold = np.max(mat, axis=0)
-    avg_bins = np.mean(mat, axis=0)
-    occ_pct = np.mean(mat >= occ_cutoff, axis=0) * 100.0
+    peak_hold = np.full(bin_count, -np.inf)
+    sums, hits, counts = np.zeros(bin_count), np.zeros(bin_count), np.zeros(bin_count)
+    line = np.full(bin_count, -np.inf)
+    for idx, (number, low, rate, arr) in enumerate(rows):
+        edges = (low - low_hz + np.arange(arr.size + 1) * (rate / arr.size)) / bin_hz
+        first = np.clip((edges[:-1] + 1e-6).astype(int), 0, bin_count - 1)
+        last = np.clip(np.ceil(edges[1:] - 1e-6).astype(int), first + 1, bin_count)
+        widths = last - first
+        cells = np.repeat(first - np.concatenate(([0], np.cumsum(widths)[:-1])), widths) + np.arange(widths.sum())
+        np.maximum.at(line, cells, np.repeat(arr, widths))
+        if idx + 1 < len(rows) and rows[idx + 1][0] == number:
+            continue
+        got = np.isfinite(line)
+        np.maximum(peak_hold, line, out=peak_hold)
+        sums[got] += line[got]
+        hits += line >= occ_cutoff
+        counts += got
+        line.fill(-np.inf)
 
-    busiest_idx = int(np.argmax(occ_pct))
-    if float(occ_pct[busiest_idx]) == 0.0:
-        busiest_idx = int(np.argmax(peak_hold))
-    low_hz = center_hz - sample_rate_hz / 2.0
-    bin_hz = sample_rate_hz / float(bin_count)
+    # A gap in the sweep has no data: it is drawn at the bottom and never counted.
+    known = counts > 0
+    avg_bins = np.where(known, sums / np.maximum(counts, 1), NO_DATA_DB)
+    occ_pct = hits * 100.0 / np.maximum(counts, 1)
+    busiest_idx = int(np.lexsort((-np.arange(bin_count), peak_hold, occ_pct))[-1])
+    peak_hold = np.where(known, peak_hold, NO_DATA_DB)
     busiest_freq_hz = low_hz + busiest_idx * bin_hz
 
-    ev_list = [dataclasses.asdict(e) for e in det.events]
+    ev_list = [dataclasses.asdict(e) for e in events[-MAX_REPLAY_EVENTS:]]
     return {
         "version": 1,
         "frame_count": len(frames),
@@ -735,13 +774,13 @@ def replay_spectrum_frames(
         "sample_rate_hz": sample_rate_hz,
         "overall_floor_db": round(floor_db, 2),
         "occupancy_cutoff_db": round(occ_cutoff, 2),
-        "max_peak_db": round(float(np.max(peak_hold)), 2),
+        "max_peak_db": round(float(np.max(every)), 2),
         "busiest_bin_index": busiest_idx,
         "busiest_freq_hz": round(busiest_freq_hz, 1),
         "max_occupancy_pct": round(float(np.max(occ_pct)), 2),
         "peak_hold_db": [round(float(x), 2) for x in peak_hold],
         "avg_db": [round(float(x), 2) for x in avg_bins],
         "occupancy_pct": [round(float(x), 2) for x in occ_pct],
-        "anomaly_count": len(ev_list),
+        "anomaly_count": len(events),
         "anomalies": ev_list,
     }

@@ -16,12 +16,13 @@ import json
 import os
 from pathlib import Path
 import struct
-import tempfile
 import time
 import uuid
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+import kaeru_fs as kfs
 
 MAGIC = b"KNV1"
 VERSION = 1
@@ -31,6 +32,7 @@ SALT_LEN = 16
 NONCE_LEN = 12
 HEADER_LEN = 4 + 1 + 4 + SALT_LEN + NONCE_LEN  # 37 bytes
 KEY_LEN = 32
+MAX_NOTES_FILE_BYTES = 160 * 1024 * 1024
 DEFAULT_NOTES_DIR = Path("/mnt/ryu-shared/notes")
 DEFAULT_NOTES_FILE = DEFAULT_NOTES_DIR / "kaerunotes.knv"
 FALLBACK_NOTES_DIR = Path.home() / ".local/share/ryukaeru/notes"
@@ -80,6 +82,17 @@ BURN_PRESETS: list[tuple[str, int]] = [
 
 def _utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _utc_ms(iso: str) -> int:
+    """Epoch ms of an ``updated_utc`` text. Android writes only that one, so sync takes its time from there."""
+    try:
+        parsed = datetime.datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
+        return 0
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return int(parsed.timestamp() * 1000)
 
 
 def _new_id() -> str:
@@ -186,7 +199,7 @@ class NoteEntry:
             attachments=[Attachment.from_dict(a) for a in raw_att if isinstance(a, dict)],
             created_utc=str(data.get("created_utc") or _utc_now()),
             updated_utc=str(data.get("updated_utc") or _utc_now()),
-            updated_at=int(data.get("updatedAt") or 0),
+            updated_at=int(data.get("updatedAt") or 0) or _utc_ms(str(data.get("updated_utc") or "")),
             deleted=bool(data.get("deleted", False)),
             device_id=str(data.get("deviceId") or "linux"),
         )
@@ -261,6 +274,7 @@ class NotesVault:
 
     def add_or_update(self, note: NoteEntry) -> None:
         note.updated_utc = _utc_now()
+        note.updated_at = int(time.time() * 1000)  # what sync compares
         self.updated_utc = note.updated_utc
         for idx, existing in enumerate(self.notes):
             if existing.id == note.id:
@@ -384,8 +398,7 @@ def decrypt_notes(blob: bytes, passphrase: str, hmac_response: bytes | bytearray
     except InvalidTag as exc:
         raise ValueError("Wrong passphrase or tampered notes vault") from exc
     finally:
-        for i in range(len(key)):
-            key[i] = 0
+        kfs.zeroize_bytes(key)
     data = json.loads(plaintext.decode("utf-8"))
     if not isinstance(data, dict):
         raise ValueError("Malformed notes vault payload")
@@ -554,9 +567,6 @@ def save_notes_with_duress(
     hmac_response: bytes | bytearray | None = None,
 ) -> Path:
     dest = Path(path)
-    if dest.is_symlink():
-        raise ValueError(f"Refusing symlink notes vault path: {dest}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
     blob = encrypt_notes_with_duress(
         vault,
         passphrase,
@@ -566,27 +576,19 @@ def save_notes_with_duress(
         yubikey_header=yubikey_header,
         hmac_response=hmac_response,
     )
-    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(blob)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, 0o600)
-    except BaseException:
-        if tmp.exists():
-            shred_file(tmp)
-        raise
-    os.replace(tmp, dest)
-    return dest
+        return kfs.atomic_write_0600(dest, blob)
+    except kfs.FsError as exc:
+        raise ValueError(f"Refusing symlink or unsafe notes vault path: {dest}") from exc
 
 
 def load_notes_open(path: Path | str, passphrase: str, hmac_response: bytes | bytearray | None = None):
     p = Path(path)
-    if p.is_symlink():
-        raise ValueError(f"Refusing symlink notes vault path: {p}")
-    return decrypt_notes_open(p.read_bytes(), passphrase, hmac_response=hmac_response)
+    try:
+        raw = kfs.read_regular_bytes(p, MAX_NOTES_FILE_BYTES)
+    except kfs.FsError as exc:
+        raise ValueError(f"Refusing symlink or unsafe notes vault path: {p}") from exc
+    return decrypt_notes_open(raw, passphrase, hmac_response=hmac_response)
 
 
 def encrypt_notes_yubikey(
@@ -703,25 +705,20 @@ def shred_file(path: Path | str) -> bool:
 
 def save_notes_file(path: Path | str, vault: NotesVault, passphrase: str, iterations: int = DEFAULT_ITERATIONS) -> Path:
     dest = Path(path)
-    dest.parent.mkdir(parents=True, exist_ok=True)
     blob = encrypt_notes(vault, passphrase, iterations=iterations)
-    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(blob)
-            f.flush()
-            os.fsync(f.fileno())
-    except BaseException:
-        if tmp.exists():
-            shred_file(tmp)
-        raise
-    os.replace(tmp, dest)
-    return dest
+        return kfs.atomic_write_0600(dest, blob)
+    except kfs.FsError as exc:
+        raise ValueError(f"Refusing symlink or unsafe notes vault path: {dest}") from exc
 
 
 def load_notes_file(path: Path | str, passphrase: str) -> NotesVault:
-    return decrypt_notes(Path(path).read_bytes(), passphrase)
+    p = Path(path)
+    try:
+        raw = kfs.read_regular_bytes(p, MAX_NOTES_FILE_BYTES)
+    except kfs.FsError as exc:
+        raise ValueError(f"Refusing symlink or unsafe notes vault path: {p}") from exc
+    return decrypt_notes(raw, passphrase)
 
 
 def format_remaining(seconds: int) -> str:
@@ -768,26 +765,13 @@ def sweep_burn_notes_file(
 
     Preserves dual-slot KNV2 sibling slots untouched. Never returns purged titles or bodies.
     """
-    import stat
-
     p = Path(path)
     if p.is_symlink() or p.parent.is_symlink():
         raise ValueError(f"Refusing symlink notes vault path: {p}")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(p, flags)
-    except OSError as exc:
-        raise ValueError(f"Refusing unsafe or unreadable notes vault path: {p}") from exc
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"Notes vault path is not a regular file: {p}")
-        with os.fdopen(fd, "rb") as f:
-            fd = -1
-            raw = f.read()
-    finally:
-        if fd >= 0:
-            os.close(fd)
+        raw = kfs.read_regular_bytes(p, MAX_NOTES_FILE_BYTES)
+    except kfs.FsError as exc:
+        raise ValueError(f"Refusing unsafe or symlink notes vault path: {p}") from exc
 
     opened = decrypt_notes_open(raw, passphrase, hmac_response=hmac_response)
     summary = sweep_expired_burn_notes(opened.vault, now_epoch=now_epoch)
@@ -821,18 +805,9 @@ def sweep_burn_notes_file(
             iters = int(iterations if iterations is not None else orig_iters)
             updated_blob = encrypt_notes(opened.vault, passphrase, iterations=iters)
 
-        tfd, tmp_name = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".tmp")
-        tmp = Path(tmp_name)
         try:
-            with os.fdopen(tfd, "wb") as f:
-                f.write(updated_blob)
-                f.flush()
-                os.fsync(f.fileno())
-            os.chmod(tmp, 0o600)
-        except BaseException:
-            if tmp.exists():
-                shred_file(tmp)
-            raise
-        os.replace(tmp, p)
+            kfs.atomic_write_0600(p, updated_blob)
+        except kfs.FsError as exc:
+            raise ValueError(f"Refusing symlink or unsafe notes vault path: {p}") from exc
         summary["saved"] = True
     return summary

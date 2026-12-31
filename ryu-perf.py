@@ -67,6 +67,12 @@ def compare_baselines(
     max_p99_delta_ms: int = 10,
 ) -> list[dict]:
     """Return a list of regression dicts where current metrics exceed baseline thresholds."""
+    if not baseline or not current:
+        raise ValueError("No packages to compare")
+    for pkg in baseline.keys() | current.keys():
+        for group in (baseline, current):
+            if pkg not in group or group[pkg].get("total_frames", 1) <= 0:
+                raise ValueError(f"{pkg}: missing or empty frame sample")
     regressions = []
     for pkg, cur in sorted(current.items()):
         base = baseline.get(pkg)
@@ -210,7 +216,7 @@ def format_markdown(
         lines.append("## Regressions")
         lines.append("")
         for r in regs:
-            lines.append(f"- `{r['package']}` **{r['metric']}**: `{r['baseline']}` -> `{r['current']}` (delta `+{r['delta']}`)")
+            lines.append(f"- `{r['package']}` **{r['metric']}**: `{r['baseline']}` -> `{r['current']}` (delta `{r['delta']:+}`)")
     elif baseline is not None:
         lines.append("**Verdict:** PASS (no regressions above thresholds)")
     return "\n".join(lines) + "\n"
@@ -243,6 +249,8 @@ def main(argv=None) -> int:
         cur_loaded = json.loads(args.compare[1].read_text(encoding="utf-8"))
         base_pkgs = base_loaded.get("packages", base_loaded)
         results = cur_loaded.get("packages", cur_loaded)
+        if not base_pkgs:
+            parser.error(f"{args.compare[0]} has no packages to compare with")
     elif args.offline_parse is not None:
         results = collect_offline(args.offline_parse, packages)
     else:
@@ -250,14 +258,18 @@ def main(argv=None) -> int:
         if args.perfetto:
             capture_perfetto(args.perfetto, args.perfetto_out, args.serial)
 
-    if args.save_baseline is not None:
-        write_json_atomic(args.save_baseline, {"packages": results})
+    if not results or any(m.get("total_frames", 0) <= 0 for m in results.values()):
+        parser.error("No rendered frames for one or more packages. Exercise the apps and retry.")
 
     regressions: list[dict] = []
     if base_pkgs is None and args.baseline is not None:
         loaded = json.loads(args.baseline.read_text(encoding="utf-8"))
         base_pkgs = loaded.get("packages", loaded)
     if base_pkgs is not None:
+        if not base_pkgs or base_pkgs.keys() != results.keys() or any(
+            m.get("total_frames", 0) <= 0 for m in base_pkgs.values()
+        ):
+            parser.error("Baseline has missing packages or empty frame samples")
         regressions = compare_baselines(
             results, base_pkgs,
             max_jank_delta_pct=args.max_jank_delta,
@@ -265,6 +277,8 @@ def main(argv=None) -> int:
             max_p99_delta_ms=args.max_p99_delta,
         )
 
+    if args.save_baseline is not None:
+        write_json_atomic(args.save_baseline, {"packages": results})
     if args.report_md is not None:
         md = format_markdown(results, base_pkgs, regressions)
         if args.report_md == "-":
@@ -280,7 +294,7 @@ def main(argv=None) -> int:
         if regressions:
             print("\nREGRESSIONS:")
             for r in regressions:
-                print(f"  {r['package']} {r['metric']}: {r['baseline']} -> {r['current']} (delta +{r['delta']})")
+                print(f"  {r['package']} {r['metric']}: {r['baseline']} -> {r['current']} (delta {r['delta']:+})")
 
     if (args.fail_on_regression or args.compare is not None) and regressions:
         return 1

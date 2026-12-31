@@ -2,15 +2,18 @@
 SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 SPDX-License-Identifier: GPL-3.0-only
 -->
-# RyuKaeruOS Waves 3–8 Add-ons Reference
+# RyuKaeruOS Waves 3–12 Add-ons Reference
 
-Operator reference for the cross-OS security, air-gap, tactical field, recovery, USB field-kit, and UI features landed across:
+Operator reference for the cross-OS security, air-gap, tactical field, recovery, USB field-kit, UI, and shared-library consolidation features landed across:
 - **Wave 3**: `FB bf06d6d`, `FP 0b9a02d`
 - **Wave 4**: `FB 9b3448f`, `FP 0d935a5`
 - **Wave 5–6**: `FB 816464a` / `57d0d6b`, `FP 032ce6b` / `3464c82`
 - **Audit fixes**: `FB 596aebe`, `FP 49c627e` / `454993c`
 - **Wave 7**: `FB ee3a7f0`, `FP 64a545f`
 - **Wave 8**: `FB 22f0cb8`, `FP d52cee1`
+- **Wave 10**: `FB b2edec7`, `FP f08fc11`
+- **Wave 11**: `FB 4876c84`, `FP 27182a0`
+- **Wave 12**: final consolidation, cross-OS parity vectors, and calm GTK4/shell cleanup
 
 ## 1. Linux Kaeru App Suite (16 Apps)
 
@@ -153,7 +156,27 @@ Under `FP/recovery/ryu/` (strictly never mounting/reading `/data` or starting Ke
 ### 9.4 Unified Verification
 - `FB/tests/test_cross_os_interop.py`: 10/10 cross-OS compatibility tests pinning `KPV2`/`KNV2`, `KSS1`, `KQR1`/`KQA1`, `.kcase` (+ live `kotlinc`), `ryu-shared.sh` HMAC clip & backup, live Python -> C++20 `ryu-field-kit-v1` single & FAT32-split installs, `KaeruVoice` WAV redaction & receipt, `KaeruDolphy` signal fingerprints & DuckyScript, `KaeruFiles` triage & wipe receipt, `KaeruPrivacyAudit` `KPA1` `.kcase`, and `slotb-crypt` `KSS1`.
 
-## 10. Known Notes / Next Steps
+## 10. Waves 10–12 Additions & Consolidation
+
+### 10.1 Cross-OS Security & Recovery Additions
+- **USB Vault Backup / Restore & Field Kit Verifier**: `kaeru-usb-backup.sh` (`FP/security-modes/`) and `discover_usb_field_kits` / `verify_usb_field_kit` in `kaeru_control_core.py` + `bin/kaeru-control` (plus `triage_directory` / `export_triage_kcase` in `kaeru_files_core.py` and `bin/kaeru-files`).
+- **AVB Rollback Guard**: `FP/recovery/ryu/rollback_guard.{h,cpp}` checks anti-rollback invariants before flashing/updating boot images in Ryu Recovery.
+- **`KCV1` PNG Cover Carrier**: `kaeru_drop_core.py` + `FP/apps/KaeruDrop/core/.../CoverCarrier.kt` embed AES-256-GCM payloads inside a CRC-verified `kaEr` PNG chunk strictly before `IEND` (`36 B` header AAD: `KCV1 | iter | salt(16) | nonce(12)`), rejecting duplicate chunks, trailing garbage, and traversal filenames.
+- **`VaultHealthAudit` & `KOTP1` Encrypted TOTP Ring**: `kaeru_pass_core.py` + `FP/apps/KaeruPass/core/.../{VaultHealthAudit,TotpRingCodec}.kt` score vault reuse/weak-entropy/staleness/missing-TOTP via per-audit ephemeral HMAC-SHA256 (zero plaintext leaks) and export/import `KOTP1\x00` containers (`38 B` header AAD, atomic `0600`). Hidden during duress sessions.
+- **Deterministic `BurnSweep`**: `sweep_expired_burn_notes` / `sweep_burn_notes_file` (`kaeru_notes_core.py`, `bin/kaeru-notes`, `NotesVault.kt`) purge expired burn notes while preserving dual-slot `KNV2` sibling slots and never returning purged titles or bodies.
+- **`IocCorrelator`**: `kaeru_osint_core.py` + `FP/apps/KaeruOSINT/src/org/froggerpro/osint/IocCorrelator.kt` extract, refang, correlate, and emit byte-for-byte canonical defanged JSON and Markdown overlap reports across cases.
+
+### 10.2 Shared-Library Consolidation & Calm UX
+- **Android `KaeruCommon`**: centralized `KaeruCaseBundle.kt`, `KaeruQrStream.kt`, and `KaeruDuressEnvelope.kt`, eliminating duplicated codecs across `KaeruPass`, `KaeruNotes`, `KaeruPrivacyAudit`, `KaeruQR`, `KaeruDrop`, `KaeruDolphy`, `KaeruOSINT`, `KaeruRecon`, `KaeruSDR`, `KaeruCamera`, and `KaeruVoice` (-1,074 net LOC in `FP 27182a0`).
+- **Linux `kaeru_fs.py`**: zero-dep shared helper (`read_regular_bytes`, `atomic_write_0600`, `safe_rel_path`, `zeroize_bytes`) adopted across all Linux Kaeru cores (completing with `kaeru_casebook.py`, `kaeru_pass_core.py`, and `kaeru_notes_core.py` in Wave 12).
+- **Android POSIX `kaeru-shell-lib.sh`**: zero-dep `sh`/`mksh` + `sha256sum` safe-file helper sourced by `kaeru-usb-linux.sh`, `kaeru-usb-backup.sh`, and `kaeru-panic.sh`.
+- **Recovery `ryu_common.h`**: header-only deduplication across 9 C++ files plus `ToolsPage()` grouped into 4 sub-menus (`Install & Flash`, `Backups & Verify`, `Files & USB`, `System & Settings`).
+- **Calm UI declutter**: secondary/advanced panels folded into `Gtk.Expander(..., expanded=False)` in Linux GTK4 apps, `AddonAccordionGroup` in `RyuHeart`, and `<details>` CLI drawers in `reapingonline.org` (`site/index.html`, `site/downloads.html`).
+
+### 10.3 Cross-OS Interop Suite (`18/18`)
+- `FB/tests/test_cross_os_interop.py` expands from 10 to **18** cross-OS tests, adding `CertInspector` DER X.509, `KaeruVoice` PII auto-redaction, live `kaeru-usb-linux.sh` list/verify/dry-run, `KOTP1` exact SHA-256, `VaultHealthAudit` parity, `BurnSweep` no-leak parity, `KCV1` PNG Cover Carrier exact SHA-256 (`6509dde3...`), and `IocCorrelator` canonical defanged JSON parity.
+
+## 11. Known Notes / Next Steps
 
 - Run a Soong build of `KaeruDrop` to refresh its `classpath.rsp` with the newly added `Aperture_com.google.zxing_core` dependency (verified compiling cleanly when supplied from `KaeruQR`'s `classpath.rsp`).
 - On-device validation is pending for Ryu Recovery Stage 2/2.5 target screens, `kaeru-usb-linux.sh` live flashing on hardware, and Wave 3–8 Android/Linux UI flows (all host unit tests, ASan/UBSan C++ suites, sequential `typecheck-app.sh`, `offline-tests.sh`, and cross-OS vector tests pass).

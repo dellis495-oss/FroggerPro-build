@@ -514,7 +514,7 @@ def save_session(reassembler: StreamReassembler, path: str | Path) -> Path:
         raise QrStreamError("Session state exceeds maximum size")
     try:
         return kfs.atomic_write_0600(path, payload, refuse_symlink_parents=True)
-    except kfs.FsError as exc:
+    except (kfs.FsError, OSError) as exc:
         raise QrStreamError(str(exc)) from exc
 
 
@@ -524,7 +524,7 @@ def load_session_json(json_text: str) -> StreamReassembler:
         raise QrStreamError("Session JSON size out of bounds")
     try:
         doc = json.loads(json_text)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise QrStreamError("Malformed KQR1 session JSON") from exc
     if not isinstance(doc, dict) or doc.get("version") != 1:
         raise QrStreamError("Unsupported KQR1 session version")

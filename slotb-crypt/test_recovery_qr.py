@@ -58,6 +58,23 @@ class RecoveryQrTest(unittest.TestCase):
         self.assertIn("sensitive=true", ver.stdout)
         self.assertIn("target=ryu-root", ver.stdout)
 
+    def test_errors_never_show_the_key(self):
+        uri = recovery_qr.encode_recovery_uri("ryu-root", 1, bytes(range(32)))
+        key = uri.split("key=")[1].split("&")[0]
+        damaged = (uri.replace("key=", ""), uri.replace("key=", "key"), uri.replace("&key=", "&slot2="),
+                   uri.replace("target=ryu-root", "target=" + key), uri.replace("slot=1", "slot=" + key),
+                   uri.replace("slot=1", "slot=" + "9" * 5000), uri.replace("v1?", "[v1?"), f"&{key}&&" + uri)
+        for bad in damaged:
+            with self.subTest(bad=bad[:60]):
+                for command in (["verify"], ["split", "--threshold", "2", "--total", "3"]):
+                    out = subprocess.run([sys.executable, str(HERE / "recovery_qr.py"), *command],
+                                         input=bad, text=True, capture_output=True)
+                    self.assertEqual(out.returncode, 1)
+                    self.assertNotIn(key, out.stdout + out.stderr)
+                    self.assertNotIn("Traceback", out.stderr)
+                with self.assertRaises(recovery_qr.RecoveryQrError):
+                    recovery_qr.parse_recovery_uri(bad)
+
     def test_split_and_reconstruct_shamir(self):
         key = bytes(range(10, 42))
         uri = recovery_qr.encode_recovery_uri("ryu-shared", 4, key)

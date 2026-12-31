@@ -6,15 +6,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Ryū KaeruOS™ — Hardened Android 17 &amp; Linux for Nothing Phone (4a) Pro | reapingonline.org</title>
-  <meta name="description" content="Ryū KaeruOS is a hardened Android 17 security OS with dual-boot Linux (Ryu Arch, Kali NetHunter Pro, Debian 13), Ryu Recovery, and the cross-OS Kaeru Suite for Nothing Phone (4a) Pro (FroggerPro).">
+  <meta name="description" content="Ryū KaeruOS is a hardened Android 17 security OS with dual-boot Linux (Ryu Arch or Kali NetHunter Pro), Ryu Recovery, and the Kaeru Suite for Nothing Phone (4a) Pro (FroggerPro).">
   <meta property="og:title" content="Ryū KaeruOS™ — Hardened Android 17 &amp; Linux | reapingonline.org">
-  <meta property="og:description" content="Dual-boot Android 17 + encrypted Linux, field USB recovery kit, in-Android Linux switcher, and the 16-app Linux / 17-app Android Kaeru Suite by Steady Reaping Inc (ReapinOnline).">
+  <meta property="og:description" content="Dual-boot Android 17 + encrypted Linux, our own recovery, and 17 standalone Kaeru Suite apps by Steady Reaping Inc (ReapinOnline).">
   <meta property="og:image" content="https://reapingonline.org/assets/ryu-rain-wide.jpg">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="canonical" href="https://reapingonline.org/">
   <link rel="icon" type="image/png" href="/assets/kaeru-emblem-512.png">
-  <link rel="stylesheet" href="/assets/style.css?v=20261230b">
-  <script src="/assets/site.js" defer></script>
+  <link rel="stylesheet" href="/assets/style.css?v=20261231">
+  <script src="/assets/site.js?v=20261231" defer></script>
 </head>
 <body>
   <header>
@@ -45,12 +45,13 @@
           <h1>Hardened Android.<br><span class="hero-accent">Encrypted Linux.</span><br>One Phone.</h1>
           <p class="lead">
             Ryū KaeruOS pairs a hardened LineageOS 24 (Android 17) Slot A ROM with an
-            encrypted Slot B Linux system (Ryu Arch, Kali NetHunter Pro, or Debian 13),
-            our own Ryu Recovery, and the cross-OS Kaeru Suite for Nothing Phone (4a) Pro.
+            encrypted Slot B Linux system (Ryu Arch or Kali NetHunter Pro),
+            our own Ryu Recovery, and the Kaeru Suite. The ROM and Linux are for the
+            Nothing Phone (4a) Pro only.
           </p>
           <div class="actions">
             <a class="btn btn-primary" href="/downloads">Downloads &amp; Verify</a>
-            <a class="btn" href="#field-usb">Field USB Kit</a>
+            <a class="btn" href="#known-problems">Known Problems</a>
             <a class="btn" href="#suite">Explore Suite</a>
           </div>
           <div class="badges">
@@ -73,7 +74,7 @@
 
       <div class="stat-strip">
         <div class="stat">
-          <span class="stat-val">16</span>
+          <span class="stat-val">14</span>
           <span class="stat-lbl">Linux GTK 4 Kaeru apps</span>
         </div>
         <div class="stat">
@@ -81,8 +82,8 @@
           <span class="stat-lbl">Android standalone APKs</span>
         </div>
         <div class="stat">
-          <span class="stat-val">3</span>
-          <span class="stat-lbl">Slot B Linux targets</span>
+          <span class="stat-val">2</span>
+          <span class="stat-lbl">Linux systems to download</span>
         </div>
         <div class="stat">
           <span class="stat-val">0</span>
@@ -109,7 +110,7 @@
           <span class="flow-arrow" aria-hidden="true">&#8644;</span>
           <div class="flow-node flow-node-cyan">
             <strong>Ryu Recovery</strong>
-            <span>Stage 1–3 · No user data mount</span>
+            <span>No user data mount</span>
           </div>
           <span class="flow-arrow" aria-hidden="true">&#8644;</span>
           <div class="flow-node flow-node-crimson">
@@ -120,11 +121,11 @@
         <div class="flow-paths">
           <div class="flow-path">
             <span class="flow-step">1</span>
-            <div><strong>Path A — Recovery Field USB Install:</strong> Plug in a FAT32-safe <code>ryu-field-kit-v1</code> stick, boot Ryu Recovery, verify every SHA-256, and install or repair Linux or Android after any wipe.</div>
+            <div><strong>Next version, Path A — Recovery Field USB Install:</strong> Plug in a <code>ryu-field-kit-v1</code> stick, boot Ryu Recovery, verify every SHA-256, and install or repair Linux or Android after any wipe.</div>
           </div>
           <div class="flow-path">
             <span class="flow-step flow-step-crimson">2</span>
-            <div><strong>Path B — Change Linux Inside Android:</strong> Open <strong>RyuHeart</strong> in Slot A, scan the same USB kit via <code>kaeru-usb-linux.sh</code> + <code>ryu-sparse-write</code>, run dry-run preflight, and rewrite Slot B with read-back verification.</div>
+            <div><strong>Next version, Path B — Change Linux Inside Android:</strong> Open <strong>RyuHeart</strong> in Slot A, scan the same USB kit via <code>kaeru-usb-linux.sh</code> + <code>ryu-sparse-write</code>, run dry-run preflight, and rewrite Slot B with read-back verification.</div>
           </div>
         </div>
       </div>
@@ -132,7 +133,7 @@
       <div class="tab-bar" role="tablist" aria-label="Operating system layers">
         <button class="tab-btn is-active" type="button" role="tab" aria-selected="true" data-tab-btn="android">Android 17 (Slot A)</button>
         <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab-btn="linux">Slot B Linux</button>
-        <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab-btn="recovery">Ryu Recovery (Stage 1–3)</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab-btn="recovery">Ryu Recovery</button>
       </div>
 
       <div class="tab-panel" role="tabpanel" data-tab-panel="android">
@@ -153,8 +154,12 @@
             <p>
               Hardware side-key posture daemon (<code>Ops</code> / <code>Hardened</code> / <code>Dark</code>),
               23-signal Intrusion Detection, <code>kaeru-doctor</code> boot digest checks, ConfigFS USB
-              gadget switching, YubiKey enrollment, ephemeral clipboard &amp; encrypted vault backup bridges,
-              and 4 isolated Linux chroots inside Android.
+              gadget switching, and 4 isolated Linux chroots inside Android.
+            </p>
+            <p>
+              <strong>Two controls erase the whole phone by design:</strong> holding the side key for 4 seconds
+              (or 5 quick presses), and the lock-screen Duress PIN in its default setting. Neither can be undone.
+              Read the <a href="#known-problems">known problems</a> before you rely on them.
             </p>
           </div>
         </div>
@@ -165,15 +170,15 @@
           <div class="card card-accent span-4">
             <span class="pill pill-ok">Plasma Mobile</span>
             <h3>Ryu Arch</h3>
-            <p>Arch Linux ARM64 with custom cyan-mint theme, RyuHeart quick settings, and all 16 GTK 4 Kaeru apps.</p>
+            <p>Arch Linux ARM64 with custom cyan-mint theme, RyuHeart quick settings, and the GTK 4 Kaeru apps.</p>
           </div>
           <div class="card card-accent span-4">
             <span class="pill pill-ok">Phosh</span>
             <h3>Kali NetHunter Pro</h3>
-            <p>Kali Rolling ARM64 with full NetHunter tooling on the 55 GiB <code>ryu_linux</code> layout and all 16 Kaeru apps.</p>
+            <p>Kali Rolling ARM64 with the basic NetHunter tools on the 55 GiB <code>ryu_linux</code> layout, and the Kaeru apps. More tools with <code>apt</code>.</p>
           </div>
           <div class="card span-4">
-            <span class="pill pill-blue">Minimal Base</span>
+            <span class="pill pill-warn">Source only · No download</span>
             <h3>Debian 13 (Phosh)</h3>
             <p>Clean Debian base image with FroggerPro hardware bring-up and <code>ryu-control</code>.</p>
           </div>
@@ -183,7 +188,7 @@
       <div class="tab-panel" role="tabpanel" data-tab-panel="recovery" hidden>
         <div class="bento">
           <div class="card card-accent span-6">
-            <span class="pill pill-ok">Stage 1–3 · Ready</span>
+            <span class="pill pill-ok">Since 1.0.10</span>
             <h3>Built on LineageOS Recovery</h3>
             <p>
               Ryu Recovery replaces the previous recovery on top of LineageOS recovery. It never mounts
@@ -192,7 +197,7 @@
             </p>
           </div>
           <div class="card span-6">
-            <span class="pill pill-warn">Safety Guards</span>
+            <span class="pill pill-warn">Next version · Not phone tested</span>
             <h3>Pre-Flash Integrity Gate &amp; USB Tools</h3>
             <p>
               Allowlisted single-image flash (<code>boot</code>, <code>init_boot</code>, <code>vendor_boot</code>,
@@ -215,15 +220,22 @@
         </p>
       </div>
 
+      <div class="callout">
+        <strong>Not in any download yet.</strong>
+        <p>Everything in this section is in the source for the next version. It passes tests on a PC with fake
+          partitions, but it has not been tested on a phone.</p>
+      </div>
+
       <div class="bento">
         <div class="card card-accent span-8">
-          <span class="pill pill-ok">ryu-field-kit-v1</span>
-          <h3>One Verified Kit, FAT32-Safe</h3>
+          <span class="pill pill-warn">Next version</span>
+          <h3>One Kit for Recovery and RyuHeart</h3>
           <p>
             <code>make-field-usb-kit.py</code> (or <code>./ryukaeru.sh field-usb-kit</code>) bundles allowlisted
             Linux boot images, Android repair images or OTA zip, canonical <code>manifest.json</code>, and
-            <code>SHA256SUMS</code>. Large <code>ryu_linux.simg</code> files split into FAT32-safe
-            <code>.part00</code> / <code>.part01</code> chunks verified before a single byte is written.
+            <code>SHA256SUMS</code>. Large <code>ryu_linux.simg</code> files split into
+            <code>.part00</code> / <code>.part01</code> chunks that fit on FAT32. The Android OTA zip is larger
+            than 4 GiB, so a kit with it needs an exFAT drive.
           </p>
           <details>
             <summary>Show Field USB Kit builder command</summary>
@@ -242,7 +254,7 @@
         </div>
 
         <div class="card span-4">
-          <span class="pill pill-crimson">Slot Safe</span>
+          <span class="pill pill-warn">Next version</span>
           <h3>Change Linux from Android</h3>
           <p>
             In <strong>RyuHeart</strong>, <code>kaeru-usb-linux.sh</code> + zero-dep C++20
@@ -250,7 +262,7 @@
             confirm Slot B is unmounted, and write <code>ryu_linux</code> with read-back verification.
           </p>
           <div class="actions mt-md">
-            <a class="btn btn-primary" href="/downloads#field-usb-kit">USB Kit Guide</a>
+            <a class="btn btn-primary" href="/downloads#field-kit">USB Kit Guide</a>
           </div>
         </div>
       </div>
@@ -258,12 +270,11 @@
 
     <section id="suite" class="reveal" data-filter-group>
       <div class="section-head">
-        <span class="section-kicker">Cross-OS App Suite · Out of Testing &amp; Functional</span>
+        <span class="section-kicker">Android and Linux Apps</span>
         <h2>The Kaeru Suite</h2>
         <p class="lead">
-          16 native GTK 4 / libadwaita apps on Linux and 17 standalone Android apps sharing wire-compatible
-          encrypted formats (<code>KPV2</code>, <code>KNV2</code>, <code>KSS1</code>, <code>KQR1</code>,
-          <code>KQA1</code>, <code>KPA1</code>, <code>.kcase</code>).
+          17 standalone Android apps, and 14 native GTK 4 / libadwaita apps in our Linux systems.
+          <strong>Next version</strong> marks what is in the source but not in a download, and not phone tested.
         </p>
       </div>
 
@@ -275,99 +286,117 @@
           <button class="chip" type="button" data-filter-btn="forensics">Forensics &amp; Media</button>
           <button class="chip" type="button" data-filter-btn="system">System &amp; Hub</button>
         </div>
-        <input class="search-input" type="search" placeholder="Search apps or formats (e.g. X.509, KSS1)…" aria-label="Search Kaeru Suite apps" data-filter-search>
+        <input class="search-input" type="search" placeholder="Search apps (e.g. notes, Wi-Fi)…" aria-label="Search Kaeru Suite apps" data-filter-search>
       </div>
 
       <div class="suite-grid">
         <article class="suite-card" data-filter-item="security">
-          <div class="suite-head"><h3>Kaeru Pass</h3><div class="suite-badges"><span class="pill pill-ok">Cross-OS</span></div></div>
-          <p>KPV1/KPV2 encrypted vault, TOTP ring, SSH inspector, YubiKey composite bind, duress decoy slot, and Shamir <code>KSS1</code> split/combine.</p>
-          <span class="suite-meta">KPV2 · KSS1 · YubiKey</span>
+          <div class="suite-head"><h3>Kaeru Pass</h3><div class="suite-badges"><span class="pill pill-blue">Android</span><span class="pill pill-ok">Linux</span></div></div>
+          <p>Encrypted password vault and login codes (TOTP). The clipboard clears itself.</p>
+          <p class="text-muted"><strong>Next version:</strong> decoy vault, a recovery secret split into parts (<code>KSS1</code>), YubiKey unlock on Linux.</p>
+          <span class="suite-meta">Passwords · TOTP</span>
         </article>
         <article class="suite-card" data-filter-item="security">
-          <div class="suite-head"><h3>Kaeru Notes</h3><div class="suite-badges"><span class="pill pill-ok">Cross-OS</span></div></div>
-          <p>KNV1/KNV2 Markdown field notebook, timed Burn Notes, YubiKey bind, duress decoy slot, <code>ryu_shared</code> sync, and clipboard bridge.</p>
-          <span class="suite-meta">KNV2 · Burn Notes</span>
+          <div class="suite-head"><h3>Kaeru Notes</h3><div class="suite-badges"><span class="pill pill-blue">Android</span><span class="pill pill-ok">Linux</span></div></div>
+          <p>Encrypted Markdown notes, templates, and notes that delete themselves.</p>
+          <p class="text-muted"><strong>Next version:</strong> decoy vault, and sync through the shared Linux and Android partition.</p>
+          <span class="suite-meta">Notes · Burn timers</span>
         </article>
         <article class="suite-card" data-filter-item="security">
-          <div class="suite-head"><h3>Kaeru Net</h3><div class="suite-badges"><span class="pill pill-ok">Cross-OS</span></div></div>
-          <p>Profiles (<code>Normal</code>/<code>Stealth</code>/<code>Tor-Strict</code>/<code>Airgap-Hardened</code>), WireGuard validator, killswitch rules, PCAP leak audit, and DER X.509 inspector.</p>
-          <span class="suite-meta">OpSec · PCAP · X.509</span>
+          <div class="suite-head"><h3>Kaeru Net</h3><div class="suite-badges"><span class="pill pill-blue">Android</span><span class="pill pill-ok">Linux</span></div></div>
+          <p>Live connections, firewall view and an offline tracker inspector.</p>
+          <p class="text-muted"><strong>Next version:</strong> VPN and Tor firewall profiles, a leak check for saved network captures (PCAP), and a certificate inspector.</p>
+          <span class="suite-meta">Connections · Firewall</span>
         </article>
         <article class="suite-card" data-filter-item="security">
-          <div class="suite-head"><h3>Kaeru Drop</h3><div class="suite-badges"><span class="pill pill-ok">Cross-OS</span></div></div>
-          <p>Offline LAN encrypted transfer plus air-gapped <code>KQR1</code> animated QR &amp; <code>KQA1</code> multi-file archive send/receive.</p>
-          <span class="suite-meta">KQR1 · KQA1</span>
+          <div class="suite-head"><h3>Kaeru Drop</h3><div class="suite-badges"><span class="pill pill-blue">Android</span><span class="pill pill-ok">Linux</span></div></div>
+          <p>Encrypted file sending between your devices on the same network, with no cloud.</p>
+          <p class="text-muted"><strong>Next version:</strong> file sending by moving QR codes (<code>KQR1</code>, <code>KQA1</code>).</p>
+          <span class="suite-meta">LAN · No cloud</span>
         </article>
         <article class="suite-card" data-filter-item="security">
-          <div class="suite-head"><h3>Kaeru QR</h3><div class="suite-badges"><span class="pill pill-ok">Cross-OS</span></div></div>
-          <p>Zero-network QR scanner/maker with <code>ryu-luks-recovery://v1</code> redaction, no-history secret guard, and resumable <code>KQR1</code> sessions.</p>
-          <span class="suite-meta">Air-Gap · No-History</span>
+          <div class="suite-head"><h3>Kaeru QR</h3><div class="suite-badges"><span class="pill pill-blue">Android</span><span class="pill pill-ok">Linux</span></div></div>
+          <p>Scans and makes QR codes offline, and checks a code before you open it.</p>
+          <p class="text-muted"><strong>Next version:</strong> receives files as moving QR codes and can continue after a break.</p>
+          <span class="suite-meta">Offline</span>
         </article>
         <article class="suite-card" data-filter-item="security">
-          <div class="suite-head"><h3>Kaeru PrivacyAudit</h3><div class="suite-badges"><span class="pill pill-ok">Cross-OS</span></div></div>
-          <p>App Ops &amp; tracker blocker, <code>KPA1</code> posture baseline snapshots, hardening scorecard (0–100), drift alerts, and <code>.kcase</code> export.</p>
-          <span class="suite-meta">KPA1 · .kcase</span>
+          <div class="suite-head"><h3>Kaeru PrivacyAudit</h3><div class="suite-badges"><span class="pill pill-blue">Android</span><span class="pill pill-ok">Linux</span></div></div>
+          <p>Privacy check, link and text cleaner, password tools. On Android also a tracker scanner and app control.</p>
+          <p class="text-muted"><strong>Next version:</strong> saved snapshots of the phone’s settings, with alerts when something changes.</p>
+          <span class="suite-meta">Privacy check</span>
         </article>
         <article class="suite-card" data-filter-item="radio">
-          <div class="suite-head"><h3>Kaeru Recon</h3><div class="suite-badges"><span class="pill pill-ok">Cross-OS</span></div></div>
-          <p>Wi-Fi/BLE baseline diff, Evil Twin &amp; persistent tracker watch, correlated UTC incident timeline, and <code>.kcase</code> export.</p>
-          <span class="suite-meta">Timeline · .kcase</span>
+          <div class="suite-head"><h3>Kaeru Recon</h3><div class="suite-badges"><span class="pill pill-blue">Android</span><span class="pill pill-ok">Linux</span></div></div>
+          <p>Wi-Fi and Bluetooth scans, tracker watch, and a comparison with an earlier scan of the same place.</p>
+          <p class="text-muted"><strong>Next version:</strong> Evil Twin watch and an incident timeline.</p>
+          <span class="suite-meta">Wi-Fi · BLE</span>
         </article>
         <article class="suite-card" data-filter-item="radio">
-          <div class="suite-head"><h3>Kaeru SDR</h3><div class="suite-badges"><span class="pill pill-ok">Cross-OS</span></div></div>
-          <p>ISM/sub-GHz/aviation/emergency presets, RF burst anomaly detector, offline spectrum replay with peak-hold/occupancy, and <code>.kcase</code> export.</p>
-          <span class="suite-meta">RTL-SDR · Replay</span>
+          <div class="suite-head"><h3>Kaeru SDR</h3><div class="suite-badges"><span class="pill pill-blue">Android</span><span class="pill pill-ok">Linux</span></div></div>
+          <p>Radio spectrum and waterfall from an RTL-SDR stick, with a demo signal when none is connected.</p>
+          <p class="text-muted"><strong>Next version:</strong> burst detector and replay of saved captures.</p>
+          <span class="suite-meta">RTL-SDR</span>
         </article>
         <article class="suite-card" data-filter-item="radio">
-          <div class="suite-head"><h3>Kaeru Dolphy</h3><div class="suite-badges"><span class="pill pill-ok">Cross-OS</span></div></div>
-          <p>Flipper/sub-GHz/IR/NFC/RFID offline signal parser, weak-key audit, capture diff, static DuckyScript risk scanner, and <code>.kcase</code> export.</p>
-          <span class="suite-meta">Signal Audit · DuckyScript</span>
+          <div class="suite-head"><h3>Kaeru Dolphy</h3><div class="suite-badges"><span class="pill pill-blue">Android</span><span class="pill pill-ok">Linux</span></div></div>
+          <p>Flipper Zero companion for Sub-GHz, IR, NFC and DuckyScript files.</p>
+          <p class="text-muted"><strong>Next version:</strong> offline check of saved signals, weak NFC keys and risky DuckyScript commands.</p>
+          <span class="suite-meta">Flipper Zero</span>
         </article>
         <article class="suite-card" data-filter-item="radio">
-          <div class="suite-head"><h3>Kaeru Glyph</h3><div class="suite-badges"><span class="pill pill-ok">Cross-OS</span></div></div>
-          <p>Back LED matrix editor and tactical alert cues (<code>EVIL_TWIN</code>, <code>BLE_TRACKER</code>, <code>RF_ANOMALY</code>, <code>DURESS_COVERT</code>, <code>KILLSWITCH_TRIP</code>).</p>
-          <span class="suite-meta">Hardware Matrix</span>
+          <div class="suite-head"><h3>Kaeru Glyph</h3><div class="suite-badges"><span class="pill pill-blue">Android</span><span class="pill pill-ok">Linux</span></div></div>
+          <p>Draw patterns for the lights on the back. The Android app is part of the ROM.</p>
+          <p class="text-muted"><strong>Next version:</strong> light signals for alerts from the other Kaeru apps.</p>
+          <span class="suite-meta">Back lights</span>
         </article>
         <article class="suite-card" data-filter-item="forensics">
-          <div class="suite-head"><h3>Kaeru Camera</h3><div class="suite-badges"><span class="pill pill-ok">Cross-OS</span></div></div>
-          <p>Multi-lens capture with Forensic Mode SHA-256 custody receipt, HMAC seal, lossless EXIF/GPS scrub, privacy diff, and <code>.kcase</code> export.</p>
-          <span class="suite-meta">Custody · .kcase</span>
+          <div class="suite-head"><h3>Kaeru Camera</h3><div class="suite-badges"><span class="pill pill-blue">Android</span><span class="pill pill-ok">Linux</span></div></div>
+          <p>Photos and video with all lenses. Removes place and phone details from the files.</p>
+          <p class="text-muted"><strong>Next version:</strong> a signed SHA-256 receipt for each photo.</p>
+          <span class="suite-meta">EXIF scrub</span>
         </article>
         <article class="suite-card" data-filter-item="forensics">
-          <div class="suite-head"><h3>Kaeru Files</h3><div class="suite-badges"><span class="pill pill-ok">Cross-OS</span></div></div>
-          <p><code>.kaeru</code> encryption, LUKS2 vaults, binary triage, JPEG/PNG/PDF polyglot &amp; ELF hardening inspector, and canonical secure-wipe receipts.</p>
-          <span class="suite-meta">Triage · Wipe Receipt</span>
+          <div class="suite-head"><h3>Kaeru Files</h3><div class="suite-badges"><span class="pill pill-blue">Android</span><span class="pill pill-ok">Linux</span></div></div>
+          <p>File manager with <code>.kaeru</code> encryption, LUKS2 vaults and photo privacy.</p>
+          <p class="text-muted"><strong>Next version:</strong> file type and hidden data checks, and a receipt after secure wiping.</p>
+          <span class="suite-meta">Encryption · Vaults</span>
         </article>
         <article class="suite-card" data-filter-item="forensics">
-          <div class="suite-head"><h3>Kaeru Voice</h3><div class="suite-badges"><span class="pill pill-ok">Cross-OS</span></div></div>
-          <p>Encrypted voice memos, lossless PCM16 WAV span redaction, offline PII/keyword auto-redaction mapper, acoustic custody, and sync.</p>
-          <span class="suite-meta">PCM16 · PII Redact</span>
+          <div class="suite-head"><h3>Kaeru Voice</h3><div class="suite-badges"><span class="pill pill-blue">Android</span><span class="pill pill-ok">Linux</span></div></div>
+          <p>Encrypted voice memos that stay on the phone.</p>
+          <p class="text-muted"><strong>Next version:</strong> cut out or beep over parts of a recording.</p>
+          <span class="suite-meta">Voice memos</span>
         </article>
         <article class="suite-card" data-filter-item="forensics">
-          <div class="suite-head"><h3>Kaeru OSINT</h3><div class="suite-badges"><span class="pill pill-ok">Cross-OS</span></div></div>
-          <p>Offline dorks/composer, IOC/hash/IP/domain/JWT/JPEG EXIF analyzers, AES-256-GCM casebook, and verified <code>.kcase</code> import/export.</p>
-          <span class="suite-meta">Offline · .kcase</span>
+          <div class="suite-head"><h3>Kaeru OSINT</h3><div class="suite-badges"><span class="pill pill-blue">Android</span></div></div>
+          <p>Searches public sources: 50 platforms, DNS, WHOIS and certificates, with an encrypted casebook.</p>
+          <p class="text-muted"><strong>Next version:</strong> a Linux version, and offline checks for addresses, hashes and tokens.</p>
+          <span class="suite-meta">OSINT</span>
         </article>
         <article class="suite-card" data-filter-item="system">
-          <div class="suite-head"><h3>Kaeru Assistant</h3><div class="suite-badges"><span class="pill pill-ok">Cross-OS</span></div></div>
-          <p>On-device GGUF <code>llama.cpp</code> or OpenAI-compatible HTTPS chat plus offline read-only tools and IR runbooks (zero network required).</p>
-          <span class="suite-meta">Local AI · IR Runbooks</span>
+          <div class="suite-head"><h3>Kaeru Assistant</h3><div class="suite-badges"><span class="pill pill-blue">Android</span><span class="pill pill-ok">Linux</span></div></div>
+          <p>AI chat that runs on the phone after a model download, or with your own online provider.</p>
+          <p class="text-muted"><strong>Next version:</strong> step-by-step guides for security incidents.</p>
+          <span class="suite-meta">Local AI</span>
         </article>
         <article class="suite-card" data-filter-item="system">
           <div class="suite-head"><h3>RyuHeart &amp; Control</h3><div class="suite-badges"><span class="pill pill-blue">Android</span><span class="pill pill-ok">Linux</span></div></div>
-          <p>Boot integrity audit, USB gadget switcher, YubiKey &amp; Slot B recovery QR wizard, handoff/clipboard/backup bridges, and OS switcher.</p>
-          <span class="suite-meta">Control Hub</span>
+          <p>Security center, terminal, chroots, USB modes and the switch between Android and Linux.</p>
+          <p class="text-muted"><strong>Next version:</strong> a Control Center app on Linux, and Change Linux from USB.</p>
+          <span class="suite-meta">Control hub</span>
         </article>
         <article class="suite-card" data-filter-item="system">
-          <div class="suite-head"><h3>Kaeru Keyboard</h3><div class="suite-badges"><span class="pill pill-blue">Android</span></div></div>
-          <p>Zero-INTERNET terminal keyboard with OpSec paste hygiene (tracker stripper, zero-width/bidi detector) and passphrase helper.</p>
-          <span class="suite-meta">Paste Hygiene</span>
+          <div class="suite-head"><h3>Kaeru Keyboard</h3><div class="suite-badges"><span class="pill pill-blue">Android</span><span class="pill pill-ok">Linux</span></div></div>
+          <p>Terminal keyboard. The Android app has no internet permission.</p>
+          <p class="text-muted"><strong>Next version:</strong> on Android, removes trackers from pasted links and warns about hidden characters.</p>
+          <span class="suite-meta">Terminal keys</span>
         </article>
         <article class="suite-card" data-filter-item="system">
           <div class="suite-head"><h3>Kaeru Launcher</h3><div class="suite-badges"><span class="pill pill-blue">Android</span></div></div>
-          <p>Minimal launcher with tactical visibility profiles (<code>DAILY</code> / <code>TRAVEL</code> / <code>FIELD</code>), notes, and hold-to-Burn confirmation.</p>
-          <span class="suite-meta">Tactical Profiles</span>
+          <p>Minimal launcher with notes and hold-to-Burn, which <strong>erases the phone</strong>.</p>
+          <p class="text-muted"><strong>Next version:</strong> app list profiles for daily use, travel and field work.</p>
+          <span class="suite-meta">Launcher</span>
         </article>
         <div class="suite-empty" data-filter-empty hidden>No apps match that filter. Clear the search or choose <strong>All</strong>.</div>
       </div>
@@ -377,7 +406,7 @@
       <div class="section-head">
         <span class="section-kicker">Defense in Depth</span>
         <h2>Hardware Security &amp; Cross-OS Cryptography</h2>
-        <p class="lead">Fail-closed crypto, zero plaintext secret logs, and verified byte-for-byte parity between Python and Kotlin.</p>
+        <p class="lead">In the source for the next version, and tested on a PC only. Not in a download yet.</p>
       </div>
 
       <div class="grid">
@@ -385,8 +414,8 @@
           <span class="pill pill-ok">KPV2 / KNV2</span>
           <h3>YubiKey &amp; Duress Decoy Vaults</h3>
           <p>
-            Composite HMAC-SHA1 hardware binding alongside equal-sized dual-slot decoy vaults
-            with constant-flow authentication, uniform errors, and zero plaintext duress markers.
+            Bind a vault to a YubiKey, and add a decoy vault that opens with a second password.
+            Both vaults take the same space in the file.
           </p>
         </div>
         <div class="card card-accent">
@@ -402,7 +431,7 @@
           <h3>Shamir Recovery Split</h3>
           <p>
             Split LUKS2 or vault recovery secrets into M-of-N shares (<code>2..16</code>) with
-            canonical unpadded base64url, SHA-256 prefix verification, and zeroized secret buffers.
+            a check that the joined secret is right.
           </p>
         </div>
         <div class="card">
@@ -436,7 +465,7 @@
       <div class="section-head">
         <span class="section-kicker">Screenshots · Click Any Frame to Expand</span>
         <h2>Inside Android, Linux &amp; Ryu Recovery</h2>
-        <p class="lead">Captured from the project's own recovery renderer, Linux GTK 4 apps, and Android builds with example data.</p>
+        <p class="lead">Recovery pictures are drawn on a PC by the recovery's own code. App pictures show the Linux apps on a PC, with example data.</p>
       </div>
 
       <div class="gallery-grid">
@@ -489,12 +518,12 @@
           <figcaption><strong>Recovery Terminal.</strong> Full on-screen keyboard.</figcaption>
         </figure>
         <figure class="gallery-card">
-          <button class="gallery-trigger" type="button" data-lightbox data-lightbox-src="/assets/screens/app-pass-1010.jpg" data-lightbox-cap="Kaeru Pass — Encrypted passwords, TOTP, YubiKey &amp; Shamir split">
+          <button class="gallery-trigger" type="button" data-lightbox data-lightbox-src="/assets/screens/app-pass-1010.jpg" data-lightbox-cap="Kaeru Pass — Encrypted passwords and login codes">
             <div class="phone-frame phone-frame-sm"><div class="phone-screen">
               <img src="/assets/screens/app-pass-1010.jpg" width="720" height="1285" loading="lazy" alt="Kaeru Pass app showing example login codes">
             </div></div>
           </button>
-          <figcaption><strong>Kaeru Pass.</strong> Encrypted passwords, TOTP, YubiKey &amp; Shamir split.</figcaption>
+          <figcaption><strong>Kaeru Pass.</strong> Encrypted passwords and login codes.</figcaption>
         </figure>
         <figure class="gallery-card">
           <button class="gallery-trigger" type="button" data-lightbox data-lightbox-src="/assets/screens/app-notes-1010.jpg" data-lightbox-cap="Kaeru Notes — Markdown notes, templates &amp; Burn timers">
@@ -517,8 +546,8 @@
 
     <section id="status" class="reveal">
       <div class="section-head">
-        <span class="section-kicker">Honest Verification Status</span>
-        <h2>Current Status &amp; Verification</h2>
+        <span class="section-kicker">What Works, What Does Not</span>
+        <h2>Current Status</h2>
       </div>
 
       <table>
@@ -527,36 +556,44 @@
         </thead>
         <tbody>
           <tr>
-            <td><strong>Published Releases &amp; Kaeru Suite</strong></td>
-            <td><strong class="ok">Out of testing · Functional</strong></td>
-            <td>Android ROM <code>1.0.11</code>, all 17 standalone Android Kaeru Suite apps (<code>1.0.20</code>), and all 16 Linux GTK 4 Kaeru apps (NetHunter Pro &amp; Ryu Arch) on Nothing Phone (4a) Pro (physical SIM) are out of testing and functional.</td>
+            <td><strong>Android and the apps</strong></td>
+            <td><strong class="ok">Published</strong></td>
+            <td>The current version of each is on the <a href="/downloads">Downloads</a> page.</td>
           </tr>
           <tr>
-            <td><strong>Add-ons &amp; Field Provisioning</strong></td>
-            <td><strong class="ok">Active &amp; Verified</strong></td>
-            <td>Duress vaults, Shamir <code>KSS1</code>, <code>KQR1</code>/<code>KQA1</code>, PCAP &amp; DER X.509 inspectors, Voice/Dolphy/Files/Privacy upgrades, Field USB Kit, <code>kaeru-usb-linux</code>, and Ryu Recovery Stage 1–3 are functional and backed by automated Python, Kotlin, C++ ASan/UBSan, and cross-OS interop suites.</td>
+            <td><strong>Linux on the phone</strong></td>
+            <td><strong class="ok">Works on our test phone</strong></td>
+            <td>Calls, mobile data, Wi-Fi, Bluetooth, speaker and microphone, touch, on-screen keyboard, rotation,
+              auto-brightness, vibration, charging, encryption and lock screen. Tested on NetHunter Pro 1.0.7 Solo with a
+              physical SIM. 911 worked with our phone and carrier; others may differ, so keep another working phone with you.</td>
           </tr>
           <tr>
             <td><strong>eSIM on Linux</strong></td>
             <td><strong class="warn">Untested</strong></td>
-            <td>Physical SIM calls, mobile data, Wi-Fi, Bluetooth, audio, touch, vibration, charging, and LUKS2 encryption work on our test unit. Emergency calls worked on our test carrier; always keep a backup phone.</td>
+            <td>Use a physical SIM.</td>
+          </tr>
+          <tr>
+            <td><strong>Field USB Kit and everything marked “Next version”</strong></td>
+            <td><strong class="warn">Not published, not phone tested</strong></td>
+            <td>In the source. Checked only by automated tests on a PC.</td>
           </tr>
         </tbody>
       </table>
 
-      <details>
-        <summary>Upgrading from Android 1.0.10: side-button wipe &amp; dual-boot cleanup fixed in 1.0.11</summary>
-        <div>
-          On Android <code>1.0.10</code>, hold-to-wipe did not respond while the screen was off and dual-boot panic
-          cleanup could leave Linux start-up files behind. Both fixes ship in <strong>Android 1.0.11</strong>;
-          <code>1.0.10</code> users should upgrade to <code>1.0.11</code> and keep verified backups of important data.
-        </div>
-      </details>
-
-      <div class="callout callout-emerald">
-        <strong>Running Android 1.0.10? Upgrade to 1.0.11.</strong>
-        <p>The side-button wipe and dual-boot panic cleanup fixes ship in <code>1.0.11</code>. Review checksums and instructions on the <a href="/downloads">Downloads</a> page before flashing.</p>
+      <h3 id="known-problems">Known Problems in Android 1.0.10</h3>
+      <div class="card card-warn">
+        <ul>
+          <li><strong>Do not rely on the side button wipe.</strong> On our phone it recently did not respond. We suspect
+            the phone falls asleep during the hold when the screen is off, but have not proven that yet.</li>
+          <li><strong>Dual boot:</strong> the panic wipe erases your Linux data but leaves Linux's start-up files. Ryu
+            Recovery may then still offer to start Linux and refuse Android updates. To clear them, use
+            <strong>Wipe</strong> in Ryu Recovery.</li>
+        </ul>
+        <p>Fixes for both are in the source, but not in any download yet.</p>
       </div>
+
+      <h3 id="coming-soon">Coming Soon</h3>
+      <p>The features marked “Next version”, eSIM testing on Linux, and Kaeru apps for Apple devices. No dates yet.</p>
     </section>
 
     <section id="contribute" class="reveal">

@@ -74,13 +74,16 @@ class Window(Pages):
                 ui.chips(engine_labels, core.SEARCH_ENGINES[self.engine][0], lambda lbl: self._set_engine(lbl)),
                 ui.chips(list(core.DORK_CATEGORIES), self.category, self._set_category),
             ),
-            card(
-                ui.label("Custom dork composer", "kaeru-section"),
-                entry("filetype (e.g. pdf)", lambda t: comp_state.__setitem__("ft", t)),
-                entry("inurl (e.g. admin)", lambda t: comp_state.__setitem__("inurl", t)),
-                entry("intitle (e.g. dashboard)", lambda t: comp_state.__setitem__("intitle", t)),
-                entry("exclude (comma-separated)", lambda t: comp_state.__setitem__("ex", t)),
-                ui.main_button("Build custom dork", make_custom),
+            Gtk.Expander(
+                label="Custom dork composer",
+                child=card(
+                    entry("filetype (e.g. pdf)", lambda t: comp_state.__setitem__("ft", t)),
+                    entry("inurl (e.g. admin)", lambda t: comp_state.__setitem__("inurl", t)),
+                    entry("intitle (e.g. dashboard)", lambda t: comp_state.__setitem__("intitle", t)),
+                    entry("exclude (comma-separated)", lambda t: comp_state.__setitem__("ex", t)),
+                    ui.main_button("Build custom dork", make_custom),
+                ),
+                expanded=False,
             ),
             self.dork_results,
         )
@@ -157,20 +160,7 @@ class Window(Pages):
             )
 
         def run_correlate():
-            # Split multi-case input on lines matching "=== case-id ==="
-            cases = {}
-            cur_id = "case-1"
-            buf = []
-            for line in state["raw"].splitlines():
-                if line.strip().startswith("===") and line.strip().endswith("===") and len(line.strip()) > 6:
-                    if buf:
-                        cases[cur_id] = "\n".join(buf)
-                    cur_id = line.strip().strip("=").strip() or f"case-{len(cases) + 1}"
-                    buf = []
-                else:
-                    buf.append(line)
-            if buf:
-                cases[cur_id] = "\n".join(buf)
+            cases = core.split_cases(state["raw"])
             if len(cases) < 2:
                 return refill(self.ioc_out, card(ui.label("Provide at least 2 cases separated by '=== case-name ===' lines.", "warning", wrap=True)))
             rep = core.correlate_case_iocs(cases)
@@ -324,14 +314,17 @@ class Window(Pages):
                     homogeneous=True,
                 ),
             ),
-            card(
-                ui.label("Cross-OS .kcase evidence bundle", "kaeru-section"),
-                ui.line(
-                    ui.main_button("Export .kcase", self._export_kcase_dialog),
-                    ui.main_button("Import .kcase", self._import_kcase_dialog),
-                    homogeneous=True,
+            Gtk.Expander(
+                label="Cross-OS .kcase evidence bundle",
+                child=card(
+                    ui.line(
+                        ui.main_button("Export .kcase", self._export_kcase_dialog),
+                        ui.main_button("Import .kcase", self._import_kcase_dialog),
+                        homogeneous=True,
+                    ),
+                    ui.main_button("Verify .kcase", self._verify_kcase_dialog),
                 ),
-                ui.main_button("Verify .kcase", self._verify_kcase_dialog),
+                expanded=False,
             ),
         )
 

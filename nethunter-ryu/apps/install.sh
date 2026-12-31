@@ -13,7 +13,7 @@ files=$(ls lib/*.py lib/LICENSE.lucide lib/kaeru_wordlist.txt)
 if [ "${1:-}" = --camera ]; then
     shift
     apps=kaeru-camera
-    files="lib/kaeru_ui.py lib/kaeru_icons.py lib/LICENSE.lucide lib/kaeru_camera_core.py lib/kaeru_camera_device.py"
+    files="lib/kaeru_ui.py lib/kaeru_icons.py lib/LICENSE.lucide lib/kaeru_camera_core.py lib/kaeru_camera_device.py lib/kaeru_casebook.py lib/kaeru_fs.py lib/kaeru_qr_core.py"
 fi
 case ${1:-} in
     --user)

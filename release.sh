@@ -230,8 +230,7 @@ EOF
 say "5. Generating LineageOS 24 Updater JSON feed"
 KAERU_ROMTYPE="${ROM_TYPE:-RELEASE}" "$ROOT/frogger-build/generate-ota-feed.sh" "$BASE_URL" "$REL_DIR/$ZIP_NAME"
 cp -f "$ROOT/frogger-build/ota/FroggerPro.json" "$REL_DIR/FroggerPro.json"
-# Same-origin mirror for the site's "Check for Updates" widget (site/assets/ota-check.js reads this).
-cp -f "$ROOT/frogger-build/ota/FroggerPro.json" "$ROOT/frogger-build/site/updates.json"
+# site/updates.json (the site's copy of the live feed) changes in build-and-publish.sh, after the upload.
 
 git_rev() { git -C "$1" rev-parse --short=12 HEAD 2>/dev/null || echo "unknown"; }
 git_dirty() { git -C "$1" diff --quiet 2>/dev/null && echo "clean" || echo "dirty"; }

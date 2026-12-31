@@ -265,11 +265,52 @@ if Path(__file__).with_name('reject').exists():
             "import sys\nassert sys.argv[-2] == '--directory' and sys.argv[1] == 'auto'\n"
             "sys.exit('Slot B preflight failed: Invalid root filesystem')")
         env = dict(os.environ, AVB_KEY=str(key), SUM=str(self.root / "sum"), TMPDIR=str(self.root))
-        result = subprocess.run(["bash", script, "--check", "--version", "1", "--ryu-dir", ryu], env=env,
-                                capture_output=True, text=True, timeout=10)
+        command = ["bash", script, "--check", "--version", "1", "--ryu-dir", ryu]
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a public image", result.stderr)  # it can hold a login hash
+        result = subprocess.run([*command, "--private"], env=env, capture_output=True, text=True, timeout=10)
+        self.assertIn("Invalid root filesystem", result.stderr)
+        (ryu / "PUBLIC.txt").write_text("public\n")
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Invalid root filesystem", result.stderr)
         self.assertIn("LOCK-GATE FAIL: ", result.stderr)
+
+    def test_release_installer_refuses_another_phone(self):
+        text = (FB / "package-dualboot-release.sh").read_text()
+        installer = self.root / "install-dualboot.sh"
+        installer.write_text(text.split("<<'INSTALLER'\n")[1].split("\nINSTALLER\n")[0] + "\n")
+        (self.root / "SHA256SUMS").write_text(
+            hashlib.sha256(installer.read_bytes()).hexdigest() + "  install-dualboot.sh\n")
+        tools = self.root / "bin"
+        tools.mkdir()
+        fake = tools / "fastboot"
+        fake.write_text("""#!/bin/sh
+echo "$*" >> "$LOG"
+case "$*" in
+    devices) printf "$DEVICES" ;;
+    "getvar product") echo "product: $PRODUCT" >&2 ;;
+    "getvar unlocked") echo "unlocked: yes" >&2 ;;
+esac
+""")
+        fake.chmod(0o755)
+        one = "A fastboot\\n"
+        for devices, product, error in ((one, "Pacman", "not a Nothing Phone"), (one, "", "not a Nothing Phone"),
+                                        ("", "froggerpro", "exactly one"), (one + "B fastboot\\n", "froggerpro", "exactly one"),
+                                        (one, "FroggerPro", "")):
+            for mode, word in (("--flash", "DUALBOOT"), ("--lock", "LOCK")):
+                with self.subTest(devices=devices, product=product, mode=mode):
+                    log = self.root / "log"
+                    log.unlink(missing_ok=True)
+                    env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", LOG=str(log),
+                               DEVICES=devices, PRODUCT=product)
+                    result = subprocess.run(["bash", installer, mode], env=env, input="no\n" if not error else word + "\n",
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error or "Aborted", result.stderr if error else result.stdout)
+                    calls = log.read_text().splitlines()
+                    self.assertFalse([c for c in calls if c != "devices" and not c.startswith("getvar")], calls)
 
     def test_argument_guards(self):
         # No actual Android tree or device tools in this fixture.

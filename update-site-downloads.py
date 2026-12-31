@@ -122,7 +122,11 @@ def main():
     index_page = SITE / "index.html"
     if index_page.exists():
         idx_s = index_page.read_text()
-        idx_new = re.sub(r"\(\d+( also shipped as <a href=\"/downloads#ryuheart\">standalone APKs</a>)", rf"({app_count}\1", idx_s)
+        idx_new, n = re.subn(r'(<span class="stat-val">)\d+(</span>\s*<span class="stat-lbl">Android standalone APKs)',
+                             rf"\g<1>{app_count}\g<2>", idx_s)
+        idx_new, m = re.subn(r"\b\d+( standalone Android apps)", rf"{app_count}\1", idx_new)
+        if not n or not m:
+            sys.exit("STOP app count not found in index.html")
         if idx_new != idx_s:
             index_page.write_text(idx_new)
 
@@ -133,6 +137,14 @@ def main():
         sm_new = re.sub(r"<lastmod>\d{4}-\d{2}-\d{2}</lastmod>", f"<lastmod>{today}</lastmod>", sm_s)
         if sm_new != sm_s:
             sitemap.write_text(sm_new)
+
+    # These texts are written by hand, so only point at them.
+    for page in sorted(SITE.glob("*.html")):
+        text = page.read_text()
+        old = sorted(set(re.findall(r"Known Problems in (?:Android )?([0-9.]+)<", text)) - {ver})
+        if old:
+            print(f"NOTE {page.name} still lists the known problems of {', '.join(old)}. Check that text, "
+                  "and what it calls 'Next version', before you deploy.")
 
     print(f"downloads.html -> ROM {ver} ({date}), {app_count} standalone apps {app_ver} "
           f"[{datetime.now(timezone.utc):%Y-%m-%dT%H:%MZ}]")

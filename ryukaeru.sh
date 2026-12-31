@@ -17,7 +17,8 @@
 #   ryukaeru.sh test                        read-only verification runner (packaging, host, offline tests)
 #   ryukaeru.sh clean staging|out|partial|images   see "Clean" below
 #   ryukaeru.sh stage                       stage already-built Android OTA and apps into releases/ without rebuilding
-#   ryukaeru.sh field-usb-kit [args...]     build or verify a FAT32-safe USB Field Kit (make-field-usb-kit.py)
+#   ryukaeru.sh field-usb-kit [args...]     build or verify a USB Field Kit (make-field-usb-kit.py). No --go:
+#                                           it runs at once and only adds a new folder under --out
 #   ryukaeru.sh publish rom|apps|site       upload an already built release (rom also uploads apps) or deploy site
 #
 # Every command is a dry run until you add --go. With --go it prints the plan again and asks
@@ -1292,8 +1293,7 @@ do_stage() {
         rel_dir=$RELEASES/$rel_tag
         if [[ -s $rel_dir/FroggerPro.json && -s $rel_dir/SHA256SUMS ]] &&
             (cd "$rel_dir" && sha256sum -c --quiet SHA256SUMS 2>/dev/null) &&
-            cmp -s "$rel_dir/FroggerPro.json" "$FB/ota/FroggerPro.json" &&
-            cmp -s "$rel_dir/FroggerPro.json" "$FB/site/updates.json"; then
+            cmp -s "$rel_dir/FroggerPro.json" "$FB/ota/FroggerPro.json"; then
             need_rom=0
         else
             need_rom=1

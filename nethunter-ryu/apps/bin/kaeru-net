@@ -281,7 +281,8 @@ class Window(Pages):
                 return self.fail(exc)
             lines = [
                 f"Risk: {rep.level} · Privacy Score: {rep.score}/100 · Transport: {rep.transport.upper()}",
-                f"Provider: {rep.provider} · Logs: {rep.log_policy} · Host: {rep.host}",
+                f"Provider: {rep.provider} · Stated logging: {rep.log_policy} · Host: {rep.host}",
+                "From a built-in list and your choices above. The resolver was not contacted.",
             ]
             if rep.findings:
                 lines.extend(f"• {item}" for item in rep.findings)

@@ -293,7 +293,7 @@ class Window(Pages):
             if oui["locally_administered"]:
                 tags.append("LAA")
             if oui["rogue_risk"]:
-                tags.append("ROGUE-OUI")
+                tags.append("lab hardware")
             tag_txt = f" · {'/'.join(tags)}" if tags else ""
             sub = f"ch {ap.channel} · {ap.freq_mhz} MHz · {ap.bssid}{tag_txt} · {ap.rssi_dbm} dBm"
             kind = "danger" if ap.security in ("OPEN", "WEP") else "good" if "WPA3" in ap.security or ap.security == "WPA2" else "warn"
@@ -421,25 +421,31 @@ class Window(Pages):
                        suffix=ui.badge(str(len(report.persistent_trackers)), "danger" if report.persistent_trackers else "good")),
             ]),
         ]
+        details = []
         if report.evil_twins:
-            sections.append(ui.group("Evil twins & downgrades", [
+            details.append(ui.group("Evil twins & downgrades", [
                 ui.row(d.get("ssid") or d["bssid"], d["reason"], "triangle-alert", red=True)
                 for d in report.evil_twins[:20]
             ]))
         if report.persistent_trackers:
-            sections.append(ui.group("Persistent BLE trackers", [
+            details.append(ui.group("Persistent BLE trackers", [
                 ui.row(", ".join(t["names"]) or t["key"], t["reason"], "activity", red=True)
                 for t in report.persistent_trackers[:20]
             ]))
         if report.rogue_aps:
-            sections.append(ui.group("Rogue / new APs", [
+            details.append(ui.group("Rogue / new APs", [
                 ui.row(d.get("ssid") or d["bssid"], f"{d['bssid']} · {d['reason']}", "scan-search")
                 for d in report.rogue_aps[:20]
             ]))
-        sections.append(ui.line(
+        details.append(ui.line(
             ui.main_button("Export .kcase", self._export_kcase),
-            ui.main_button("Copy JSON report", lambda: self.copy(json.dumps(report.to_dict(), indent=2))),
+            ui.main_button("Copy JSON report", lambda: self.copy(json.dumps(report.to_dict(), indent=2), secret=True)),
             homogeneous=True,
+        ))
+        sections.append(Gtk.Expander(
+            label="Detailed findings & .kcase export",
+            child=ui.column(*details, spacing=8),
+            expanded=False,
         ))
         refill(self.diff_out, *sections)
 

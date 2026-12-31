@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import asdict, dataclass, field
+import datetime
 import ipaddress
 import json
 import os
@@ -1382,6 +1383,9 @@ def _parse_resolver_target(target: str, explicit_protocol: str) -> tuple[str, st
         inferred = "plain"
         host_part = raw[6:].split("/", 1)[0]
 
+    # "https://dns.quad9.net:x@other.example/" goes to other.example.
+    host_part = host_part.split("#", 1)[0].rsplit("@", 1)[-1]
+
     if host_part.startswith("[") and "]" in host_part:
         close = host_part.index("]")
         host = host_part[1:close].strip().lower()
@@ -1409,7 +1413,10 @@ def _parse_resolver_target(target: str, explicit_protocol: str) -> tuple[str, st
         elif port == 53:
             inferred = "plain"
 
-    if proto in ("doh", "dot", "dnscrypt", "plain"):
+    # The scheme in the address decides what is really used, whatever protocol was picked.
+    if "://" in raw and inferred:
+        transport = inferred
+    elif proto in ("doh", "dot", "dnscrypt", "plain"):
         transport = proto
     else:
         transport = inferred or "unknown"
@@ -1938,23 +1945,32 @@ def export_leak_report_kcase(
 
 MAX_CERT_BYTES = 256 * 1024
 
+_MAX_SAN = 64
+_MAX_OID_BYTES = 64
+
 _SIG_OIDS: dict[str, tuple[str, bool]] = {
+    "1.2.840.113549.1.1.2": ("md2WithRSAEncryption", True),
     "1.2.840.113549.1.1.4": ("md5WithRSAEncryption", True),
     "1.2.840.113549.1.1.5": ("sha1WithRSAEncryption", True),
+    "1.2.840.113549.1.1.10": ("RSASSA-PSS", False),
     "1.2.840.113549.1.1.11": ("sha256WithRSAEncryption", False),
     "1.2.840.113549.1.1.12": ("sha384WithRSAEncryption", False),
     "1.2.840.113549.1.1.13": ("sha512WithRSAEncryption", False),
+    "1.2.840.10040.4.3": ("dsa-with-SHA1", True),
     "1.2.840.10045.4.1": ("ecdsa-with-SHA1", True),
     "1.2.840.10045.4.3.2": ("ecdsa-with-SHA256", False),
     "1.2.840.10045.4.3.3": ("ecdsa-with-SHA384", False),
     "1.2.840.10045.4.3.4": ("ecdsa-with-SHA512", False),
     "1.3.101.112": ("Ed25519", False),
+    "1.3.101.113": ("Ed448", False),
 }
 
 _PK_OIDS: dict[str, str] = {
     "1.2.840.113549.1.1.1": "RSA",
     "1.2.840.10045.2.1": "EC",
     "1.3.101.112": "Ed25519",
+    "1.3.101.113": "Ed448",
+    "1.2.840.10040.4.1": "DSA",
 }
 
 _PEM_CERT_RE = re.compile(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", re.S)
@@ -2022,9 +2038,18 @@ def _der_read_tlv(buf: bytes, pos: int, end: int) -> tuple[int, int, int, int]:
     return tag, pos, val_end, val_end
 
 
+def _printable(text: str) -> str:
+    """Text from the certificate, without characters that could fake extra lines or reorder what is shown."""
+    import unicodedata
+
+    return "".join("\ufffd" if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") else c for c in text)
+
+
 def _der_decode_oid(val: bytes) -> str:
     if not val:
         raise CertParseError("Empty ASN.1 OID")
+    if len(val) > _MAX_OID_BYTES:
+        raise CertParseError("Oversized ASN.1 OID")
     first = val[0]
     arcs = [min(2, first // 40), first - 40 * min(2, first // 40)]
     cur = 0
@@ -2058,16 +2083,15 @@ def _der_extract_cn(name_bytes: bytes) -> str:
             otag, ovs, ove, after_o = _der_read_tlv(name_bytes, rvs, rve)
             if otag != 0x06 or _der_decode_oid(name_bytes[ovs:ove]) != "2.5.4.3":
                 continue
-            _vtag, vvs, vve, _ = _der_read_tlv(name_bytes, after_o, rve)
-            return name_bytes[vvs:vve].decode("utf-8", errors="replace").strip()
+            vtag, vvs, vve, _ = _der_read_tlv(name_bytes, after_o, rve)
+            charset = "utf-16-be" if vtag == 0x1E else "utf-8"  # BMPString or the rest
+            return _printable(name_bytes[vvs:vve].decode(charset, errors="replace").strip())
     return ""
 
 
 def _der_parse_time(tag: int, val: bytes) -> tuple[str, int]:
     """Parse DER UTCTime (0x17) or GeneralizedTime (0x18) -> (iso_utc, epoch_sec)."""
-    import calendar
-
-    s = val.decode("ascii", errors="strict")
+    s = val.decode("ascii", errors="replace")
     if not s.endswith("Z"):
         raise CertParseError("ASN.1 time must be UTC (ending in Z)")
     body = s[:-1]
@@ -2086,8 +2110,7 @@ def _der_parse_time(tag: int, val: bytes) -> tuple[str, int]:
         raise CertParseError("Expected UTCTime or GeneralizedTime")
     mon, day, hour, minute, sec = int(rest[0:2]), int(rest[2:4]), int(rest[4:6]), int(rest[6:8]), int(rest[8:10])
     try:
-        tup = (year, mon, day, hour, minute, sec, 0, 0, 0)
-        epoch = int(calendar.timegm(tup))
+        epoch = int(datetime.datetime(year, mon, day, hour, minute, sec, tzinfo=datetime.timezone.utc).timestamp())
     except (OverflowError, ValueError) as exc:
         raise CertParseError("Invalid calendar date in certificate") from exc
     return f"{year:04d}-{mon:02d}-{day:02d}T{hour:02d}:{minute:02d}:{sec:02d}Z", epoch
@@ -2103,12 +2126,12 @@ def _parse_san_extension(ext_val: bytes) -> tuple[list[str], list[str]]:
     while pos < ve:
         gtag, gvs, gve, pos = _der_read_tlv(ext_val, pos, ve)
         if gtag == 0x82:  # dNSName [2]
-            name = ext_val[gvs:gve].decode("ascii", errors="replace").strip()
-            if name and len(dns_list) < 64:
+            name = _printable(ext_val[gvs:gve].decode("ascii", errors="replace").strip())
+            if name:
                 dns_list.append(name)
         elif gtag == 0x87:  # iPAddress [7]
             raw_ip = ext_val[gvs:gve]
-            if len(raw_ip) in (4, 16) and len(ip_list) < 64:
+            if len(raw_ip) in (4, 16):
                 ip_list.append(str(ipaddress.ip_address(raw_ip)))
     return dns_list, ip_list
 
@@ -2129,7 +2152,7 @@ def _pem_or_der_to_bytes(raw: bytes | str) -> bytes:
     else:
         b = bytes(raw)
         if b.lstrip().startswith(b"-----BEGIN CERTIFICATE-----"):
-            return _pem_or_der_to_bytes(b.decode("ascii", errors="strict"))
+            return _pem_or_der_to_bytes(b.decode("ascii", errors="replace"))
         der = b
     if not der:
         raise CertParseError("Empty certificate data")
@@ -2160,7 +2183,9 @@ def inspect_x509_cert(raw: bytes | str, *, now_epoch: int | None = None) -> Cert
         raise CertParseError("Expected tbsCertificate SEQUENCE")
 
     # signatureAlgorithm AlgorithmIdentifier
+    alg_start = pos
     satag, savs, save, pos = _der_read_tlv(der, pos, cve)
+    outer_alg_der = der[alg_start:pos]
     if satag != 0x30:
         raise CertParseError("Expected signatureAlgorithm SEQUENCE")
     sao_tag, sao_vs, sao_ve, _ = _der_read_tlv(der, savs, save)
@@ -2185,7 +2210,9 @@ def inspect_x509_cert(raw: bytes | str, *, now_epoch: int | None = None) -> Cert
     p = fnext
 
     # inner signature AlgorithmIdentifier
+    alg_start = p
     istag, _isvs, _isve, p = _der_read_tlv(der, p, tve)
+    inner_alg_der = der[alg_start:p]
     if istag != 0x30:
         raise CertParseError("Expected tbs signature AlgorithmIdentifier")
 
@@ -2240,11 +2267,12 @@ def inspect_x509_cert(raw: bytes | str, *, now_epoch: int | None = None) -> Cert
         # First byte of BIT STRING is unused bits count (must be 0 for DER RSAPublicKey)
         rsa_raw = der[pkb_vs + 1 : pkb_ve]
         rt, rvs, rve, rnext = _der_read_tlv(rsa_raw, 0, len(rsa_raw))
-        if rt == 0x30 and rnext == len(rsa_raw):
-            mt, mvs, mve, _ = _der_read_tlv(rsa_raw, rvs, rve)
-            if mt == 0x02:
-                mod_bytes = rsa_raw[mvs:mve].lstrip(b"\x00")
-                rsa_bits = int.from_bytes(mod_bytes, "big").bit_length()
+        if rt != 0x30 or rnext != len(rsa_raw):
+            raise CertParseError("Malformed RSA public key")
+        mt, mvs, mve, _ = _der_read_tlv(rsa_raw, rvs, rve)
+        rsa_bits = int.from_bytes(rsa_raw[mvs:mve], "big").bit_length()
+        if mt != 0x02 or not rsa_bits:
+            raise CertParseError("Malformed RSA public key")
 
     # Optional [3] extensions
     san_dns: list[str] = []
@@ -2298,6 +2326,12 @@ def inspect_x509_cert(raw: bytes | str, *, now_epoch: int | None = None) -> Cert
         warnings.append(f"Weak signature algorithm: {sig_name}.")
     if weak_key:
         warnings.append(f"Weak RSA key length: {rsa_bits} bits (< 2048).")
+    if sig_oid not in _SIG_OIDS:
+        warnings.append(f"Signature algorithm not recognised: {sig_oid}.")
+    if outer_alg_der != inner_alg_der:
+        warnings.append("The signed and the outer signature algorithm differ.")
+    if len(san_dns) > _MAX_SAN or len(san_ip) > _MAX_SAN:
+        warnings.append(f"Only the first {_MAX_SAN} of {max(len(san_dns), len(san_ip))} alternative names are shown.")
 
     return CertInfo(
         subject_cn=subject_cn,
@@ -2313,8 +2347,8 @@ def inspect_x509_cert(raw: bytes | str, *, now_epoch: int | None = None) -> Cert
         public_key_algorithm=pk_alg,
         rsa_bits=rsa_bits,
         weak_key=weak_key,
-        san_dns=tuple(san_dns),
-        san_ip=tuple(san_ip),
+        san_dns=tuple(san_dns[:_MAX_SAN]),
+        san_ip=tuple(san_ip[:_MAX_SAN]),
         cert_sha256_hex=cert_fp,
         spki_sha256_hex=spki_hex,
         spki_pin_b64=spki_pin_b64,

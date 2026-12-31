@@ -40,6 +40,8 @@ class Window(Pages):
         self.ag_assembler = qr_stream.StreamReassembler()
         self.ag_verified = None
         self.ag_archive_entries = None
+        self.ag_encoding = False
+        self.ag_verifying = None
         self.cv_cover_path = None
         self.cv_payload_path = None
         self.cv_carrier_path = None
@@ -521,32 +523,43 @@ class Window(Pages):
         self.ag_file_label.set_label("No file selected (or type note below)")
 
     def _ag_encode(self):
+        if self.ag_encoding:
+            return self.say("Still encoding")
         pw = self.ag_send_pass.get_text() or None
-        try:
-            if len(self.ag_files) > 1:
-                frames = core.encode_airgap_archive(self.ag_files, passphrase=pw)
-                mode_label = f"KQA1 archive ({len(self.ag_files)} files)"
-            elif len(self.ag_files) == 1:
-                frames = core.encode_airgap_file(self.ag_files[0], passphrase=pw)
-                mode_label = "KQR1 single file"
+        files = list(self.ag_files)
+        text = self.ag_note_entry.get_text()
+        if not files and not text:
+            return self.say("Pick file(s) or enter text first")
+
+        def work():
+            if len(files) > 1:
+                return core.encode_airgap_archive(files, passphrase=pw), f"KQA1 archive ({len(files)} files)"
+            if files:
+                return core.encode_airgap_file(files[0], passphrase=pw), "KQR1 single file"
+            return core.encode_airgap_bytes(text.encode("utf-8"), filename="note.txt", passphrase=pw), "KQR1 note"
+
+        def done(result):
+            self.ag_encoding = False
+            frames, mode_label = result
+            self.ag_frames = frames
+            self.ag_idx = 0
+            self.ag_playing = len(frames) > 1
+            self._ag_render_frame()
+            if self.ag_playing:
+                self._start_airgap_timer()
             else:
-                text = self.ag_note_entry.get_text()
-                if not text:
-                    return self.say("Pick file(s) or enter text first")
-                frames = core.encode_airgap_bytes(text.encode("utf-8"), filename="note.txt", passphrase=pw)
-                mode_label = "KQR1 note"
-        except core.DropError as exc:
-            return self.fail(exc)
-        self.ag_frames = frames
-        self.ag_idx = 0
-        self.ag_playing = len(frames) > 1
-        self._ag_render_frame()
-        if self.ag_playing:
-            self._start_airgap_timer()
-        else:
-            self._stop_airgap_timer()
-        enc_label = "AES-256-GCM" if pw else "plaintext"
-        self.ag_send_status.set_label(f"Ready: {len(frames)} frame(s) · {mode_label} ({enc_label}).")
+                self._stop_airgap_timer()
+            enc_label = "AES-256-GCM" if pw else "plaintext"
+            self.ag_send_status.set_label(f"Ready: {len(frames)} frame(s) · {mode_label} ({enc_label}).")
+
+        def failed(exc):
+            self.ag_encoding = False
+            self.ag_send_status.set_label(f"Encode failed: {exc}")
+            self.fail(exc)
+
+        self.ag_encoding = True
+        self.ag_send_status.set_label("Encoding…")
+        ui.background(work, done, failed)
 
     def _ag_render_frame(self):
         if not self.ag_frames:
@@ -602,6 +615,8 @@ class Window(Pages):
         self.copy(self.ag_frames[self.ag_idx], secret=True)
 
     def _ag_add_frames(self):
+        if self.ag_verifying is not None:
+            return self.say("Still verifying")
         buf = self.ag_recv_entry.get_buffer()
         start, end = buf.get_bounds()
         raw_text = buf.get_text(start, end, False)
@@ -617,41 +632,64 @@ class Window(Pages):
         if self.ag_assembler.total:
             self._set_prog(self.ag_recv_progress, self.ag_assembler.received_count, self.ag_assembler.total)
         if self.ag_assembler.is_complete:
-            try:
-                pw = self.ag_recv_pass.get_text() or None
-                payload = self.ag_assembler.assemble(passphrase=pw)
-                self.ag_verified = payload
-                if qr_stream.is_archive_payload(payload.data):
-                    entries = qr_stream.unpack_archive(payload.data)
-                    self.ag_archive_entries = entries
-                    rows = [
-                        ui.row(e.name, f"{len(e.data):,} B · SHA-256 {e.sha256[:12]}…", "shield-check")
-                        for e in entries
-                    ]
-                    refill(self.ag_manifest_box, ui.group(f"Verified KQA1 Archive ({len(entries)} files)", rows))
-                    self.ag_recv_status.set_label(
-                        f"Verified KQA1 archive: {len(entries)} file(s), {len(payload.data):,} B total."
-                    )
-                else:
-                    self.ag_archive_entries = None
-                    refill(self.ag_manifest_box)
-                    self.ag_recv_status.set_label(
-                        f"Verified: {payload.filename} ({len(payload.data):,} B) · SHA-256 {payload.payload_sha256[:16]}…"
-                    )
-                self.say("Air-gap payload verified")
-            except qr_stream.QrStreamError as exc:
-                self.ag_verified = None
-                self.ag_archive_entries = None
-                refill(self.ag_manifest_box)
-                self.ag_recv_status.set_label(f"Verify failed: {exc}")
+            self._ag_verify()
         elif self.ag_assembler.total:
             miss = self.ag_assembler.missing_indices
             self.ag_recv_status.set_label(
                 f"Received {self.ag_assembler.received_count}/{self.ag_assembler.total}. Missing: {miss[:12]}"
             )
 
+    def _ag_verify(self):
+        """Off the main thread: whoever made the frames picks the PBKDF2 rounds (up to 2 million)."""
+        assembler = self.ag_assembler
+        pw = self.ag_recv_pass.get_text() or None
+        self.ag_verifying = assembler
+        self.ag_recv_status.set_label("All chunks received. Verifying…")
+
+        def work():
+            payload = assembler.assemble(passphrase=pw)
+            archive = qr_stream.is_archive_payload(payload.data)
+            return payload, qr_stream.unpack_archive(payload.data) if archive else None
+
+        def current():
+            if self.ag_verifying is not assembler:
+                return False  # Reset was pressed meanwhile
+            self.ag_verifying = None
+            return True
+
+        def done(result):
+            if not current():
+                return
+            self.ag_verified, self.ag_archive_entries = payload, entries = result
+            if entries is not None:
+                rows = [
+                    ui.row(e.name, f"{len(e.data):,} B · SHA-256 {e.sha256[:12]}…", "shield-check")
+                    for e in entries
+                ]
+                refill(self.ag_manifest_box, ui.group(f"Verified KQA1 Archive ({len(entries)} files)", rows))
+                self.ag_recv_status.set_label(
+                    f"Verified KQA1 archive: {len(entries)} file(s), {len(payload.data):,} B total."
+                )
+            else:
+                refill(self.ag_manifest_box)
+                self.ag_recv_status.set_label(
+                    f"Verified: {payload.filename} ({len(payload.data):,} B) · SHA-256 {payload.payload_sha256[:16]}…"
+                )
+            self.say("Air-gap payload verified")
+
+        def failed(exc):
+            if not current():
+                return
+            self.ag_verified = None
+            self.ag_archive_entries = None
+            refill(self.ag_manifest_box)
+            self.ag_recv_status.set_label(f"Verify failed: {exc}")
+
+        ui.background(work, done, failed)
+
     def _ag_reset_recv(self):
-        self.ag_assembler.reset()
+        self.ag_assembler = qr_stream.StreamReassembler()  # a verify that still runs keeps the old one
+        self.ag_verifying = None
         self.ag_verified = None
         self.ag_archive_entries = None
         refill(self.ag_manifest_box)

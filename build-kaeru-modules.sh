@@ -7,7 +7,7 @@ cd "$ROOT" || exit 1
 # shellcheck disable=SC2009  # pgrep -f would match itself
 if ps -eo comm | grep -qx soong_ui; then echo "A build is already running; try again when it ends." >&2; exit 1; fi
 MODULES=("$@")
-[ ${#MODULES[@]} -gt 0 ] || MODULES=(KaeruFiles KaeruFilesTests KaeruTermux_apk KaeruTermuxAPI_apk KaeruGrapheneApps KaeruQRieux kaeru_preinstall_apps)
+[ ${#MODULES[@]} -gt 0 ] || MODULES=(KaeruFiles KaeruFilesTests KaeruGrapheneApps KaeruQRieux kaeru_preinstall_apps)
 export USE_CCACHE=1 CCACHE_EXEC=/usr/bin/ccache RELEASE=RELEASE FROGGER_RECOVERY=ryu FROGGER_GAPPS=sandboxed
 # shellcheck disable=SC1091
 source build/envsetup.sh >/dev/null

@@ -9,6 +9,8 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 SP="$ROOT/out/typecheck"
 APPS=device/nothing/FroggerPro/apps
+# The combined RyuHeart sources exceed kotlinc’s default 256 MiB heap.
+if [[ $1 == RyuHeart ]]; then export JAVA_OPTS="${JAVA_OPTS:--Xmx3g}"; fi
 cd "$ROOT"
 COMPOSE=out/soong/.intermediates/external/kotlin-compose-compiler/kotlin-compose-compiler-hosted/linux_glibc_common/local-combined/kotlin-compose-compiler-hosted.jar
 FLAGS="-Xsuppress-version-warnings -Xconsistent-data-class-copy-visibility -Xsam-conversions=class -no-stdlib -no-jdk -jvm-target 21 -Xplugin=$COMPOSE -nowarn"

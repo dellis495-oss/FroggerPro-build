@@ -1545,6 +1545,11 @@ def inspect_elf_hardening(data: bytes) -> dict | None:
     }
 
 
+def _hardening_applies(elf: dict | None) -> bool:
+    """Object files, kernel modules and core dumps are never started, so they carry none of these protections."""
+    return bool(elf and elf.get("valid") and elf["elf_type"] in ("ET_EXEC", "ET_DYN"))
+
+
 def triage_bytes(data: bytes, filename: str = "") -> dict:
     """Run full offline binary triage on in-memory bytes (capped at TRIAGE_MAX_BYTES)."""
     if len(data) > TRIAGE_MAX_BYTES:
@@ -1563,7 +1568,7 @@ def triage_bytes(data: bytes, filename: str = "") -> dict:
         )
     if trailing["truncated"]:
         warnings.append(f"Truncated {trailing['container_type']} container (end marker missing)")
-    if elf and elf.get("valid"):
+    if _hardening_applies(elf):
         if not elf["is_pie"]:
             warnings.append("ELF is not PIE (ET_DYN)")
         if not elf["nx_enabled"]:
@@ -1672,6 +1677,7 @@ def triage_directory(path: Path | str, max_files: int = 200, progress=_nothing) 
 
     candidates = []
     skipped = 0
+    limit_reached = False
     for cur, dirs, files in os.walk(root, followlinks=False):
         dirs[:] = sorted(d for d in dirs if not (Path(cur) / d).is_symlink())
         for fname in sorted(files):
@@ -1679,10 +1685,11 @@ def triage_directory(path: Path | str, max_files: int = 200, progress=_nothing) 
             if fp.is_symlink():
                 skipped += 1
                 continue
-            candidates.append(fp)
             if len(candidates) >= max_files:
+                limit_reached = True
                 break
-        if len(candidates) >= max_files:
+            candidates.append(fp)
+        if limit_reached:
             break
 
     findings = []
@@ -1715,7 +1722,7 @@ def triage_directory(path: Path | str, max_files: int = 200, progress=_nothing) 
             high_entropy += 1
             flags.append(f"High entropy (whole {ent['whole']:.2f}, peak {ent['peak_window']:.2f})")
         elf = rep["elf"]
-        if elf and elf.get("valid") and (not elf["is_pie"] or not elf["nx_enabled"] or not elf["has_relro"]):
+        if _hardening_applies(elf) and (not elf["is_pie"] or not elf["nx_enabled"] or not elf["has_relro"]):
             unhardened_elfs += 1
         if flags:
             findings.append({
@@ -1735,6 +1742,7 @@ def triage_directory(path: Path | str, max_files: int = 200, progress=_nothing) 
         "scanned": scanned,
         "skipped": skipped,
         "flagged": len(findings),
+        "limit_reached": limit_reached,
         "summary": {
             "extension_mismatches": mismatches,
             "polyglots": polyglots,

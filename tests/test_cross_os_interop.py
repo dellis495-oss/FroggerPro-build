@@ -374,6 +374,15 @@ def _make_valid_sparse(fill_byte: int, blocks: int) -> bytes:
     return hdr + chdr + body
 
 
+def _kit_image(name: str, tag: str) -> bytes:
+    """Small stand-ins with the headers the installers check: a Linux boot image and an AVB vbmeta."""
+    if name == "boot.img":
+        return (b"ANDROID!" + b"\0" * 36 + f"pmos_root_uuid={tag}".encode()).ljust(4096, b"\0")
+    if name == "vbmeta.img":
+        return (b"AVB0" + (1).to_bytes(4, "big") + b"\0" * 248 + tag.encode()).ljust(4096, b"\0")
+    return f"{tag}-{name}".encode("utf-8") * 16
+
+
 def test_field_usb_kit_python_to_cpp_recovery_single_and_split(tmp_path: Path):
     gxx = shutil.which("g++")
     if not gxx:
@@ -433,7 +442,7 @@ def test_field_usb_kit_python_to_cpp_recovery_single_and_split(tmp_path: Path):
         bundle.mkdir(parents=True)
         sums = []
         for img in ("boot.img", "init_boot.img", "vendor_boot.img", "dtbo.img", "vbmeta.img"):
-            data = f"{mode}-{img}".encode("utf-8") * 16
+            data = _kit_image(img, mode)
             (bundle / img).write_bytes(data)
             sums.append(f"{hashlib.sha256(data).hexdigest()}  {img}")
         simg = _make_valid_sparse(fill, blocks)
@@ -458,7 +467,7 @@ def test_field_usb_kit_python_to_cpp_recovery_single_and_split(tmp_path: Path):
         assert res.returncode == 0, f"{mode} failed: {res.stderr}"
         assert "KIT_INSTALL_OK" in res.stdout
         assert (by_name / "ryu_linux").read_bytes()[:4096] == bytes([fill]) * 4096
-        assert (by_name / "boot_b").read_bytes()[: len(f"{mode}-boot.img") * 16] == f"{mode}-boot.img".encode("utf-8") * 16
+        assert (by_name / "boot_b").read_bytes() == _kit_image("boot.img", mode)
 
         # Tamper 1 byte in first rootfs part -> C++ must fail closed before writing
         target_part = kit_dir / man["linux"]["rootfs_parts"][0]["file"]
@@ -677,7 +686,7 @@ def test_field_usb_kit_live_kaeru_usb_linux_list_verify_dry_run(tmp_path: Path):
     bundle.mkdir(parents=True)
     sums = []
     for img in ("boot.img", "init_boot.img", "vendor_boot.img", "dtbo.img", "vbmeta.img"):
-        data = f"usbsh-{img}".encode("utf-8") * 16
+        data = _kit_image(img, "usbsh")
         (bundle / img).write_bytes(data)
         sums.append(f"{hashlib.sha256(data).hexdigest()}  {img}")
     simg = _make_valid_sparse(0x55, 4)
@@ -697,6 +706,8 @@ def test_field_usb_kit_live_kaeru_usb_linux_list_verify_dry_run(tmp_path: Path):
     for p in ("boot_b", "init_boot_b", "vendor_boot_b", "dtbo_b", "vbmeta_b"):
         (by_name / p).write_bytes(b"\x00" * 4096)
 
+    (by_name / "vbmeta_a").write_bytes(_kit_image("vbmeta.img", "android"))
+
     env = os.environ.copy()
     env["KAERU_PROC_MOUNTS"] = str(tmp_path / "empty.mounts")
     (tmp_path / "empty.mounts").write_text("", encoding="utf-8")
@@ -709,8 +720,9 @@ def test_field_usb_kit_live_kaeru_usb_linux_list_verify_dry_run(tmp_path: Path):
 
     r_dry = subprocess.run(
         [sh_bin, str(script), "--install", str(kit_dir), "--dry-run", "--root", str(fake_root), "--slot-suffix", "_a"],
-        env=env, capture_output=True, text=True, check=True,
+        env=env, capture_output=True, text=True,
     )
+    assert r_dry.returncode == 0, r_dry.stdout + r_dry.stderr
     assert "DRY_RUN=OK" in r_dry.stdout
     assert "active=_a target=_b" in r_dry.stdout
 
@@ -846,3 +858,242 @@ def test_burn_sweep_parity_and_no_title_leak():
     assert "DO-NOT-LEAK-BODY" not in json.dumps(summary)
     assert [n.id for n in vault.notes] == [keep.id]
 
+
+# ---------------------------------------------------------------------------
+# 17. Wave 12: KCV1 PNG Cover Carrier Exact SHA-256 Parity
+# ---------------------------------------------------------------------------
+
+def test_kcv1_png_cover_carrier_exact_parity_with_kotlin():
+    import kaeru_drop_core as drop
+
+    kt_test = FP_ROOT / "apps" / "KaeruDrop" / "core" / "test" / "CoverCarrierTest.kt"
+    cover_b64 = _extract_regex(kt_test, r'val coverB64 = "([^"]+)"')
+    carrier_b64 = _extract_regex(kt_test, r'val carrierB64 = "([^"]+)"')
+    want_payload_sha = _extract_regex(kt_test, r'val expectedPayloadSha = "([0-9a-f]{64})"')
+    want_carrier_sha = _extract_regex(kt_test, r'val expectedCarrierSha = "([0-9a-f]{64})"')
+    assert want_carrier_sha.startswith("6509dde3")
+
+    cover = base64.b64decode(cover_b64)
+    expected_carrier = base64.b64decode(carrier_b64)
+    payload = b"Ryu KaeruDrop KCV1 PNG cover carrier vector!"
+    salt = bytes.fromhex("00112233445566778899aabbccddeeff")
+    nonce = bytes.fromhex("102030405060708090a0b0c0")
+
+    packed = drop.pack_cover_png(
+        cover,
+        payload,
+        "kcv1-test-pass",
+        filename="secret.txt",
+        salt=salt,
+        nonce=nonce,
+        iterations=10_000,
+    )
+    assert packed == expected_carrier
+    assert hashlib.sha256(packed).hexdigest() == want_carrier_sha
+
+    unpacked = drop.unpack_cover_png(expected_carrier, "kcv1-test-pass")
+    assert unpacked.filename == "secret.txt"
+    assert unpacked.data == payload
+    assert unpacked.payload_sha256 == want_payload_sha
+    assert unpacked.cover_sha256 == want_carrier_sha
+    assert unpacked.iterations == 10_000
+
+
+# ---------------------------------------------------------------------------
+# 18. Wave 12: KaeruOSINT IocCorrelator Canonical Defanged JSON Parity
+# ---------------------------------------------------------------------------
+
+def test_ioc_correlator_canonical_defanged_json_parity_with_kotlin():
+    import kaeru_osint_core as osint
+
+    kt_src = FP_ROOT / "apps" / "KaeruOSINT" / "src" / "org" / "froggerpro" / "osint" / "IocCorrelator.kt"
+    src_text = kt_src.read_text(encoding="utf-8")
+    assert "object IocCorrelator" in src_text
+    assert "fun toCanonicalJson(): String" in src_text
+
+    cases = {
+        "case-a": (
+            "Host 198.51.100.42 url https://c2.bad.example/api "
+            "CVE-2025-12345 hash d41d8cd98f00b204e9800998ecf8427e "
+            "mac aa-bb-cc-dd-ee-01"
+        ),
+        "case-b": (
+            "Defanged hxxps[://]c2[.]bad[.]example/api and 198[.]51[.]100[.]42 "
+            "seen with 203.0.113.9 and CVE-2025-12345"
+        ),
+        "case-c": "Unique only 192.0.2.5",
+    }
+    rep = osint.correlate_case_iocs(cases)
+    assert rep["case_count"] == 3
+    assert rep["overlap_count"] == 4
+    py_json = osint.correlation_to_canonical_json(rep)
+    py_md = osint.correlation_to_markdown(rep)
+    assert "hxxps://c2[.]bad[.]example/api" in py_json
+    assert "198[.]51[.]100[.]42" in py_json
+    assert "c2[.]bad[.]example" in py_json
+
+    kotlinc = FB_ROOT.parent / "external" / "kotlinc" / "bin" / "kotlinc"
+    stdlib = FB_ROOT.parent / "external" / "kotlinc" / "lib" / "kotlin-stdlib.jar"
+    if kotlinc.is_file() and stdlib.is_file() and shutil.which("java"):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            driver = tmp / "IocCheck.kt"
+            driver.write_text(
+                'import org.froggerpro.osint.IocCorrelator\n'
+                'fun main() {\n'
+                '    val cases = linkedMapOf(\n'
+                '        "case-a" to "Host 198.51.100.42 url https://c2.bad.example/api CVE-2025-12345 hash d41d8cd98f00b204e9800998ecf8427e mac aa-bb-cc-dd-ee-01",\n'
+                '        "case-b" to "Defanged hxxps[://]c2[.]bad[.]example/api and 198[.]51[.]100[.]42 seen with 203.0.113.9 and CVE-2025-12345",\n'
+                '        "case-c" to "Unique only 192.0.2.5"\n'
+                '    )\n'
+                '    val rep = IocCorrelator.correlate(cases)\n'
+                '    println(rep.toCanonicalJson())\n'
+                '    println("===MD===")\n'
+                '    print(rep.toMarkdown())\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            out_dir = tmp / "cls"
+            out_dir.mkdir()
+            subprocess.run([str(kotlinc), "-d", str(out_dir), str(kt_src), str(driver)], check=True, capture_output=True, text=True)
+            res = subprocess.run(["java", "-cp", f"{out_dir}:{stdlib}", "IocCheckKt"], check=True, capture_output=True, text=True)
+            got_json, got_md = res.stdout.split("\n===MD===\n", 1)
+            assert got_json == py_json
+            assert got_md == py_md
+
+# 17. Every shared file type, written by the real app code of one OS and opened by the other
+# ---------------------------------------------------------------------------
+
+PW, DECOY_PW, ROUNDS = "real-pässword-1", "decoy-password-2", 10_000
+TEXT = 'Ryū "quoted" \\ line\nnext 🐸'
+OTP = "otpauth://totp/Ry%C5%AB:me?secret=JBSWY3DPEHPK3PXP&issuer=Ry%C5%AB"
+HMAC_RESPONSE = bytes(range(1, 21))
+PHOTO = b"\xff\xd8\xff\xda\x00\x02\xff\xd9"
+DUAL_SLOTS = (("dual", None), ("dual-yk-serial", HMAC_RESPONSE), ("dual-yk-noserial", HMAC_RESPONSE))
+
+
+@pytest.fixture(scope="module")
+def kotlin_vaults(tmp_path_factory):
+    """Compile the Android cores with tests/CrossOsVaults.kt and return a runner for it."""
+    kotlinc = FB_ROOT.parent / "external" / "kotlinc" / "bin" / "kotlinc"
+    stdlib = FB_ROOT.parent / "external" / "kotlinc" / "lib" / "kotlin-stdlib.jar"
+    if not (kotlinc.is_file() and stdlib.is_file() and shutil.which("java")):
+        pytest.skip("needs external/kotlinc and java")
+    apps = FP_ROOT / "apps"
+    common = apps / "KaeruCommon" / "src" / "org" / "froggerpro" / "common"
+    sources = [common / f"{name}.kt" for name in ("YubiKeyAccess", "KaeruDuressEnvelope", "KaeruQrStream", "KaeruCaseBundle")]
+    for app, pkg in (("KaeruPass", "pass"), ("KaeruNotes", "notes"), ("KaeruDrop", "drop"), ("KaeruCamera", "camera")):
+        sources += sorted((apps / app / "core" / "src" / "org" / "froggerpro" / pkg / "core").glob("*.kt"))
+    out = tmp_path_factory.mktemp("cross-os-vaults")
+    env = {**os.environ, "JAVA_OPTS": os.environ.get("JAVA_OPTS", "-Xmx3g")}
+    built = subprocess.run([str(kotlinc), "-d", str(out), *map(str, sources), str(FB_ROOT / "tests" / "CrossOsVaults.kt")],
+                           env=env, capture_output=True, text=True)
+    assert built.returncode == 0, built.stderr[-3000:]
+
+    def run(mode: str, folder: Path) -> None:
+        res = subprocess.run(["java", "-cp", f"{out}:{stdlib}", "CrossOsVaultsKt", mode, str(folder)],
+                             capture_output=True, text=True)
+        assert res.returncode == 0 and "KOTLIN_OK" in res.stdout, res.stderr[-3000:]
+    return run
+
+
+def _cover_png() -> bytes:
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\0\xff\0\0")) + chunk(b"IEND", b""))
+
+
+def _vault(kind: str, title: str):
+    import kaeru_notes_core as nc
+    import kaeru_pass_core as pc
+    if kind == "pass":
+        return pc.PassVault(entries=[pc.PassEntry(title=title, password=TEXT, totp_uri=OTP)])
+    return nc.NotesVault(notes=[nc.NoteEntry(title=title, body=TEXT)])
+
+
+def _check_vault(kind: str, vault, title: str) -> None:
+    (item,) = vault.entries if kind == "pass" else vault.notes
+    assert (item.title, item.password if kind == "pass" else item.body) == (title, TEXT)
+
+
+def test_linux_opens_what_android_writes(kotlin_vaults, tmp_path):
+    import kaeru_camera_core as cam
+    import kaeru_drop_core as drop
+    import kaeru_notes_core as nc
+    import kaeru_pass_core as pc
+
+    (tmp_path / "cover.png").write_bytes(_cover_png())
+    kotlin_vaults("write", tmp_path)
+
+    def data(name):
+        return (tmp_path / name).read_bytes()
+
+    for kind, mod, load in (("pass", pc, pc.decrypt_vault), ("notes", nc, nc.decrypt_notes)):
+        opened = pc.decrypt_vault_open if kind == "pass" else nc.decrypt_notes_open
+        _check_vault(kind, load(data(f"{kind}-plain"), PW), "real")
+        for tag in ("serial", "noserial"):
+            _check_vault(kind, load(data(f"{kind}-yk-{tag}"), PW, HMAC_RESPONSE), "real")
+        for tag, hmac_response in DUAL_SLOTS:
+            blob = data(f"{kind}-{tag}")
+            real, decoy = opened(blob, PW, hmac_response), opened(blob, DECOY_PW, hmac_response)
+            assert not real.is_duress and decoy.is_duress
+            _check_vault(kind, real.vault, "real")
+            _check_vault(kind, decoy.vault, "decoy")
+    got = qr_stream.decode_stream(data("kqr1").decode().split("\n"), PW)
+    assert (got.filename, got.data.decode()) == ("Ryū.txt", TEXT)
+    part = qr_stream.load_session(tmp_path / "kqr1-session")
+    assert part.received_count == 1 and 2 not in part.missing_indices
+    archive = qr_stream.decode_archive_stream(data("kqa1").decode().split("\n"), PW)
+    assert [(e.name, e.data) for e in archive] == [("a.txt", TEXT.encode()), ("b.bin", PHOTO)]
+    case = cam.verify_forensic_kcase(tmp_path / "camera.kcase", PW, hmac_key=PW, require_hmac=True, iterations=ROUNDS)
+    assert case["valid"], case["errors"]
+    hidden = drop.unpack_cover_png(data("carrier.png"), PW)
+    assert (hidden.filename, hidden.data.decode()) == ("Ryū.txt", TEXT)
+    (spec,) = pc.import_totp_ring(data("ring.kotp"), PW)
+    assert spec.to_uri() == pc.parse_otpauth(OTP).to_uri()
+
+
+def test_android_opens_what_linux_writes(kotlin_vaults, tmp_path):
+    import kaeru_camera_core as cam
+    import kaeru_drop_core as drop
+    import kaeru_notes_core as nc
+    import kaeru_pass_core as pc
+
+    def out(name, data):
+        (tmp_path / name).write_bytes(data)
+
+    for kind in ("pass", "notes"):
+        plain, bound, dual = ((pc.encrypt_vault, pc.encrypt_vault_yubikey, pc.encrypt_vault_with_duress) if kind == "pass" else
+                              (nc.encrypt_notes, nc.encrypt_notes_yubikey, nc.encrypt_notes_with_duress))
+        real, decoy = _vault(kind, "real"), _vault(kind, "decoy")
+        out(f"{kind}-plain", plain(real, PW, ROUNDS))
+        out(f"{kind}-dual", dual(real, PW, decoy, DECOY_PW, iterations=ROUNDS))
+        for tag, serial in (("serial", "12345678"), ("noserial", "")):  # the bind sheet says "serial (optional)"
+            header = yk.YubiKeyHeader(serial=serial, slot=2, challenge_hex="ab" * 32, mode="hmac-sha1-composite")
+            out(f"{kind}-yk-{tag}", bound(real, PW, header, HMAC_RESPONSE, ROUNDS))
+            out(f"{kind}-dual-yk-{tag}", dual(real, PW, decoy, DECOY_PW, iterations=ROUNDS,
+                                              yubikey_header=header, hmac_response=HMAC_RESPONSE))
+    frames = qr_stream.encode_stream(TEXT.encode(), "Ryū.txt", passphrase=PW, iterations=ROUNDS)
+    out("kqr1", "\n".join(reversed(frames)).encode())
+    part = qr_stream.StreamReassembler()
+    part.add_frame(qr_stream.encode_stream(bytes(900), "part.bin", chunk_bytes=240)[1])
+    qr_stream.save_session(part, tmp_path / "kqr1-session")
+    out("kqa1", "\n".join(qr_stream.encode_archive_stream([("a.txt", TEXT.encode()), ("b.bin", PHOTO)],
+                                                          passphrase=PW, iterations=ROUNDS)).encode())
+    cam.pack_forensic_kcase(tmp_path / "camera.kcase", PHOTO, PW, note="Ryū", hmac_key=PW, iterations=ROUNDS)
+    out("carrier.png", drop.pack_cover_png(_cover_png(), TEXT.encode(), PW, filename="Ryū.txt", iterations=ROUNDS))
+    out("ring.kotp", pc.export_totp_ring([OTP], PW, iterations=ROUNDS))
+    kotlin_vaults("read", tmp_path)
+
+    # Android saved the decoy slot of each dual-slot file: the real slot must still open here.
+    for kind, opened in (("pass", pc.decrypt_vault_open), ("notes", nc.decrypt_notes_open)):
+        for tag, hmac_response in DUAL_SLOTS:
+            blob = (tmp_path / f"{kind}-{tag}.saved").read_bytes()
+            _check_vault(kind, opened(blob, PW, hmac_response).vault, "real")
+            _check_vault(kind, opened(blob, DECOY_PW, hmac_response).vault, "edited")

@@ -121,6 +121,21 @@ expected_timestamp=$(awk -F= '$1 == "post-timestamp" { print $2 }' <<< "$metadat
     || die "OTA metadata is missing the target fingerprint or timestamp"
 
 say "Preflight: $ZIP ($(date -r "$ZIP" '+%F %T'))"
+# A later local build can have the same file name as a staged or published release.
+zip_sha=$(sha256sum -- "$ZIP" | cut -d' ' -f1) && [[ "$zip_sha" =~ ^[0-9a-f]{64}$ ]] || die "cannot hash $ZIP"
+echo "  SHA-256: $zip_sha"
+zip_name=$(basename -- "$ZIP")
+staged=$FB/releases/${zip_name%.zip}/$zip_name.sha256
+if [ -f "$staged" ]; then
+    if [ "$(cut -d' ' -f1 "$staged")" = "$zip_sha" ]; then
+        echo "  ok  same file as the staged release"
+    elif [ "$EXPLICIT_ZIP" -eq 1 ]; then
+        echo "  WARNING: this is NOT the staged release of the same name in ${staged%/*}"
+    else
+        die "$ZIP has the same name as the release in ${staged%/*} but different content.
+       Pass the zip you want as an argument."
+    fi
+fi
 # Check that every required stock firmware partition is in the selected payload.
 python3 -I - "$ZIP" "$ROOT" <<'PY_PAYLOAD' || die "OTA firmware check failed"
 import base64
@@ -193,15 +208,39 @@ say "Phone"
 phone_serial=$(adb get-serialno 2>/dev/null | tr -d '\r') || die "could not select a single ADB device"
 [[ -n "$phone_serial" && "$phone_serial" != unknown ]] || die "ADB did not identify the connected device"
 export ANDROID_SERIAL="$phone_serial"
+# Streaming sideload does not stage the whole ZIP. Reserve working space for snapshots.
+check_resources() {
+    local charge free
+    charge=$(adb shell cat /sys/class/power_supply/battery/capacity | tr -d '\r') || die "cannot read battery capacity"
+    [[ $charge =~ ^[0-9]{1,3}$ ]] && (( 10#$charge >= 30 && 10#$charge <= 100 )) || die "Charge battery to at least 30% before sideload"
+    if [[ $1 == device ]]; then
+        free=$(adb shell df -k /data | awk 'END {print $4}') || die "cannot read free space"
+        [[ $free =~ ^[0-9]+$ ]] && (( free >= 1048576 )) || die "Need at least 1 GiB free on /data for update headroom"
+    else
+        echo "Recovery cannot reliably inspect encrypted /data. Check snapshot space in Android." >&2
+    fi
+}
+diagnostics() {
+    [[ -f "$FB/health-report.py" ]] || return 0
+    local file
+    mkdir -p "$FB/logs" || return 0
+    file=$(mktemp "$FB/logs/boot-health-XXXXXX.json") || return 0
+    if python3 "$FB/health-report.py" --output "$file" >/dev/null; then
+        echo "Boot diagnostics saved to $file"
+    else
+        echo "Boot diagnostics unavailable" >&2
+    fi
+}
 source_slot=
 case "$(state)" in
     device)
         check_phone_device
         check_installed_build
+        check_resources device
         source_slot=$(phone_prop ro.boot.slot_suffix || true)
         refuse_linux_target device
         echo "Android is up; restarting into Ryu Recovery's USB install" ;;
-    recovery) check_phone_device; refuse_linux_target recovery; echo "already in recovery" ;;
+    recovery) check_phone_device; refuse_linux_target recovery; check_resources recovery; echo "already in recovery" ;;
     sideload)
         # Sideload mode has no shell, so the other slot cannot be read.
         die "phone is already in sideload mode, where the other slot cannot be checked for Linux.
@@ -210,6 +249,7 @@ case "$(state)" in
 esac
 
 # Not a shell command: adb stays off in Ryu Recovery until someone turns it on there.
+trap 'rc=$?; trap - EXIT; if (( rc != 0 )); then diagnostics; fi; exit "$rc"' EXIT
 adb reboot sideload-auto-reboot
 wait_state sideload 180 || die "Ryu Recovery did not start its USB install within 3 min"
 
@@ -246,6 +286,8 @@ if [[ "$source_slot" = _a || "$source_slot" = _b ]]; then
         || die "phone did not boot the other slot; started on $source_slot, now ${installed_slot:-unknown}"
 fi
 adb shell 'echo "build: $(getprop ro.build.date)  slot: $(getprop ro.boot.slot_suffix)  $(getprop ro.kaeru.name) $(getprop ro.kaeru.version)"' | tr -d '\r'
+diagnostics
+trap - EXIT
 crashes=$(adb shell 'logcat -b crash -d 2>/dev/null | grep -c "FATAL EXCEPTION IN SYSTEM PROCESS" || true' | tr -d '\r')
 [ "${crashes:-0}" = 0 ] && echo "system_server: no crashes" || echo "WARNING: $crashes system_server crashes (adb logcat -b crash -d)"
 # A /data update can take precedence over the OTA's copy of a system app.

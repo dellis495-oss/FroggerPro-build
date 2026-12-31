@@ -125,6 +125,65 @@ def test_site_updates_json_and_sitemap_xml_valid():
     assert "https://reapingonline.org/legal" in locs
 
 
+def _text(name: str) -> str:
+    return (SITE_DIR / name).read_text(encoding="utf-8")
+
+
+def test_site_offers_one_release_everywhere():
+    """The feed, the page and every download link must name the same published files."""
+    [entry] = json.loads(_text("updates.json"))
+    [item] = entry["files"]
+    page = _text("downloads.html")
+    assert entry["version"] in item["filename"] and item["url"].endswith("/" + item["filename"])
+    assert set(re.findall(r"RyuKaeruOS-[0-9.]+-\d{8}-FroggerPro", page)) == {item["filename"][:-4]}
+    assert f'id="rom-sha256">SHA-256: <code>{item["sha256"]}</code>' in page
+    assert f"{item['size'] / 2**30:.2f} GiB" in page
+    assert f'data-current-version="{entry["version"]}"' in page
+    apps = re.findall(r"<strong>([A-Za-z]+)™? v([0-9.]+)</strong>(.*?)</tr>", page, re.S)
+    assert len(apps) == int(re.search(r'stat-val">(\d+)</span>\s*<span class="stat-lbl">Android standalone', _text("index.html"))[1])
+    hashes = [re.search(r"<small><code>([0-9a-f]{64})<", row)[1] for _, _, row in apps]
+    assert len(set(hashes)) == len(apps)
+    [version] = {v for _, v, _ in apps}
+    assert set(re.findall(r"-v([0-9.]+)-arm64\.apk", page)) == {version}
+    assert f"Standalone Kaeru Suite {version} for" in page
+    # No page may talk about a ROM that is newer than the published one.
+    newest = [int(n) for n in entry["version"].split(".")]
+    for hf in _html_files():
+        for found in re.findall(r"(?:Android|ROM|KaeruOS|in|to)\s+(?:<\w+>)?(1\.0\.\d+)", hf.read_text(encoding="utf-8")):
+            assert [int(n) for n in found.split(".")] <= newest, f"{hf.name} mentions unpublished {found}"
+
+
+def test_site_does_not_oversell():
+    for hf in _html_files():
+        text = re.sub(r"\s+", " ", hf.read_text(encoding="utf-8"))
+        assert not re.search(r"out of testing|&amp; functional|active &amp; verified", text, re.I), hf.name
+    index, page = _text("index.html"), _text("downloads.html")
+    for name, text, start in (("index", index, 'id="field-usb"'), ("downloads", page, 'id="field-kit"')):
+        section = re.sub(r"\s+", " ", text[text.index(start):][:2500])
+        assert re.search(r"not (?:in any download|published)", section, re.I), name
+        assert re.search(r"not (?:been )?(?:phone )?tested", section), name
+    # Holding a button can erase the phone. That warning must not get lost in a redesign.
+    assert "erase the whole phone" in index
+    assert 'id="known-problems"' in index and '/#known-problems' in page
+
+
+def test_site_anchors_resolve():
+    ids = {hf.stem: set(re.findall(r'\bid="([^"]+)"', hf.read_text(encoding="utf-8"))) for hf in _html_files()}
+    for hf in _html_files():
+        text = hf.read_text(encoding="utf-8")
+        for page, anchor in re.findall(r'href="(/|/downloads|/legal)?#([^"]+)"', text):
+            target = {"": hf.stem, "/": "index"}.get(page, page.lstrip("/"))
+            assert anchor in ids[target], f"{hf.name}: {page}#{anchor}"
+        for anchor in re.findall(r'data-copy-target="#([^" ]+)', text):
+            assert anchor in ids[hf.stem], f"{hf.name}: copy target #{anchor}"
+
+
+def test_site_pages_share_one_stylesheet_address():
+    # /assets is cached for a week; two addresses mean one page keeps the old look.
+    for asset in ("style.css", "site.js"):
+        assert len({x for hf in _html_files() for x in re.findall(re.escape(asset) + r"[^\"]*", hf.read_text(encoding="utf-8"))}) == 1
+
+
 def test_site_zero_aera_references():
     for p in SITE_DIR.rglob("*"):
         if not p.is_file() or p.suffix.lower() not in (".html", ".css", ".js", ".xml", ".json", ".txt", ".md"):
@@ -207,3 +266,5 @@ def test_update_site_downloads_compat_on_tmp_copy(tmp_path: Path):
     assert rom_name in updated
     assert fake_sha in updated
     assert "1.0.99" in updated
+    index = (tmp_site / "index.html").read_text(encoding="utf-8")
+    assert f'<span class="stat-val">{len(app_names)}</span>' in index

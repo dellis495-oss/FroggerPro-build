@@ -12,7 +12,7 @@ TOP = Path(__file__).resolve().parents[2]
 REC = TOP / "bootable/recovery"
 RYU = TOP / "device/nothing/FroggerPro/recovery/ryu"
 PATCH = TOP / "patches/0036-recovery-ryu-hooks.patch"
-PATCHED = ["Android.bp", "install/install.cpp", "recovery.cpp", "recovery_main.cpp",
+PATCHED = ["Android.bp", "fastboot/fastboot.cpp", "fuse_sideload/fuse_sideload.cpp", "install/install.cpp", "recovery.cpp", "recovery_main.cpp",
            "recovery_ui/include/recovery_ui/device.h",
            "recovery_ui/screen_ui.cpp", "recovery_ui/include/recovery_ui/screen_ui.h"]
 
@@ -64,15 +64,32 @@ def test_usb_debugging_and_its_keys_wait_for_the_device():
     assert main.count("copy_userdata_files()") == 1
 
 
+def git_rec(*args):
+    return subprocess.run(["git", "-C", REC, *args], capture_output=True, check=True).stdout
+
+
 def test_patch_file_is_the_working_tree(tmp_path):
+    """Without the patch, each file is the last version from before it. The patch may be committed or not."""
+    patched = re.findall(r"^diff --git a/bootable/recovery/(\S+) ", PATCH.read_text(), re.M)
+    assert sorted(patched) == sorted(PATCHED)
     for name in PATCHED:
-        old = subprocess.run(["git", "-C", REC, "show", f"HEAD:{name}"], capture_output=True, check=True).stdout
         f = tmp_path / "bootable/recovery" / name
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_bytes(old)
+        f.write_bytes((REC / name).read_bytes())
+    subprocess.run(["patch", "-p1", "--reverse", "--force", "-i", PATCH], cwd=tmp_path, check=True, capture_output=True)
+    for name in PATCHED:
+        plain = (tmp_path / "bootable/recovery" / name).read_bytes()
+        before = [git_rec("show", f"{c}:{name}") for c in git_rec("log", "-3", "--format=%H", "--", name).decode().split()]
+        assert plain in before, f"{name}: changes that are not in {PATCH.name}"
     subprocess.run(["patch", "-p1", "--forward", "-i", PATCH], cwd=tmp_path, check=True, capture_output=True)
     for name in PATCHED:
         assert (tmp_path / "bootable/recovery" / name).read_bytes() == (REC / name).read_bytes(), name
+
+
+def test_every_change_in_recovery_is_in_a_patch():
+    """What is only in this folder is gone after the next repo sync."""
+    changed = git_rec("diff", "--name-only", "HEAD").decode().split()
+    assert set(changed) <= set(PATCHED)
 
 
 def test_device_never_mounts_data_or_starts_keymint():

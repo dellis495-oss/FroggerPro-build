@@ -402,8 +402,8 @@ class Window(Pages):
         dlg.present(self)
 
     def _sync_sheet(self):
-        if self.vault is None or self.is_duress:
-            return self.say("Sync is unavailable right now")
+        if self.vault is None:
+            return self.say("Unlock the vault first")
         default_remote = str(ksync.sync_dir_for("pass") / "kaerupass.kpv") if not ksync.DEFAULT_SYNC_ROOT.is_symlink() else ""
         state = {"remote": default_remote, "remote_pw": ""}
         rem_e = entry("Remote vault path (ryu_shared)", lambda t: state.__setitem__("remote", t.strip()))
@@ -480,8 +480,11 @@ class Window(Pages):
         )
         dlg.present(self)
 
+    def _shows_dual_slots(self):
+        return self.open_result is not None and self.open_result.has_dual_slots and not self.is_duress
+
     def _yubikey_setup_sheet(self):
-        if self.vault is None or self.is_duress:
+        if self.vault is None:
             return
         info = yk.detect_yubikeys()
         serials = info.get("serials") or []
@@ -494,8 +497,11 @@ class Window(Pages):
                 return self.say("Unlock the vault first")
             snap = copy.deepcopy(self.vault)
             pw = self.passphrase
+            in_decoy = self.is_duress  # now: a lock clears it before work() runs
 
             def work():
+                if in_decoy:  # a single-slot file would destroy the other slot
+                    raise yk.YubiKeyError("YubiKey challenge-response failed: no response")
                 hdr = yk.YubiKeyHeader(serial=state["serial"], slot=state["slot"], challenge_hex=yk.new_challenge_hex(), mode=state["mode"])
                 hmac_buf = yk.challenge_response(hdr.slot, hdr.challenge_hex, serial=hdr.serial or None)
                 try:
@@ -512,7 +518,7 @@ class Window(Pages):
                 self.say("Vault bound to YubiKey (KPV2)")
                 self._render_tools()
 
-            if self.open_result is not None and self.open_result.has_dual_slots:
+            if self._shows_dual_slots():
                 ui.ask(
                     dlg,
                     "Replace dual-slot vault?",
@@ -525,7 +531,7 @@ class Window(Pages):
                 ui.background(work, done, self.fail)
 
         dual_warn = []
-        if self.open_result is not None and self.open_result.has_dual_slots:
+        if self._shows_dual_slots():
             dual_warn.append(ui.label(
                 "Warning: binding single-slot KPV2 replaces the current dual-slot vault.",
                 "warning",
@@ -549,7 +555,7 @@ class Window(Pages):
         dlg.present(self)
 
     def _duress_setup_sheet(self):
-        if self.vault is None or self.is_duress:
+        if self.vault is None:
             return
         state = {"pw": "", "repeat": "", "name": "Field Vault"}
 
@@ -563,8 +569,11 @@ class Window(Pages):
             decoy_pw = state["pw"]
             decoy_vault = core.PassVault(name=state["name"].strip() or "Field Vault")
             yk_hdr = self.yk_header
+            in_decoy = self.is_duress  # now: a lock clears it before work() runs
 
             def work():
+                if in_decoy:  # sealing again would destroy the other slot
+                    raise OSError("Could not write the vault file")
                 hmac_buf = None
                 try:
                     hdr = yk.YubiKeyHeader.from_dict(yk_hdr) if yk_hdr is not None else None
@@ -604,7 +613,7 @@ class Window(Pages):
         dlg.present(self)
 
     def _shamir_sheet(self):
-        if self.vault is None or self.is_duress:
+        if self.vault is None:
             return
         state = {"secret": "", "shares": [], "raw_shares": "", "recovered": "", "shown": False}
 
@@ -772,7 +781,7 @@ class Window(Pages):
         dlg.present(self)
 
     def _health_sheet(self):
-        if self.vault is None or self.is_duress:
+        if self.vault is None:
             return
         snapshot = copy.deepcopy(self.vault)
         content = ui.column(spacing=10)
@@ -836,7 +845,7 @@ class Window(Pages):
         ui.background(lambda: core.audit_vault_health(snapshot), render_audit, self.fail)
 
     def _totp_export_sheet(self):
-        if self.vault is None or self.is_duress:
+        if self.vault is None:
             return
         totp_count = sum(1 for e in self.vault.entries if e.totp_uri)
         if not totp_count:
@@ -882,7 +891,7 @@ class Window(Pages):
         dlg.present(self)
 
     def _totp_import_sheet(self):
-        if self.vault is None or self.is_duress:
+        if self.vault is None:
             return
         state = {"pw": ""}
         pw_e = entry("Ring passphrase", lambda t: state.__setitem__("pw", t), secret=True)
@@ -902,21 +911,9 @@ class Window(Pages):
                 dlg.close()
 
                 def done(specs):
-                    if self.vault is None or self.is_duress:
+                    if self.vault is None:
                         return
-                    added = 0
-                    for spec in specs:
-                        uri = spec.to_uri()
-                        if any(e.totp_uri == uri for e in self.vault.entries):
-                            continue
-                        title = f"{spec.issuer}: {spec.account}".strip(": ") if (spec.issuer or spec.account) else "Imported TOTP"
-                        self.vault.add_or_update(core.PassEntry(
-                            title=title,
-                            username=spec.account,
-                            totp_uri=uri,
-                            group="TOTP",
-                        ))
-                        added += 1
+                    added = core.add_totp_specs(self.vault, specs)
                     if added:
                         self._persist(f"Imported {added} TOTP code(s)")
                     else:
@@ -1003,8 +1000,8 @@ class Window(Pages):
 
         ssh_box, _ = text_box("Paste OpenSSH public key (ssh-ed25519 / ssh-rsa / ecdsa)", self._inspect_ssh)
         security_cards = []
-        if self.vault is not None and not self.is_duress:
-            yk_badge = ui.badge("KPV2 bound", "good") if self.yk_header else ui.badge("KPV1", "")
+        if self.vault is not None:  # the same card in a decoy session: a missing one gives the real vault away
+            yk_badge = ui.badge("KPV2 bound", "good") if self.yk_header else ui.badge("No YubiKey", "")
             adv_tools = ui.column(
                 ui.line(
                     ui.main_button("Shamir split (KSS1)", self._shamir_sheet),

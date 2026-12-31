@@ -547,7 +547,10 @@ def backup_verify(
         argv.extend(["--id", validate_backup_id(snap_id)])
     rc, out, err = runner(argv, timeout=30.0)
     combined = out if out.strip() else err
-    return parse_backup_verify(combined, returncode=rc)
+    result = parse_backup_verify(combined, returncode=rc)
+    if rc != 0 and not result["checked"]:  # it stopped before the first snapshot, e.g. locked storage
+        result["error"] = (err or out or f"exit {rc}").strip().splitlines()[-1][:160]
+    return result
 
 
 def backup_prune(app: str, keep: int, runner=_default_runner, which=shutil.which) -> dict[str, Any]:

@@ -37,6 +37,12 @@ class RyuPerfTest(unittest.TestCase):
         self.assertEqual(m["missed_vsync"], 120)
         self.assertEqual(m["slow_ui_thread"], 210)
 
+    def test_empty_or_missing_sample(self):
+        base = {"launcher": {"total_frames": 500}}
+        for current in ({}, {"launcher": {"total_frames": 0}}, {"other": {"total_frames": 4}}):
+            with self.assertRaises(ValueError):
+                ryu_perf.compare_baselines(current, base)
+
     def test_compare_baselines_detects_regressions(self):
         base = {"com.android.systemui": {"janky_pct": 10.0, "p95_ms": 20, "p99_ms": 30}}
         ok = {"com.android.systemui": {"janky_pct": 11.5, "p95_ms": 24, "p99_ms": 38}}
@@ -95,6 +101,25 @@ class RyuPerfTest(unittest.TestCase):
             self.assertIn("janky_pct", md_text)
             self.assertIn("p95_ms", md_text)
             self.assertIn("p99_ms", md_text)
+
+    def test_compare_without_measurements_is_not_a_pass(self):
+        good = {"total_frames": 1000, "janky_frames": 50, "janky_pct": 5.0, "p50_ms": 8, "p95_ms": 18, "p99_ms": 28}
+        empty = {"total_frames": 0, "janky_frames": 0, "janky_pct": 0.0, "p50_ms": None, "p95_ms": None, "p99_ms": None}
+        with tempfile.TemporaryDirectory() as tmp:
+            base, cur = Path(tmp) / "base.json", Path(tmp) / "cur.json"
+            base.write_text(json.dumps({"packages": {"com.android.systemui": good}}))
+            for packages in ({"com.android.systemui": empty}, {}, {"other.app": good}):
+                cur.write_text(json.dumps({"packages": packages}))
+                for extra in ([], ["--report-md"], ["--json"]):
+                    r = subprocess.run([sys.executable, str(FB / "ryu-perf.py"), "--compare", str(base), str(cur), *extra],
+                                       capture_output=True, text=True)
+                    self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertNotIn("PASS", r.stdout)
+                    self.assertNotIn("Traceback", r.stderr)
+            base.write_text("{}")
+            r = subprocess.run([sys.executable, str(FB / "ryu-perf.py"), "--compare", str(base), str(cur)],
+                               capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
 
 
 if __name__ == "__main__":

@@ -502,6 +502,7 @@ def connections():
 
 # ---------------------------------------------------------------- Wave 7: Posture Baseline, Drift & .kcase (KPA1)
 
+import glob as _glob  # noqa: E402
 import json as _json  # noqa: E402
 import stat as _stat  # noqa: E402
 import tempfile as _tempfile  # noqa: E402
@@ -558,7 +559,7 @@ def _utc_iso_now() -> str:
 
 
 def compute_linux_score(
-    listening_sockets: list[str],
+    listening_sockets: list[str] | None,
     firewall_active: bool,
     ssh_root_login: bool | None,
     ssh_password_auth: bool | None,
@@ -567,7 +568,8 @@ def compute_linux_score(
     suid_allowlist: frozenset[str] = DEFAULT_SUID_ALLOWLIST,
 ) -> int:
     score = 100
-    score -= min(len(listening_sockets) * 4, 20)
+    # Like an unreadable sysctl, an unreadable socket list never counts as good.
+    score -= 20 if listening_sockets is None else min(len(listening_sockets) * 4, 20)
     if not firewall_active:
         score -= 20
     if ssh_root_login is True:
@@ -597,11 +599,48 @@ def parse_sshd_config_text(text: str) -> tuple[bool | None, bool | None]:
         if len(parts) != 2:
             continue
         key, val = parts[0].lower(), parts[1].strip().lower()
+        if key == "match":  # what follows applies to some connections only
+            break
         if key == "permitrootlogin" and root_login is None:
             root_login = val in ("yes", "true")
         elif key == "passwordauthentication" and pw_auth is None:
             pw_auth = val in ("yes", "true")
     return root_login, pw_auth
+
+
+def read_sshd_config(path: Path = Path("/etc/ssh/sshd_config"), depth: int = 0) -> str:
+    """The global sshd settings in the order sshd reads them, with ``Include`` files in place.
+
+    The first value wins in sshd, and Debian, Kali and Arch include ``sshd_config.d`` at the top.
+    """
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore") if path.is_file() else ""
+    except OSError:
+        return ""
+    out: list[str] = []
+    for raw in text.splitlines():
+        parts = raw.split("#", 1)[0].split()
+        key = parts[0].lower() if parts else ""
+        if key == "match":
+            break
+        if key == "include" and depth < 8:
+            for pattern in parts[1:]:
+                full = pattern if pattern.startswith("/") else str(Path("/etc/ssh") / pattern)
+                out.extend(read_sshd_config(Path(p), depth + 1) for p in sorted(_glob.glob(full)))
+        elif parts:
+            out.append(raw)
+    return "\n".join(out)
+
+
+def _socket_names(text: str) -> list[str]:
+    """``proto:port:program`` per reachable socket. Random UDP client ports change on every start, so
+    they are named ``udp:ephemeral`` instead of being reported as new each time."""
+    names = set()
+    for (port, proto), who in listeners(text).items():
+        if port not in (68, 546):
+            shown = "ephemeral" if proto.startswith("udp") and port >= 32768 else port
+            names.add(f"{proto}:{shown}:{who or 'unknown'}")
+    return sorted(names)
 
 
 def read_linux_sysctls(proc_root: Path = Path("/proc/sys")) -> dict[str, int | None]:
@@ -650,20 +689,11 @@ def capture_linux_posture_snapshot(
     sysctls: dict[str, int | None] | None = None,
 ) -> dict:
     """Capture a canonical KPA1 Linux posture baseline snapshot (read-only)."""
-    raw_ss = ss_output if ss_output is not None else (run("ss", "-Htulnp") or "")
-    sock_map = listeners(raw_ss)
-    sock_list = sorted(f"{proto}:{port}:{who or 'unknown'}" for (port, proto), who in sock_map.items() if port not in (68, 546))
+    raw_ss = ss_output if ss_output is not None else run("ss", "-Htulnp")
+    sock_list = None if raw_ss is None else _socket_names(raw_ss)
 
     if sshd_config_text is None:
-        cfg_text = ""
-        for p in (Path("/etc/ssh/sshd_config"),):
-            try:
-                if not p.is_symlink() and p.is_file():
-                    cfg_text = p.read_text(encoding="utf-8", errors="ignore")
-                    break
-            except OSError:
-                continue
-        sshd_config_text = cfg_text
+        sshd_config_text = read_sshd_config()
     ssh_root, ssh_pw = parse_sshd_config_text(sshd_config_text)
 
     if firewall_active is None:
@@ -707,6 +737,12 @@ def parse_posture_snapshot(text: str) -> dict:
     score = data.get("score")
     if not isinstance(score, int) or isinstance(score, bool) or not (0 <= score <= 100):
         raise ValueError("Invalid KPA1 score")
+    for key in ("listening_sockets", "suid_binaries"):
+        if data.get(key) is not None and not (isinstance(data[key], list) and all(isinstance(v, str) for v in data[key])):
+            raise ValueError(f"Invalid KPA1 {key}")
+    sysctls = data.get("sysctls")
+    if sysctls is not None and not (isinstance(sysctls, dict) and all(v is None or isinstance(v, int) for v in sysctls.values())):
+        raise ValueError("Invalid KPA1 sysctls")
     return data
 
 
@@ -722,7 +758,7 @@ def diff_linux_posture(baseline: dict, current: dict) -> dict:
     base_socks = set(baseline.get("listening_sockets") or ())
     cur_socks = sorted(set(current.get("listening_sockets") or ()))
     for s in cur_socks:
-        if s not in base_socks:
+        if baseline.get("listening_sockets") is not None and s not in base_socks:
             alerts.append(DriftAlert("NEW_LISTENING_SOCKET", "MEDIUM", s, f"New non-loopback listener: {s}"))
 
     if baseline.get("firewall_active") and not current.get("firewall_active"):

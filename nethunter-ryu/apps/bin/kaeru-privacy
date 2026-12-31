@@ -122,7 +122,6 @@ class Window(Pages):
         group = Adw.PreferencesGroup()
         group.add(case_row)
         group.add(pw_row)
-        dlg = None
 
         def _do_export():
             pw = pw_row.get_text()
@@ -139,6 +138,9 @@ class Window(Pages):
             if not out_path.is_relative_to(base_dir):
                 status_lbl.set_text("Refusing unsafe export path.")
                 return
+            if out_path.exists():
+                status_lbl.set_text(f"{out_path.name} already exists. Choose another Case ID.")
+                return
             drift = self.last_drift
             status_lbl.set_text("Encrypting .kcase bundle…")
 
@@ -146,9 +148,8 @@ class Window(Pages):
                 return core.export_privacy_kcase_file(out_path, cid, snap, pw, drift_report=drift)
 
             def _done(saved):
-                status_lbl.set_text(f"Saved: {saved.name} (0600)")
-                if dlg is not None:
-                    dlg.close()
+                # Stays open: this folder is hidden, so the person must see where the file went.
+                status_lbl.set_text(f"Saved to {saved}")
 
             ui.background(_work, _done, lambda err: status_lbl.set_text(str(err)))
 

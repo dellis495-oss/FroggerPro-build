@@ -2,7 +2,7 @@
 
 Copyright (C) 2026 ReapinOnline <reaper@reapingonline.org> (https://reapingonline.org)
 
-This directory (`frogger-build/site/`) is a zero-dependency static site (its only script is `assets/ota-check.js`) designed for
+This directory (`frogger-build/site/`) is a zero-dependency static site (its only scripts are `assets/site.js` and `assets/ota-check.js`) designed for
 **Cloudflare Pages** (`reapingonline.org`) paired with **Cloudflare R2** (`ota.reapingonline.org`)
 for $0-egress ROM downloads and direct HTTPS OTA updates.
 

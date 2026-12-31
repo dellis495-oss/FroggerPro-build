@@ -18,13 +18,14 @@ import json
 import os
 from pathlib import Path
 import stat
-import tempfile
 import time
 from typing import Any
 import zipfile
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+import kaeru_fs as kfs
 
 MAGIC = b"KCASE1\x00\x00"
 SALT_LEN = 16
@@ -49,8 +50,7 @@ class CasebookError(Exception):
 
 
 def _zeroize(buf: bytearray) -> None:
-    for i in range(len(buf)):
-        buf[i] = 0
+    kfs.zeroize_bytes(buf)
 
 
 def _derive_key(passphrase: str, salt: bytes, iterations: int = DEFAULT_ITERATIONS) -> bytes:
@@ -69,12 +69,12 @@ def _safe_relpath(relpath: str) -> str:
     if not isinstance(relpath, str) or not relpath or "\x00" in relpath:
         raise CasebookError("Invalid item path in casebook manifest")
     norm = relpath.replace("\\", "/")
-    if norm.startswith("/") or norm == "manifest.json":
+    if norm == "manifest.json":
         raise CasebookError(f"Unsafe item path: {relpath}")
-    parts = norm.split("/")
-    if any(p in ("", ".", "..") for p in parts):
-        raise CasebookError(f"Path traversal rejected in casebook: {relpath}")
-    return "/".join(parts)
+    try:
+        return kfs.safe_rel_path(norm, max_len=512)
+    except kfs.FsError as exc:
+        raise CasebookError(f"Unsafe item path in casebook: {relpath}") from exc
 
 
 def pack_casebook_bytes(
@@ -117,9 +117,10 @@ def pack_casebook_bytes(
                 payload = bytes(item["data"])
             elif "source" in item and item["source"] is not None:
                 src = Path(item["source"])
-                if src.is_symlink() or not src.is_file():
-                    raise CasebookError(f"Item source must be a regular non-symlink file: {src}")
-                payload = src.read_bytes()
+                try:
+                    payload = kfs.read_regular_bytes(src, MAX_UNPACK_BYTES)
+                except kfs.FsError as exc:
+                    raise CasebookError(f"Item source must be a regular non-symlink file: {src}") from exc
             else:
                 raise CasebookError(f"Item {rel} is missing 'data' or 'source'")
 
@@ -244,25 +245,13 @@ def pack_casebook(
     iterations: int = DEFAULT_ITERATIONS,
 ) -> Path:
     dest = Path(dest_path)
-    if dest.is_symlink():
-        raise CasebookError(f"Refusing symlink destination: {dest}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
     blob = pack_casebook_bytes(
         case_id, items, passphrase, origin=origin, created_at=created_at, iterations=iterations
     )
-    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(blob)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, dest)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    return dest
+        return kfs.atomic_write_0600(dest, blob)
+    except kfs.FsError as exc:
+        raise CasebookError(f"Refusing unsafe casebook destination: {dest}") from exc
 
 
 def unpack_casebook(
@@ -273,9 +262,11 @@ def unpack_casebook(
     iterations: int = DEFAULT_ITERATIONS,
 ) -> dict[str, Any]:
     src = Path(src_path)
-    if src.is_symlink() or not src.is_file():
-        raise CasebookError(f"Casebook source must be a regular non-symlink file: {src}")
-    manifest, files = unpack_casebook_bytes(src.read_bytes(), passphrase, iterations=iterations)
+    try:
+        raw = kfs.read_regular_bytes(src, MAX_UNPACK_BYTES)
+    except kfs.FsError as exc:
+        raise CasebookError(f"Casebook source must be a regular non-symlink file: {src}") from exc
+    manifest, files = unpack_casebook_bytes(raw, passphrase, iterations=iterations)
     dest = Path(out_dir)
     dest.mkdir(parents=True, exist_ok=True, mode=0o700)
     for rel, data in files.items():
@@ -297,9 +288,11 @@ def verify_casebook(
 ) -> dict[str, Any]:
     """Verify decryption, manifest validity, and SHA-256 of every item without writing to disk."""
     src = Path(src_path)
-    if src.is_symlink() or not src.is_file():
-        raise CasebookError(f"Casebook source must be a regular non-symlink file: {src}")
-    manifest, files = unpack_casebook_bytes(src.read_bytes(), passphrase, iterations=iterations)
+    try:
+        raw = kfs.read_regular_bytes(src, MAX_UNPACK_BYTES)
+    except kfs.FsError as exc:
+        raise CasebookError(f"Casebook source must be a regular non-symlink file: {src}") from exc
+    manifest, files = unpack_casebook_bytes(raw, passphrase, iterations=iterations)
     return {
         "valid": True,
         "case_id": manifest["case_id"],

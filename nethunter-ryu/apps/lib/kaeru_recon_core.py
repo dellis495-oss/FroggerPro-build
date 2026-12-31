@@ -1189,7 +1189,6 @@ CURATED_OUI_TABLE: dict[str, tuple[str, bool]] = {
     "54:60:09": ("Google", False),
     "F4:F5:D8": ("Google", False),
     "2C:BE:EB": ("Nothing", False),
-    "A0:A2:3C": ("Nothing", False),
 }
 
 

@@ -135,7 +135,7 @@ else
     for arg in "${RAW_ARGS[@]}"; do
         case "$arg" in
             all)    WANTED+=(orbot firefoxfocus torbrowser protonvpn molly simplex mms gallery camera) ;;
-            extras) WANTED+=(pcapdroid wifianalyzer airguard keepassdx aegis appmanager urlcheck obtainium) ;;
+            extras) WANTED+=(pcapdroid wifianalyzer airguard appmanager urlcheck obtainium) ;;
             termux|termuxapi) WANTED+=(termux) ;;
             *)      WANTED+=("$arg") ;;
         esac

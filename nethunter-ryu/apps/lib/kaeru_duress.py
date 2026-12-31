@@ -228,7 +228,7 @@ def _parse_header(blob: bytes, magic: bytes) -> tuple[bytes, dict[str, Any], int
     header_bytes = blob[: 8 + hdr_len]
     try:
         meta = json.loads(blob[8 : 8 + hdr_len].decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError("Malformed dual-slot vault header") from exc
     if not isinstance(meta, dict):
         raise ValueError("Malformed dual-slot vault header")

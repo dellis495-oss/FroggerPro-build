@@ -133,6 +133,7 @@ class Window(Pages):
         self.address = "127.0.0.1:1234"
         self.bookmarks = core.load_bookmarks(BOOKMARKS_FILE)
         self.last_bins, self.last_demo = [], True
+        self.replaying = False
         self._build_spectrum()
         self._build_bands()
         self._build_bookmarks()
@@ -221,6 +222,10 @@ class Window(Pages):
         """Demo and received signals never share one waterfall."""
         self.wf = core.WaterfallBuffer(512, rows=64)
         self.last_bins = []
+        if self.replaying:
+            self.replaying, self.running = False, True
+            self.freq_label.set_text(self._freq_title())
+            self._show_source()
         self.view.update([], [], [])
         refill(self.peak_list)
 
@@ -287,6 +292,9 @@ class Window(Pages):
                                                      modulation=mark.modulation))
 
     def _toggle_run(self):
+        if self.replaying:
+            self._clear()
+            return self.say("Running")
         self.running = not self.running
         self.say("Running" if self.running else "Paused")
 
@@ -402,9 +410,10 @@ class Window(Pages):
                     return core.replay_spectrum_frames(raw)
 
                 def done(summary):
-                    self.running = False
-                    self.last_bins = summary["peak_hold_db"]
-                    self.last_demo = False
+                    # No last_bins: an export would label the file as this band's live or demo signal.
+                    self._clear()
+                    self.replaying, self.running = True, False
+                    self.freq_label.set_text(f"Replay  ({core.format_freq_mhz(summary['center_hz'])})")
                     self.wf.push(summary["peak_hold_db"])
                     self.view.update(summary["peak_hold_db"], self.wf.matrix(), [])
                     self.source_label.set_text(

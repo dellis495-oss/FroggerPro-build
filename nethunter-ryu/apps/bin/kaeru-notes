@@ -99,15 +99,16 @@ class Window(Pages):
         search_field.connect("changed", lambda field: self._set_search(field.get_text()))
         self.results = ui.column()
         self._render_results()
-        extra_bar = []
-        if not self.is_duress:
-            extra_bar.append(ui.line(
+        # The same buttons in a decoy session: missing ones give the real notebook away.
+        extra_bar = [
+            ui.line(
                 ui.main_button("Sync ryu_shared", self._sync_sheet),
                 ui.main_button("Bind YubiKey", self._yubikey_setup_sheet),
                 ui.main_button("Decoy slot", self._duress_setup_sheet),
                 homogeneous=True,
-            ))
-            extra_bar.append(ui.main_button("Clipboard bridge", self._clip_bridge_sheet))
+            ),
+            ui.main_button("Clipboard bridge", self._clip_bridge_sheet),
+        ]
         refill(
             body,
             hero,
@@ -260,8 +261,8 @@ class Window(Pages):
         self._render_burn()
 
     def _sync_sheet(self):
-        if self.vault is None or self.is_duress:
-            return self.say("Sync is unavailable right now")
+        if self.vault is None:
+            return self.say("Unlock the notebook first")
         default_remote = str(ksync.sync_dir_for("notes") / "kaerunotes.knv") if not ksync.DEFAULT_SYNC_ROOT.is_symlink() else ""
         state = {"remote": default_remote, "remote_pw": ""}
         rem_e = entry("Remote notebook path (ryu_shared)", lambda t: state.__setitem__("remote", t.strip()))
@@ -338,8 +339,11 @@ class Window(Pages):
         )
         dlg.present(self)
 
+    def _shows_dual_slots(self):
+        return self.open_result is not None and self.open_result.has_dual_slots and not self.is_duress
+
     def _yubikey_setup_sheet(self):
-        if self.vault is None or self.is_duress:
+        if self.vault is None:
             return
         info = yk.detect_yubikeys()
         serials = info.get("serials") or []
@@ -352,8 +356,11 @@ class Window(Pages):
                 return self.say("Unlock the notebook first")
             snap = copy.deepcopy(self.vault)
             pw = self.passphrase
+            in_decoy = self.is_duress  # now: a lock clears it before work() runs
 
             def work():
+                if in_decoy:  # a single-slot file would destroy the other slot
+                    raise yk.YubiKeyError("YubiKey challenge-response failed: no response")
                 hdr = yk.YubiKeyHeader(serial=state["serial"], slot=state["slot"], challenge_hex=yk.new_challenge_hex(), mode=state["mode"])
                 hmac_buf = yk.challenge_response(hdr.slot, hdr.challenge_hex, serial=hdr.serial or None)
                 try:
@@ -370,7 +377,7 @@ class Window(Pages):
                 self.say("Notebook bound to YubiKey (KNV2)")
                 self._render_notes()
 
-            if self.open_result is not None and self.open_result.has_dual_slots:
+            if self._shows_dual_slots():
                 ui.ask(
                     dlg,
                     "Replace dual-slot notebook?",
@@ -383,7 +390,7 @@ class Window(Pages):
                 ui.background(work, done, self.fail)
 
         dual_warn = []
-        if self.open_result is not None and self.open_result.has_dual_slots:
+        if self._shows_dual_slots():
             dual_warn.append(ui.label(
                 "Warning: binding single-slot KNV2 replaces the current dual-slot notebook.",
                 "warning",
@@ -407,7 +414,7 @@ class Window(Pages):
         dlg.present(self)
 
     def _clip_bridge_sheet(self):
-        if self.vault is None or self.is_duress:
+        if self.vault is None:
             return
         state = {"slot": "default", "ttl": "300", "once": True, "text": ""}
         slot_e = entry("Slot name (default)", lambda t: state.__setitem__("slot", t.strip() or "default"))
@@ -465,7 +472,7 @@ class Window(Pages):
         dlg.present(self)
 
     def _duress_setup_sheet(self):
-        if self.vault is None or self.is_duress:
+        if self.vault is None:
             return
         state = {"pw": "", "repeat": "", "name": "Field Notebook"}
 
@@ -479,8 +486,11 @@ class Window(Pages):
             decoy_pw = state["pw"]
             decoy_vault = core.NotesVault(name=state["name"].strip() or "Field Notebook")
             yk_hdr = self.yk_header
+            in_decoy = self.is_duress  # now: a lock clears it before work() runs
 
             def work():
+                if in_decoy:  # sealing again would destroy the other slot
+                    raise OSError("Could not write the notebook file")
                 hmac_buf = None
                 try:
                     hdr = yk.YubiKeyHeader.from_dict(yk_hdr) if yk_hdr is not None else None
