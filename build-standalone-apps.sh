@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Build, align, sign, and verify ALL 17 standalone Kaeru Suite APKs for any ARM64 Android phone
+# Build, align, sign, and verify ALL 21 standalone Kaeru Suite APKs for any ARM64 Android phone
 # (each with its own `.standalone` package ID and dedicated standalone signing key — never the
 # ROM releasekey and never the public AOSP testkey):
 #
@@ -23,6 +23,10 @@
 #   - KaeruVoice        (org.froggerpro.voice.standalone)
 #   - KaeruSDR          (org.froggerpro.sdr.standalone)
 #   - Crybaby           (org.froggerpro.assistant.standalone, file name KaeruAssistant)
+#   - KaeruBrowser      (org.froggerpro.browser.standalone)
+#   - KaeruCalculator   (org.froggerpro.calculator.standalone)
+#   - KaeruGallery      (org.froggerpro.gallery.standalone)
+#   - KaeruVeil         (org.froggerpro.veil.standalone)
 #
 # Usage:
 #   frogger-build/build-standalone-apps.sh [version] [--repack] [--variant user|userdebug] [--out-dir DIR]
@@ -67,7 +71,7 @@ if [ "$REPACK" -eq 0 ]; then
         [ -r "$f" ] || { echo "Broken asset link: $f" >&2; exit 1; }
     done
 
-    echo "== Building all 17 standalone Kaeru Suite APKs (variant: $VARIANT, out: $APK_OUT_DIR)"
+    echo "== Building all 21 standalone Kaeru Suite APKs (variant: $VARIANT, out: $APK_OUT_DIR)"
     (
         cd "$ROOT"
         unset -f grep || true
@@ -101,6 +105,10 @@ if [ "$REPACK" -eq 0 ]; then
             KaeruVoiceStandalone
             KaeruSDRStandalone
             KaeruAssistantStandalone
+            KaeruBrowserStandalone
+            KaeruCalculatorStandalone
+            KaeruGalleryStandalone
+            KaeruVeilStandalone
         )
         if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && systemd-run --user --scope --quiet --collect true 2>/dev/null; then
             ./frogger-build/mem-limit.sh "${build_cmd[@]}"
@@ -110,7 +118,7 @@ if [ "$REPACK" -eq 0 ]; then
     )
 fi
 
-TOTAL_APPS=17
+TOTAL_APPS=21
 
 # 1. Pack & sign RyuHeart (includes JNI libtermux + PRoot/XZ .so injection)
 echo
@@ -226,6 +234,19 @@ trap 'rm -rf "$AI_LIBS"' EXIT
 for f in "$AI"/lib/*.so; do "$STRIP" -o "$AI_LIBS/$(basename "$f")" "$f"; done
 "$STRIP" -o "$AI_LIBS/libkaeru_llama.so" "$AI/bin/llama-completion"
 pack_pure_app 17 KaeruAssistantStandalone    KaeruAssistant    org.froggerpro.assistant libkaeru_llama.so "$AI_LIBS"
+pack_pure_app 18 KaeruBrowserStandalone      KaeruBrowser      org.froggerpro.browser
+pack_pure_app 19 KaeruCalculatorStandalone   KaeruCalculator   org.froggerpro.calculator
+pack_pure_app 20 KaeruGalleryStandalone      KaeruGallery      org.froggerpro.gallery
+
+# KaeruVeil packs its arm64 Go engine and Tor daemon as libveil.so / libtor.so for standalone installs.
+VEIL_PREBUILT="$ROOT/device/nothing/FroggerPro/apps/KaeruVeil/prebuilt"
+[ -f "$VEIL_PREBUILT/veil" ] && [ -f "$VEIL_PREBUILT/tor" ] || { echo "ERROR: KaeruVeil prebuilts missing in $VEIL_PREBUILT" >&2; exit 1; }
+VEIL_LIBS="$(mktemp -d)"
+trap 'rm -rf "$AI_LIBS" "$VEIL_LIBS"' EXIT
+cp -f "$VEIL_PREBUILT/veil" "$VEIL_LIBS/libveil.so"
+cp -f "$VEIL_PREBUILT/tor"  "$VEIL_LIBS/libtor.so"
+pack_pure_app 21 KaeruVeilStandalone         KaeruVeil         org.froggerpro.veil libveil.so "$VEIL_LIBS"
+unzip -Z1 "$APK_OUT_DIR/KaeruVeil-v${VER}-arm64.apk" "lib/arm64-v8a/libtor.so" >/dev/null 2>&1 || { echo "ERROR: KaeruVeil standalone APK missing lib/arm64-v8a/libtor.so" >&2; exit 1; }
 
 # Generate unified SHA256SUMS + Obtainium / F-Droid-R2 latest.json
 python3 - "$APK_OUT_DIR" "$VER" <<'PY'
@@ -250,6 +271,10 @@ apps_spec = [
     ("KaeruVoice",        "org.froggerpro.voice.standalone",        "Zero-INTERNET encrypted .kvoc voice memos with typed transcripts"),
     ("KaeruSDR",          "org.froggerpro.sdr.standalone",          "Live RF spectrum & waterfall from an RTL-SDR stick (needs an rtl_tcp driver app or server), band presets & bookmarks; demo signal without a radio"),
     ("KaeruAssistant",    "org.froggerpro.assistant.standalone",    "Crybaby: private AI chat that runs on the phone after a one-time model download, or your own cloud provider; phone health & redacted reports"),
+    ("KaeruBrowser",      "org.froggerpro.browser.standalone",      "Private WebView browser with no saved history or cookies, tracker blocking, HTTPS upgrade & optional Tor routing"),
+    ("KaeruCalculator",   "org.froggerpro.calculator.standalone",   "Zero-INTERNET decimal calculator with optional hardware-backed hidden encrypted vault & decoy code"),
+    ("KaeruGallery",      "org.froggerpro.gallery.standalone",      "Zero-INTERNET photo & video gallery that strips location, camera details & thumbnails when sharing"),
+    ("KaeruVeil",         "org.froggerpro.veil.standalone",         "Fail-closed VPN to your own WireGuard server, Tor, or VPN + Tor with stream isolation"),
 ]
 
 sha_lines = []
