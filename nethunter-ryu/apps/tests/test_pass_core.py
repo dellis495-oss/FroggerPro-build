@@ -185,3 +185,162 @@ def test_import_keepass_xml_rejects_dtd_and_entities():
 def core_module():
     import kaeru_pass_core
     return kaeru_pass_core
+
+
+def test_audit_vault_health_flags_and_no_plaintext():
+    now = 1_750_000_000
+    old_utc = "2024-01-01T00:00:00Z"  # > 180 days before `now`
+    fresh_utc = "2025-06-15T00:00:00Z"
+    shared_pw = "Reused!Pass99"
+    weak_pw = "abc123"
+    strong_pw = "K9!vX2#pQ8$mL4@zR7&tN1"
+    vault = core.PassVault(
+        entries=[
+            core.PassEntry(
+                id="e1",
+                title="Bank",
+                password=shared_pw,
+                totp_uri="otpauth://totp/Bank:ops?secret=JBSWY3DPEHPK3PXP&issuer=Bank",
+                updated_utc=old_utc,
+            ),
+            core.PassEntry(
+                id="e2",
+                title="Portal",
+                password=shared_pw,
+                totp_uri="",
+                updated_utc=fresh_utc,
+            ),
+            core.PassEntry(
+                id="e3",
+                title="Legacy",
+                password=weak_pw,
+                totp_uri="",
+                updated_utc=fresh_utc,
+            ),
+            core.PassEntry(
+                id="e4",
+                title="Healthy",
+                password=strong_pw,
+                totp_uri="otpauth://totp/Healthy:ops?secret=GEZDGNBVGY3TQOJQ&issuer=Healthy",
+                updated_utc=fresh_utc,
+            ),
+            core.PassEntry(
+                id="e5",
+                title="DeletedEntry",
+                password=weak_pw,
+                deleted=True,
+                updated_utc=old_utc,
+            ),
+        ]
+    )
+    report = core.audit_vault_health(vault, now_epoch=now)
+    assert report["total_entries"] == 4
+    assert report["reused_count"] == 2
+    assert len(report["reused_groups"]) == 1
+    assert [m["id"] for m in report["reused_groups"][0]["entries"]] == ["e1", "e2"]
+    assert any(w["id"] == "e3" for w in report["weak_entries"])
+    assert all(w["id"] != "e5" for w in report["weak_entries"])
+    assert [s["id"] for s in report["stale_entries"]] == ["e1"]
+    assert [m["id"] for m in report["missing_totp_entries"]] == ["e3", "e2"]
+    assert 0 <= report["score"] < 100
+    assert report["rating"] in ("Strong", "Good", "Fair", "Weak")
+
+    # Zero plaintext passwords anywhere in serialized report
+    import json
+    dumped = json.dumps(report)
+    for secret in (shared_pw, weak_pw, strong_pw, "JBSWY3DPEHPK3PXP"):
+        assert secret not in dumped
+
+    # Empty vault scores 100 / Strong
+    empty_report = core.audit_vault_health(core.PassVault(entries=[]), now_epoch=now)
+    assert empty_report["score"] == 100
+    assert empty_report["rating"] == "Strong"
+
+    # Bad HMAC key rejected
+    with pytest.raises(ValueError):
+        core.audit_vault_health(vault, hmac_key=b"short")
+
+
+def test_kotp1_roundtrip_tamper_and_symlink(tmp_path):
+    salt = bytes.fromhex("00112233445566778899aabbccddeeff")
+    nonce = bytes.fromhex("102030405060708090a0b0c0")
+    vault = core.PassVault(
+        entries=[
+            core.PassEntry(
+                title="GitHub",
+                totp_uri="otpauth://totp/GitHub:reaper?secret=JBSWY3DPEHPK3PXP&issuer=GitHub",
+            ),
+            core.PassEntry(
+                title="Proton",
+                totp_uri="otpauth://totp/Proton:ops%40example.com?secret=GEZDGNBVGY3TQOJQ&issuer=Proton&algorithm=SHA256&digits=8&period=60",
+            ),
+            core.PassEntry(
+                title="Deleted",
+                totp_uri="otpauth://totp/Gone:x?secret=MFRGGZDFMZTWQ2LK",
+                deleted=True,
+            ),
+            core.PassEntry(title="NoTOTP", password="pw"),
+        ]
+    )
+    blob = core.export_totp_ring(vault, "kotp-passphrase", iterations=10_000, salt=salt, nonce=nonce)
+    assert blob[:6] == b"KOTP1\x00"
+    assert struct.unpack(">I", blob[6:10])[0] == 10_000
+    assert blob[10:26] == salt
+    assert blob[26:38] == nonce
+
+    # Deterministic output for same inputs
+    blob2 = core.export_totp_ring(vault, "kotp-passphrase", iterations=10_000, salt=salt, nonce=nonce)
+    assert blob == blob2
+
+    specs = core.import_totp_ring(blob, "kotp-passphrase")
+    assert len(specs) == 2
+    assert specs[0].issuer == "GitHub"
+    assert specs[0].account == "reaper"
+    assert specs[0].secret == "JBSWY3DPEHPK3PXP"
+    assert specs[1].issuer == "Proton"
+    assert specs[1].algorithm == "SHA256"
+    assert specs[1].digits == 8
+    assert specs[1].period == 60
+
+    # Wrong passphrase fails closed
+    with pytest.raises(ValueError):
+        core.import_totp_ring(blob, "wrong-pass")
+    # Empty passphrase rejected
+    with pytest.raises(ValueError):
+        core.export_totp_ring(vault, "", iterations=10_000)
+    # Tampered header AAD fails
+    bad_hdr = bytearray(blob)
+    bad_hdr[12] ^= 0x01
+    with pytest.raises(ValueError):
+        core.import_totp_ring(bytes(bad_hdr), "kotp-passphrase")
+    # Tampered ciphertext fails
+    bad_ct = bytearray(blob)
+    bad_ct[-1] ^= 0xFF
+    with pytest.raises(ValueError):
+        core.import_totp_ring(bytes(bad_ct), "kotp-passphrase")
+    # Wrong magic / truncated fail
+    with pytest.raises(ValueError):
+        core.import_totp_ring(b"KOTP9\x00" + blob[6:], "kotp-passphrase")
+    with pytest.raises(ValueError):
+        core.import_totp_ring(blob[:20], "kotp-passphrase")
+    # Empty TOTP export rejected
+    with pytest.raises(ValueError):
+        core.export_totp_ring(core.PassVault(entries=[core.PassEntry(title="None")]), "pw", iterations=10_000)
+
+    # Default iterations == 210_000
+    default_blob = core.export_totp_ring(vault, "default-pass")
+    assert struct.unpack(">I", default_blob[6:10])[0] == 210_000
+
+    # File save/load mode 0600 and symlink refusal
+    out = tmp_path / "ring.kotp"
+    core.save_totp_ring_file(out, vault, "file-pass", iterations=10_000)
+    assert (out.stat().st_mode & 0o777) == 0o600
+    loaded = core.load_totp_ring_file(out, "file-pass")
+    assert [s.issuer for s in loaded] == ["GitHub", "Proton"]
+
+    sym = tmp_path / "ring-link.kotp"
+    sym.symlink_to(out)
+    with pytest.raises(ValueError, match="symlink|unsafe"):
+        core.load_totp_ring_file(sym, "file-pass")
+    with pytest.raises(ValueError, match="symlink"):
+        core.save_totp_ring_file(sym, vault, "file-pass", iterations=10_000)

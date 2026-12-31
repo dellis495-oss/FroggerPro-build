@@ -414,7 +414,7 @@ def test_field_usb_kit_python_to_cpp_recovery_single_and_split(tmp_path: Path):
     bin_path = tmp_path / "kit_harness"
     srcs = [
         str(ryu_src / f)
-        for f in ("boot_backup.cpp", "sparse_flash.cpp", "usb_drive.cpp", "usb_install.cpp", "install_policy.cpp", "slots.cpp")
+        for f in ("boot_backup.cpp", "sparse_flash.cpp", "usb_drive.cpp", "usb_install.cpp", "install_policy.cpp", "rollback_guard.cpp", "slots.cpp")
     ]
     subprocess.run(
         [gxx, "-std=c++20", "-O1", f"-I{ryu_src}", *srcs, str(harness), "-lcrypto", "-o", str(bin_path)],
@@ -593,4 +593,249 @@ def test_kaeruprivacy_kpa1_kcase_and_slotb_recovery_qr_kss1():
     assert rec["slot"] == 1
     with pytest.raises(recovery_qr.RecoveryQrError):
         recovery_qr.reconstruct_recovery_uri(shares[:2])
+
+
+# ---------------------------------------------------------------------------
+# 11. Wave 8: KaeruNet CertInspector DER X.509 Parity
+# ---------------------------------------------------------------------------
+
+def test_kaerunet_cert_inspector_der_x509_parity_with_kotlin():
+    import kaeru_net_core as net
+
+    kt_test = FP_ROOT / "apps" / "KaeruNet" / "core" / "test" / "CertInspectorTest.kt"
+    kt_src = kt_test.read_text(encoding="utf-8")
+    der_b64_parts = re.findall(r'"([A-Za-z0-9+/=]{20,})"', kt_src.split("val der = Base64")[0])
+    der = base64.b64decode("".join(der_b64_parts))
+
+    want_cert_sha = _extract_regex(kt_test, r'assertEq\(info\.certSha256Hex, "([0-9a-f]{64})"')
+    want_spki_sha = _extract_regex(kt_test, r'assertEq\(info\.spkiSha256Hex, "([0-9a-f]{64})"')
+    want_spki_pin = _extract_regex(kt_test, r'assertEq\(info\.spkiPinB64, "([^"]+)"')
+    want_cn = _extract_regex(kt_test, r'assertEq\(info\.subjectCn, "([^"]+)"')
+    want_serial = _extract_regex(kt_test, r'assertEq\(info\.serialHex, "([^"]+)"')
+
+    info = net.inspect_x509_cert(der, now_epoch=1798761600)
+    assert info.subject_cn == want_cn
+    assert info.issuer_cn == want_cn
+    assert info.serial_hex == want_serial
+    assert info.cert_sha256_hex == want_cert_sha
+    assert info.spki_sha256_hex == want_spki_sha
+    assert info.spki_pin_b64 == want_spki_pin
+    assert info.expired is True and info.weak_signature is True and info.weak_key is True
+    assert info.san_dns == ("ryu.example.local", "*.ryu.local")
+    assert info.san_ip == ("192.0.2.10",)
+    assert len(info.warnings) == 4
+
+
+# ---------------------------------------------------------------------------
+# 12. Wave 8: KaeruVoice PII Auto-Redaction Parity
+# ---------------------------------------------------------------------------
+
+def test_kaeruvoice_pii_auto_redaction_parity_with_kotlin():
+    import kaeru_voice_core as voice
+
+    kt_test = FP_ROOT / "apps" / "KaeruVoice" / "core" / "test" / "VoiceForensicTest.kt"
+    kt_src = kt_test.read_text(encoding="utf-8")
+    assert "matchesSharedPythonPiiRedactionVector" in kt_src
+    assert 'listOf(RedactSpan(0, 3500, "silence"), RedactSpan(5000, 7000, "silence"))' in kt_src
+    assert 'assertEquals(6, res.totalMatches)' in kt_src
+
+    segs = [
+        voice.TranscriptSegment(0, 2000, "Call 555-234-5678 or email alice@example.org"),
+        voice.TranscriptSegment(1500, 3500, "Meet at 37.7749, -122.4194 with Project Falcon"),
+        voice.TranscriptSegment(5000, 7000, "SSN 123-45-6789 card 4111-1111-1111-1111"),
+        voice.TranscriptSegment(8000, 9500, "Nothing sensitive here"),
+    ]
+    res = voice.detect_pii_redaction_spans(segs, keywords=["project falcon"], mode="silence")
+    assert res["spans"] == [voice.RedactSpan(0, 3500, "silence"), voice.RedactSpan(5000, 7000, "silence")]
+    assert res["counts"] == {"credit_card": 1, "email": 1, "gps": 1, "keyword": 1, "phone": 1, "ssn": 1}
+    assert res["total_matches"] == 6
+    as_text = str(res)
+    for leaked in ("555-234-5678", "alice@example.org", "37.7749", "123-45-6789", "4111-1111-1111-1111", "Falcon"):
+        assert leaked not in as_text
+
+
+# ---------------------------------------------------------------------------
+# 13. Wave 8: Live kaeru-usb-linux.sh against make-field-usb-kit.py
+# ---------------------------------------------------------------------------
+
+def test_field_usb_kit_live_kaeru_usb_linux_list_verify_dry_run(tmp_path: Path):
+    import importlib.util
+
+    sh_bin = shutil.which("sh") or "/bin/sh"
+    script = FP_ROOT / "security-modes" / "kaeru-usb-linux.sh"
+    kit_spec = importlib.util.spec_from_file_location("make_field_usb_kit_usbsh", FB_ROOT / "make-field-usb-kit.py")
+    kit_mod = importlib.util.module_from_spec(kit_spec)
+    kit_spec.loader.exec_module(kit_mod)
+
+    bundle = tmp_path / "linux bundle"
+    bundle.mkdir(parents=True)
+    sums = []
+    for img in ("boot.img", "init_boot.img", "vendor_boot.img", "dtbo.img", "vbmeta.img"):
+        data = f"usbsh-{img}".encode("utf-8") * 16
+        (bundle / img).write_bytes(data)
+        sums.append(f"{hashlib.sha256(data).hexdigest()}  {img}")
+    simg = _make_valid_sparse(0x55, 4)
+    (bundle / "ryu_linux.simg").write_bytes(simg)
+    sums.append(f"{hashlib.sha256(simg).hexdigest()}  ryu_linux.simg")
+    (bundle / "SHA256SUMS").write_text("\n".join(sums) + "\n", encoding="utf-8")
+    (bundle / "PUBLIC.txt").write_text("Distro: nethunter\nPassword: configured\n", encoding="utf-8")
+
+    # Include space in USB root path to verify safe positional quoting
+    usb_root = tmp_path / "usb drive"
+    kit_dir = kit_mod.build_kit(usb_root, linux_dir=bundle, label="interop", split_mb=3500)
+
+    fake_root = tmp_path / "fake root"
+    by_name = fake_root / "dev" / "block" / "by-name"
+    by_name.mkdir(parents=True)
+    (by_name / "ryu_linux").write_bytes(b"\x00" * (4 * 4096))
+    for p in ("boot_b", "init_boot_b", "vendor_boot_b", "dtbo_b", "vbmeta_b"):
+        (by_name / p).write_bytes(b"\x00" * 4096)
+
+    env = os.environ.copy()
+    env["KAERU_PROC_MOUNTS"] = str(tmp_path / "empty.mounts")
+    (tmp_path / "empty.mounts").write_text("", encoding="utf-8")
+
+    r_list = subprocess.run([sh_bin, str(script), "--list", "--usb-root", str(usb_root)], env=env, capture_output=True, text=True, check=True)
+    assert str(kit_dir) in r_list.stdout
+
+    r_ver = subprocess.run([sh_bin, str(script), "--verify", str(kit_dir)], env=env, capture_output=True, text=True, check=True)
+    assert "VERIFY_OK" in r_ver.stdout
+
+    r_dry = subprocess.run(
+        [sh_bin, str(script), "--install", str(kit_dir), "--dry-run", "--root", str(fake_root), "--slot-suffix", "_a"],
+        env=env, capture_output=True, text=True, check=True,
+    )
+    assert "DRY_RUN=OK" in r_dry.stdout
+    assert "active=_a target=_b" in r_dry.stdout
+
+    # Tamper 1 byte -> --verify must fail closed
+    raw_img = bytearray((kit_dir / "linux" / "boot.img").read_bytes())
+    raw_img[-1] ^= 0x01
+    (kit_dir / "linux" / "boot.img").write_bytes(bytes(raw_img))
+    r_bad = subprocess.run([sh_bin, str(script), "--verify", str(kit_dir)], env=env, capture_output=True, text=True)
+    assert r_bad.returncode != 0
+
+
+# ---------------------------------------------------------------------------
+# 14. Wave 10: KOTP1 Encrypted TOTP Ring Exact Parity
+# ---------------------------------------------------------------------------
+
+def test_kotp1_totp_ring_exact_parity_with_kotlin():
+    import kaeru_pass_core as pc
+
+    kt_test = FP_ROOT / "apps" / "KaeruPass" / "core" / "test" / "VaultHealthAndTotpRingTest.kt"
+    want_sha = _extract_regex(kt_test, r'PYTHON_KOTP1_SHA256 =\s*"([0-9a-f]{64})"')
+    salt = bytes.fromhex("00112233445566778899aabbccddeeff")
+    nonce = bytes.fromhex("102030405060708090a0b0c0")
+    vault = pc.PassVault(
+        entries=[
+            pc.PassEntry(
+                title="Proton",
+                totp_uri="otpauth://totp/Proton:ops%40example.com?secret=GEZDGNBVGY3TQOJQ&issuer=Proton&algorithm=SHA256&digits=8&period=60",
+            ),
+            pc.PassEntry(
+                title="GitHub",
+                totp_uri="otpauth://totp/GitHub:reaper?secret=JBSWY3DPEHPK3PXP&issuer=GitHub",
+            ),
+            pc.PassEntry(title="NoTotp", password="pw"),
+        ]
+    )
+    blob = pc.export_totp_ring(vault, "kotp-cross-os-pass", iterations=10_000, salt=salt, nonce=nonce)
+    assert len(blob) == 520
+    assert hashlib.sha256(blob).hexdigest() == want_sha
+    specs = pc.import_totp_ring(blob, "kotp-cross-os-pass")
+    assert [s.issuer for s in specs] == ["GitHub", "Proton"]
+    with pytest.raises(ValueError):
+        pc.import_totp_ring(blob, "wrong-pass")
+
+
+# ---------------------------------------------------------------------------
+# 15. Wave 10: VaultHealthAudit Parity & Zero Plaintext Leak
+# ---------------------------------------------------------------------------
+
+def test_vault_health_audit_parity_and_no_plaintext_leak():
+    import kaeru_pass_core as pc
+
+    kt_src = (FP_ROOT / "apps" / "KaeruPass" / "core" / "src" / "org" / "froggerpro" / "pass" / "core" / "VaultHealthAudit.kt").read_text(encoding="utf-8")
+    assert "WEAK_ENTROPY_BITS = 50.0" in kt_src
+    assert "STALE_PASSWORD_DAYS = 180" in kt_src
+    assert "HmacSHA256" in kt_src
+
+    now = 1_750_000_000
+    vault = pc.PassVault(
+        entries=[
+            pc.PassEntry(id="e1", title="Bank", password="Reused!Pass99", totp_uri="otpauth://totp/Bank:ops?secret=JBSWY3DPEHPK3PXP&issuer=Bank", updated_utc="2024-01-01T00:00:00Z"),
+            pc.PassEntry(id="e2", title="Portal", password="Reused!Pass99", totp_uri="", updated_utc="2025-06-15T00:00:00Z"),
+            pc.PassEntry(id="e3", title="Legacy", password="abc123", totp_uri="", updated_utc="2025-06-15T00:00:00Z"),
+            pc.PassEntry(id="e4", title="Healthy", password="K9!vX2#pQ8$mL4@zR7&tN1", totp_uri="otpauth://totp/Healthy:ops?secret=GEZDGNBVGY3TQOJQ&issuer=Healthy", updated_utc="2025-06-15T00:00:00Z"),
+        ]
+    )
+    report = pc.audit_vault_health(vault, now_epoch=now)
+    assert report["total_entries"] == 4
+    assert report["reused_count"] == 2
+    assert [m["id"] for m in report["reused_groups"][0]["entries"]] == ["e1", "e2"]
+    assert [s["id"] for s in report["stale_entries"]] == ["e1"]
+    assert [m["id"] for m in report["missing_totp_entries"]] == ["e3", "e2"]
+    assert "Reused!Pass99" not in json.dumps(report)
+    assert "abc123" not in json.dumps(report)
+    assert "K9!vX2#pQ8$mL4@zR7&tN1" not in json.dumps(report)
+
+    # Confirm exact score parity with live Kotlin VaultHealthAudit if kotlinc is available
+    kotlinc = FB_ROOT.parent / "external" / "kotlinc" / "bin" / "kotlinc"
+    stdlib = FB_ROOT.parent / "external" / "kotlinc" / "lib" / "kotlin-stdlib.jar"
+    if kotlinc.is_file() and stdlib.is_file() and shutil.which("java"):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            driver = tmp / "AuditCheck.kt"
+            driver.write_text(
+                'import org.froggerpro.pass.core.*\n'
+                'fun main() {\n'
+                '    val v = PassVault(entries = listOf(\n'
+                '        PassEntry(id="e1", title="Bank", password="Reused!Pass99", totpUri="otpauth://totp/Bank:ops?secret=JBSWY3DPEHPK3PXP&issuer=Bank", updatedUtc="2024-01-01T00:00:00Z"),\n'
+                '        PassEntry(id="e2", title="Portal", password="Reused!Pass99", totpUri="", updatedUtc="2025-06-15T00:00:00Z"),\n'
+                '        PassEntry(id="e3", title="Legacy", password="abc123", totpUri="", updatedUtc="2025-06-15T00:00:00Z"),\n'
+                '        PassEntry(id="e4", title="Healthy", password="K9!vX2#pQ8\\$mL4@zR7&tN1", totpUri="otpauth://totp/Healthy:ops?secret=GEZDGNBVGY3TQOJQ&issuer=Healthy", updatedUtc="2025-06-15T00:00:00Z"),\n'
+                '    ))\n'
+                '    val r = VaultHealthAudit.audit(v, nowEpoch = 1750000000L)\n'
+                '    println("${r.score}|${r.rating}|${r.reusedCount}|${r.weakEntries.size}|${r.staleEntries.size}|${r.missingTotpEntries.size}")\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            out_dir = tmp / "cls"
+            out_dir.mkdir()
+            pass_core = FP_ROOT / "apps" / "KaeruPass" / "core" / "src" / "org" / "froggerpro" / "pass" / "core"
+            common_yk = FP_ROOT / "apps" / "KaeruCommon" / "src" / "org" / "froggerpro" / "common" / "YubiKeyAccess.kt"
+            kt_files = [str(common_yk)] + [str(p) for p in sorted(pass_core.glob("*.kt"))] + [str(driver)]
+            subprocess.run([str(kotlinc), "-d", str(out_dir), *kt_files], check=True, capture_output=True, text=True)
+            res = subprocess.run(["java", "-cp", f"{out_dir}:{stdlib}", "AuditCheckKt"], check=True, capture_output=True, text=True)
+            want = f"{report['score']}|{report['rating']}|{report['reused_count']}|{len(report['weak_entries'])}|{len(report['stale_entries'])}|{len(report['missing_totp_entries'])}"
+            assert res.stdout.strip() == want
+
+
+# ---------------------------------------------------------------------------
+# 16. Wave 10: Deterministic Burn Sweep Parity & No Title Leak
+# ---------------------------------------------------------------------------
+
+def test_burn_sweep_parity_and_no_title_leak():
+    import kaeru_notes_core as nc
+
+    kt_src = (FP_ROOT / "apps" / "KaeruNotes" / "core" / "src" / "org" / "froggerpro" / "notes" / "core" / "NotesVault.kt").read_text(encoding="utf-8")
+    assert "fun sweepExpiredBurnNotes(" in kt_src
+    assert "data class BurnSweepResult(" in kt_src
+
+    keep = nc.new_from_template("quick", "KeepNote", burn_seconds=0)
+    expired = nc.new_from_template("incident", "DO-NOT-LEAK-TITLE", burn_seconds=10, now_epoch=1000)
+    expired.body = "DO-NOT-LEAK-BODY"
+    vault = nc.NotesVault(notes=[keep, expired])
+    summary = nc.sweep_expired_burn_notes(vault, now_epoch=1010)
+    assert summary == {
+        "swept_count": 1,
+        "burned_ids": [expired.id],
+        "remaining_count": 1,
+        "checked_epoch": 1010,
+    }
+    assert "DO-NOT-LEAK-TITLE" not in json.dumps(summary)
+    assert "DO-NOT-LEAK-BODY" not in json.dumps(summary)
+    assert [n.id for n in vault.notes] == [keep.id]
 

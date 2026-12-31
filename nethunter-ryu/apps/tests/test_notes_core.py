@@ -91,3 +91,81 @@ def test_search_shows_pinned_then_newest_first():
         core.NoteEntry(title=day, pinned=pin, updated_utc=f"{day}T00:00:00Z")
         for day, pin in (("2026-01-01", False), ("2026-03-01", False), ("2025-01-01", True))])
     assert [n.title for n in vault.search()] == ["2025-01-01", "2026-03-01", "2026-01-01"]
+
+
+def test_sweep_expired_burn_notes_sanitized_and_file(tmp_path):
+    import json
+
+    keep = core.new_from_template("quick", "Keep Persistent", burn_seconds=0)
+    future = core.new_from_template("quick", "Future Burn", burn_seconds=600, now_epoch=1000)
+    expired_a = core.new_from_template("incident", "TOP-SECRET-ALPHA", burn_seconds=60, now_epoch=1000)
+    expired_a.body = "classified payload alpha"
+    expired_b = core.new_from_template("quick", "TOP-SECRET-BETA", burn_seconds=1, now_epoch=1059)
+    expired_b.body = "classified payload beta"
+
+    vault = core.NotesVault(name="Sweep Test", notes=[keep, future, expired_a, expired_b])
+    summary = core.sweep_expired_burn_notes(vault, now_epoch=1060)
+    assert summary["swept_count"] == 2
+    assert summary["burned_ids"] == [expired_a.id, expired_b.id]
+    assert summary["remaining_count"] == 2
+    assert summary["checked_epoch"] == 1060
+    assert [n.id for n in vault.notes] == [keep.id, future.id]
+
+    # Purged titles and bodies MUST never leak in summary
+    dumped = json.dumps(summary)
+    for forbidden in ("TOP-SECRET-ALPHA", "TOP-SECRET-BETA", "classified payload"):
+        assert forbidden not in dumped
+
+    # In-memory objects zeroized
+    assert expired_a.title == "" and set(expired_a.body) == {"\x00"}
+    assert expired_b.title == "" and set(expired_b.body) == {"\x00"}
+
+    # File-level sweep persists atomically with mode 0600 and refuses symlinks
+    vp = tmp_path / "notes.knv"
+    file_vault = core.NotesVault(
+        notes=[
+            core.new_from_template("quick", "Stay", burn_seconds=0),
+            core.new_from_template("quick", "SECRET-BURN", burn_seconds=5, now_epoch=2000),
+        ]
+    )
+    core.save_notes_file(vp, file_vault, "sweep-pass", iterations=1000)
+    res_none = core.sweep_burn_notes_file(vp, "sweep-pass", now_epoch=2004)
+    assert res_none["swept_count"] == 0 and res_none["saved"] is False
+    res_one = core.sweep_burn_notes_file(vp, "sweep-pass", now_epoch=2005)
+    assert res_one["swept_count"] == 1 and res_one["saved"] is True
+    assert "SECRET-BURN" not in json.dumps(res_one)
+    assert (vp.stat().st_mode & 0o777) == 0o600
+    reloaded = core.load_notes_file(vp, "sweep-pass")
+    assert [n.title for n in reloaded.notes] == ["Stay"]
+
+    sym = tmp_path / "link.knv"
+    sym.symlink_to(vp)
+    with pytest.raises(ValueError, match="symlink"):
+        core.sweep_burn_notes_file(sym, "sweep-pass", now_epoch=3000)
+
+
+def test_sweep_burn_notes_file_preserves_dual_slot_sibling(tmp_path):
+    vp = tmp_path / "dual.knv"
+    real = core.NotesVault(
+        name="Real",
+        notes=[
+            core.new_from_template("quick", "RealKeep", burn_seconds=0),
+            core.new_from_template("quick", "RealBurn", burn_seconds=10, now_epoch=5000),
+        ],
+    )
+    decoy = core.NotesVault(
+        name="Decoy",
+        notes=[core.new_from_template("quick", "DecoyKeep", burn_seconds=0)],
+    )
+    core.save_notes_with_duress(vp, real, "real-pass", decoy, "decoy-pass", iterations=1000)
+    res = core.sweep_burn_notes_file(vp, "real-pass", now_epoch=5010)
+    assert res["swept_count"] == 1 and res["saved"] is True
+    assert "RealBurn" not in str(res)
+
+    real_after = core.load_notes_open(vp, "real-pass")
+    assert not real_after.is_duress
+    assert [n.title for n in real_after.vault.notes] == ["RealKeep"]
+
+    decoy_after = core.load_notes_open(vp, "decoy-pass")
+    assert decoy_after.is_duress
+    assert [n.title for n in decoy_after.vault.notes] == ["DecoyKeep"]

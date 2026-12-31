@@ -977,3 +977,347 @@ def estimate_entropy(password: str) -> tuple[float, str]:
     if len(set(password)) <= 2:
         bits = min(bits, 12.0)
     return round(bits, 1), tier(bits)
+
+
+# ---------------------------------------------------------------- Vault Health & Reuse Auditor
+
+WEAK_ENTROPY_BITS = 50.0
+STALE_PASSWORD_DAYS = 180
+
+
+def _parse_entry_epoch(entry: PassEntry) -> int:
+    raw = (entry.updated_utc or "").strip()
+    if raw:
+        try:
+            iso = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+            dt = datetime.datetime.fromisoformat(iso)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            return int(dt.timestamp())
+        except ValueError:
+            pass
+    if entry.updated_at and entry.updated_at > 0:
+        return int(entry.updated_at // 1000)
+    return 0
+
+
+def _penalty_points(weight: int, count: int, total: int) -> int:
+    if total <= 0 or count <= 0:
+        return 0
+    return (weight * count + (total // 2)) // total
+
+
+def audit_vault_health(
+    vault: PassVault,
+    *,
+    now_epoch: int | None = None,
+    hmac_key: bytes | None = None,
+    weak_bits: float = WEAK_ENTROPY_BITS,
+    stale_days: int = STALE_PASSWORD_DAYS,
+) -> dict:
+    """Audit active vault entries for reuse, weak entropy, staleness, and missing TOTP.
+
+    Password reuse is grouped via a per-audit random-salted HMAC-SHA256 that is
+    discarded and zeroized before return. Zero plaintext passwords or password hashes
+    appear anywhere in the returned dictionary.
+    """
+    now = int(time.time() if now_epoch is None else now_epoch)
+    threshold_bits = float(weak_bits)
+    threshold_days = max(1, int(stale_days))
+    stale_cutoff_sec = threshold_days * 86400
+
+    active = [e for e in vault.entries if not e.deleted]
+    total = len(active)
+    if total == 0:
+        return {
+            "score": 100,
+            "rating": "Strong",
+            "total_entries": 0,
+            "reused_count": 0,
+            "reused_groups": [],
+            "weak_entries": [],
+            "stale_entries": [],
+            "missing_totp_entries": [],
+            "weak_threshold_bits": threshold_bits,
+            "stale_threshold_days": threshold_days,
+            "checked_epoch": now,
+        }
+
+    if hmac_key is not None:
+        if len(hmac_key) < 16:
+            raise ValueError("Audit HMAC key must be at least 16 bytes")
+        key_buf = bytearray(hmac_key)
+    else:
+        key_buf = bytearray(os.urandom(32))
+
+    groups_by_tag: dict[str, list[dict[str, str]]] = {}
+    weak_entries: list[dict] = []
+    stale_entries: list[dict] = []
+    missing_totp_entries: list[dict[str, str]] = []
+
+    try:
+        key_bytes = bytes(key_buf)
+        for entry in active:
+            if entry.password:
+                pw_bytes = bytearray(entry.password.encode("utf-8"))
+                try:
+                    tag = hmac.new(key_bytes, pw_bytes, hashlib.sha256).hexdigest()
+                finally:
+                    for i in range(len(pw_bytes)):
+                        pw_bytes[i] = 0
+                groups_by_tag.setdefault(tag, []).append({"id": entry.id, "title": entry.title})
+                bits, _ = estimate_entropy(entry.password)
+                if bits < threshold_bits:
+                    weak_entries.append({"id": entry.id, "title": entry.title, "bits": bits})
+            else:
+                weak_entries.append({"id": entry.id, "title": entry.title, "bits": 0.0})
+
+            entry_epoch = _parse_entry_epoch(entry)
+            if entry_epoch > 0 and (now - entry_epoch) > stale_cutoff_sec:
+                age_days = (now - entry_epoch) // 86400
+                stale_entries.append({"id": entry.id, "title": entry.title, "age_days": int(age_days)})
+
+            if not (entry.totp_uri or "").strip():
+                missing_totp_entries.append({"id": entry.id, "title": entry.title})
+    finally:
+        for i in range(len(key_buf)):
+            key_buf[i] = 0
+
+    reused_groups: list[dict] = []
+    for members in groups_by_tag.values():
+        if len(members) >= 2:
+            sorted_members = sorted(members, key=lambda m: (m["title"].lower(), m["id"]))
+            reused_groups.append({"count": len(sorted_members), "entries": sorted_members})
+    reused_groups.sort(key=lambda g: (-g["count"], g["entries"][0]["title"].lower(), g["entries"][0]["id"]))
+    groups_by_tag.clear()
+
+    weak_entries.sort(key=lambda m: (m["bits"], m["title"].lower(), m["id"]))
+    stale_entries.sort(key=lambda m: (-m["age_days"], m["title"].lower(), m["id"]))
+    missing_totp_entries.sort(key=lambda m: (m["title"].lower(), m["id"]))
+
+    reused_count = sum(g["count"] for g in reused_groups)
+    penalty = (
+        _penalty_points(35, reused_count, total)
+        + _penalty_points(35, len(weak_entries), total)
+        + _penalty_points(15, len(stale_entries), total)
+        + _penalty_points(15, len(missing_totp_entries), total)
+    )
+    score = max(0, min(100, 100 - penalty))
+    if score >= 85:
+        rating = "Strong"
+    elif score >= 65:
+        rating = "Good"
+    elif score >= 45:
+        rating = "Fair"
+    else:
+        rating = "Weak"
+
+    return {
+        "score": score,
+        "rating": rating,
+        "total_entries": total,
+        "reused_count": reused_count,
+        "reused_groups": reused_groups,
+        "weak_entries": weak_entries,
+        "stale_entries": stale_entries,
+        "missing_totp_entries": missing_totp_entries,
+        "weak_threshold_bits": threshold_bits,
+        "stale_threshold_days": threshold_days,
+        "checked_epoch": now,
+    }
+
+
+# ---------------------------------------------------------------- Encrypted TOTP Ring (KOTP1)
+
+KOTP_MAGIC = b"KOTP1\x00"
+KOTP_VERSION = 1
+KOTP_DEFAULT_ITERATIONS = 210_000
+KOTP_MAX_ITERATIONS = 10_000_000
+KOTP_HEADER_LEN = len(KOTP_MAGIC) + 4 + SALT_LEN + NONCE_LEN  # 38 bytes
+KOTP_MAX_FILE_BYTES = 1_048_576
+
+
+def _zeroize_bytearray(buf: bytearray) -> None:
+    for i in range(len(buf)):
+        buf[i] = 0
+
+
+def _collect_totp_specs(source: PassVault | list[TotpSpec] | list[str]) -> list[TotpSpec]:
+    items: list[TotpSpec] = []
+    if isinstance(source, PassVault):
+        for entry in source.entries:
+            if entry.deleted:
+                continue
+            raw_uri = (entry.totp_uri or "").strip()
+            if raw_uri:
+                items.append(parse_otpauth(raw_uri))
+    else:
+        for obj in source:
+            if isinstance(obj, TotpSpec):
+                # Re-validate via canonical URI round-trip.
+                items.append(parse_otpauth(obj.to_uri()))
+            elif isinstance(obj, str):
+                items.append(parse_otpauth(obj))
+            else:
+                raise ValueError("Unsupported TOTP ring item type")
+    items.sort(key=lambda s: (s.issuer.lower(), s.account.lower(), s.secret))
+    return items
+
+
+def _serialize_totp_ring(specs: list[TotpSpec]) -> bytes:
+    payload = {
+        "format": "KOTP1",
+        "version": KOTP_VERSION,
+        "items": [
+            {
+                "account": s.account,
+                "algorithm": s.algorithm.upper(),
+                "digits": int(s.digits),
+                "issuer": s.issuer,
+                "period": int(s.period),
+                "secret": s.secret.upper().replace(" ", "").rstrip("="),
+                "uri": s.to_uri(),
+            }
+            for s in specs
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+
+
+def export_totp_ring(
+    source: PassVault | list[TotpSpec] | list[str],
+    passphrase: str,
+    *,
+    iterations: int = KOTP_DEFAULT_ITERATIONS,
+    salt: bytes | None = None,
+    nonce: bytes | None = None,
+) -> bytes:
+    """Export otpauth:// TOTP entries into an encrypted KOTP1 container.
+
+    Wire format (38-byte header used as AES-256-GCM AAD):
+      magic(6)="KOTP1\\x00" | iterations(4, BE u32) | salt(16) | nonce(12) | aes_256_gcm(sorted_json)
+    """
+    if not passphrase:
+        raise ValueError("Passphrase must not be empty")
+    if iterations < MIN_ITERATIONS or iterations > KOTP_MAX_ITERATIONS:
+        raise ValueError(f"Unsafe PBKDF2 iteration count: {iterations}")
+    specs = _collect_totp_specs(source)
+    if not specs:
+        raise ValueError("No valid TOTP entries to export")
+    use_salt = salt if salt is not None else os.urandom(SALT_LEN)
+    use_nonce = nonce if nonce is not None else os.urandom(NONCE_LEN)
+    if len(use_salt) != SALT_LEN or len(use_nonce) != NONCE_LEN:
+        raise ValueError("Invalid salt or nonce length")
+    header = KOTP_MAGIC + struct.pack(">I", int(iterations)) + use_salt + use_nonce
+    key_buf = bytearray(derive_key(passphrase, use_salt, iterations))
+    pt_buf = bytearray(_serialize_totp_ring(specs))
+    try:
+        ct = AESGCM(bytes(key_buf)).encrypt(use_nonce, bytes(pt_buf), header)
+    finally:
+        _zeroize_bytearray(key_buf)
+        _zeroize_bytearray(pt_buf)
+    return header + ct
+
+
+def import_totp_ring(blob: bytes, passphrase: str) -> list[TotpSpec]:
+    """Decrypt and strictly validate a KOTP1 encrypted TOTP ring container."""
+    if not passphrase:
+        raise ValueError("Passphrase must not be empty")
+    if len(blob) < KOTP_HEADER_LEN + 16:
+        raise ValueError("KOTP1 container is too short or truncated")
+    if len(blob) > KOTP_MAX_FILE_BYTES:
+        raise ValueError("KOTP1 container exceeds maximum allowed size")
+    if blob[: len(KOTP_MAGIC)] != KOTP_MAGIC:
+        raise ValueError("Not a KOTP1 TOTP ring container")
+    (iterations,) = struct.unpack(">I", blob[6:10])
+    if iterations < MIN_ITERATIONS or iterations > KOTP_MAX_ITERATIONS:
+        raise ValueError(f"Unsafe PBKDF2 iteration count: {iterations}")
+    header = blob[:KOTP_HEADER_LEN]
+    salt = blob[10 : 10 + SALT_LEN]
+    nonce = blob[10 + SALT_LEN : KOTP_HEADER_LEN]
+    ct = blob[KOTP_HEADER_LEN:]
+    key_buf = bytearray(derive_key(passphrase, salt, iterations))
+    pt_buf = bytearray()
+    try:
+        pt_buf = bytearray(AESGCM(bytes(key_buf)).decrypt(nonce, ct, header))
+        data = json.loads(pt_buf.decode("utf-8"))
+    except InvalidTag as exc:
+        raise ValueError("Wrong passphrase or tampered KOTP1 container") from exc
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Malformed KOTP1 payload") from exc
+    finally:
+        _zeroize_bytearray(key_buf)
+        _zeroize_bytearray(pt_buf)
+
+    if not isinstance(data, dict) or data.get("format") != "KOTP1" or data.get("version") != KOTP_VERSION:
+        raise ValueError("Unsupported KOTP1 payload schema")
+    raw_items = data.get("items")
+    if not isinstance(raw_items, list):
+        raise ValueError("Malformed KOTP1 items list")
+    specs: list[TotpSpec] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            raise ValueError("Malformed KOTP1 item")
+        uri = item.get("uri")
+        if not isinstance(uri, str) or not uri.strip():
+            raise ValueError("KOTP1 item missing otpauth URI")
+        spec = parse_otpauth(uri)
+        specs.append(spec)
+    return specs
+
+
+def save_totp_ring_file(
+    path: Path | str,
+    source: PassVault | list[TotpSpec] | list[str],
+    passphrase: str,
+    *,
+    iterations: int = KOTP_DEFAULT_ITERATIONS,
+) -> Path:
+    """Atomically write a KOTP1 container with mode 0600, refusing symlinks."""
+    dest = Path(path)
+    if dest.is_symlink() or dest.parent.is_symlink():
+        raise ValueError(f"Refusing symlink TOTP ring path: {dest}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    blob = export_totp_ring(source, passphrase, iterations=iterations)
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(blob)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    os.replace(tmp, dest)
+    return dest
+
+
+def load_totp_ring_file(path: Path | str, passphrase: str, *, max_bytes: int = KOTP_MAX_FILE_BYTES) -> list[TotpSpec]:
+    """Read a regular non-symlink KOTP1 container with O_NOFOLLOW and decrypt it."""
+    import stat
+
+    p = Path(path)
+    if p.parent.is_symlink():
+        raise ValueError(f"Refusing symlink parent directory: {p.parent}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(p, flags)
+    except OSError as exc:
+        raise ValueError(f"Refusing unsafe or unreadable TOTP ring path: {p}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"TOTP ring path is not a regular file: {p}")
+        if st.st_size > max_bytes:
+            raise ValueError("KOTP1 file exceeds maximum allowed size")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            blob = f.read(max_bytes + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(blob) > max_bytes:
+        raise ValueError("KOTP1 file exceeds maximum allowed size")
+    return import_totp_ring(blob, passphrase)

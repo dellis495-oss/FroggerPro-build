@@ -285,3 +285,97 @@ def test_airgap_kqa1_multi_file_roundtrip(tmp_path):
     sym.symlink_to(f1)
     with pytest.raises(drop.DropError, match="regular file"):
         drop.encode_airgap_archive([sym])
+
+
+# Shared Python <-> Kotlin KCV1 test vector (pinned verbatim with CoverCarrierTest.kt)
+VEC_KCV1_COVER_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQ21EAAAImAT/Khul4AAAAAElFTkSuQmCC"
+)
+VEC_KCV1_CARRIER_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQ21EAAAImAT/Khul4AAAAkGthRXJLQ1Yx"
+    "AAAnEAARIjNEVWZ3iJmqu8zd7v8QIDBAUGBwgJCgsMCgvYqHkQLkG35zyopV4qVJOQLsJXbNtlDnQrC9aLKXkO3IKrzT"
+    "16VNRt4drn4jouKXdV7qshjL2w87fLSxNLcfhY0uZRDb5C1dx4VZRpO94LfYtmSbyAEi+Ox+2GPS9YWosPzSZcma0o1j"
+    "O3m8JGLhAAAAAElFTkSuQmCC"
+)
+VEC_KCV1_PAYLOAD_SHA = "acc812d8b7d5effe18a18d547417aaefbeae825dba9ba739bb1bb9cd07211391"
+VEC_KCV1_CARRIER_SHA = "6509dde388acd097cb3b31cbed67abbd9bbf0a9d496a1cce992500f2c85e4cee"
+
+
+def test_kcv1_png_cover_carrier_shared_vector_and_security(tmp_path):
+    import base64
+    import stat as _stat
+    import struct
+    import zlib
+
+    cover = base64.b64decode(VEC_KCV1_COVER_B64)
+    expected_carrier = base64.b64decode(VEC_KCV1_CARRIER_B64)
+    payload = b"Ryu KaeruDrop KCV1 PNG cover carrier vector!"
+    salt = bytes.fromhex("00112233445566778899aabbccddeeff")
+    nonce = bytes.fromhex("102030405060708090a0b0c0")
+
+    packed = drop.pack_cover_png(
+        cover, payload, "kcv1-test-pass",
+        filename="secret.txt", salt=salt, nonce=nonce, iterations=10_000,
+    )
+    assert packed == expected_carrier
+
+    # Confirm kaEr sits strictly before IEND and no trailing bytes exist
+    chunks = drop._iter_png_chunks(packed)
+    assert [c[0] for c in chunks] == [b"IHDR", b"IDAT", b"kaEr", b"IEND"]
+
+    unpacked = drop.unpack_cover_png(expected_carrier, "kcv1-test-pass")
+    assert unpacked.filename == "secret.txt"
+    assert unpacked.data == payload
+    assert unpacked.payload_sha256 == VEC_KCV1_PAYLOAD_SHA
+    assert unpacked.cover_sha256 == VEC_KCV1_CARRIER_SHA
+    assert unpacked.iterations == 10_000
+
+    # Fail-closed checks
+    with pytest.raises(drop.DropError, match="authentication"):
+        drop.unpack_cover_png(expected_carrier, "wrong-pass")
+    with pytest.raises(drop.DropError, match="No KCV1"):
+        drop.unpack_cover_png(cover, "kcv1-test-pass")
+    with pytest.raises(drop.DropError, match="Trailing garbage"):
+        drop.unpack_cover_png(expected_carrier + b"\x00", "kcv1-test-pass")
+    with pytest.raises(drop.DropError, match="already contains"):
+        drop.pack_cover_png(expected_carrier, payload, "p", iterations=10_000)
+    with pytest.raises(drop.DropError, match="Unsafe"):
+        drop.pack_cover_png(cover, payload, "p", filename="../evil.txt", iterations=10_000)
+    with pytest.raises(drop.DropError, match="limit"):
+        drop.pack_cover_png(cover, b"x" * (drop.MAX_COVER_PAYLOAD_BYTES + 1), "p", iterations=10_000)
+
+    # Corrupt CRC rejected
+    bad_crc = bytearray(expected_carrier)
+    bad_crc[-16] ^= 0x01
+    with pytest.raises(drop.DropError, match="CRC-32"):
+        drop.unpack_cover_png(bytes(bad_crc), "kcv1-test-pass")
+
+    # Duplicate kaEr chunk rejected
+    extra_data = b"\x00" * 40
+    extra_chunk = struct.pack(">I", len(extra_data)) + b"kaEr" + extra_data + struct.pack(
+        ">I", zlib.crc32(b"kaEr" + extra_data) & 0xFFFFFFFF
+    )
+    dup_png = expected_carrier[:-12] + extra_chunk + expected_carrier[-12:]
+    with pytest.raises(drop.DropError, match="Duplicate"):
+        drop.unpack_cover_png(dup_png, "kcv1-test-pass")
+
+    # File-level O_NOFOLLOW + 0600 atomic write check
+    cover_f = tmp_path / "cover.png"
+    payload_f = tmp_path / "msg.txt"
+    out_f = tmp_path / "carrier.png"
+    cover_f.write_bytes(cover)
+    payload_f.write_bytes(payload)
+    saved = drop.pack_cover_png_files(cover_f, payload_f, out_f, "file-pass", iterations=10_000)
+    assert _stat.S_IMODE(saved.stat().st_mode) == 0o600
+
+    verified, extracted = drop.unpack_cover_png_file(saved, tmp_path / "extracted", "file-pass")
+    assert verified.data == payload and verified.filename == "msg.txt"
+    assert _stat.S_IMODE(extracted.stat().st_mode) == 0o600
+    assert extracted.read_bytes() == payload
+
+    sym = tmp_path / "sym.png"
+    sym.symlink_to(cover_f)
+    with pytest.raises(drop.DropError, match="regular file"):
+        drop.pack_cover_png_files(sym, payload_f, tmp_path / "out2.png", "p", iterations=10_000)
+    with pytest.raises(drop.DropError, match="symlink"):
+        drop.pack_cover_png_files(cover_f, payload_f, sym, "p", iterations=10_000)

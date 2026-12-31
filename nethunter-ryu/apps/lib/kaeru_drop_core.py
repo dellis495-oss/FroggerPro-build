@@ -746,3 +746,314 @@ def save_airgap_archive(entries, dest_dir: str | Path) -> list[Path]:
         return qs.write_archive_entries(entries, dest_dir)
     except qs.QrStreamError as exc:
         raise DropError(str(exc)) from exc
+
+
+# ------------------------------------------------------------------ Authenticated PNG Cover Carrier (KCV1)
+
+COVER_MAGIC = b"KCV1"
+COVER_CHUNK_TYPE = b"kaEr"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+MAX_COVER_BYTES = 16 * 1024 * 1024       # 16 MiB
+MAX_COVER_PAYLOAD_BYTES = 256 * 1024     # 256 KiB
+COVER_DEFAULT_KDF_ITERATIONS = 210_000
+COVER_MIN_KDF_ITERATIONS = 10_000
+COVER_MAX_KDF_ITERATIONS = 2_000_000
+COVER_SALT_BYTES = 16
+COVER_NONCE_BYTES = 12
+COVER_HEADER_BYTES = 4 + 4 + COVER_SALT_BYTES + COVER_NONCE_BYTES  # 36
+COVER_TAG_BYTES = 16
+COVER_MAX_NAME_BYTES = 200
+
+
+@dataclass(frozen=True)
+class CoverCarrierPayload:
+    filename: str
+    data: bytes
+    payload_sha256: str
+    cover_sha256: str
+    iterations: int
+
+
+def _zeroize_buf(buf: bytearray) -> None:
+    for i in range(len(buf)):
+        buf[i] = 0
+
+
+def _crc32_u32(data: bytes) -> int:
+    import zlib
+    return zlib.crc32(data) & 0xFFFFFFFF
+
+
+def _validate_cover_filename(name: str) -> str:
+    if not isinstance(name, str) or not name or name.strip() != name:
+        raise DropError("Invalid cover payload filename")
+    if "\x00" in name or "/" in name or "\\" in name or ".." in name or name.startswith("."):
+        raise DropError("Unsafe cover payload filename rejected")
+    if name in (".", ".."):
+        raise DropError("Unsafe cover payload filename rejected")
+    for ch in name:
+        if unicodedata.category(ch) in ("Cc", "Cs") or ch in _BIDI:
+            raise DropError("Cover payload filename contains control or bidi character")
+    if len(name.encode("utf-8")) > COVER_MAX_NAME_BYTES:
+        raise DropError(f"Cover payload filename exceeds {COVER_MAX_NAME_BYTES} UTF-8 bytes")
+    return name
+
+
+def _iter_png_chunks(png_bytes: bytes) -> list[tuple[bytes, bytes]]:
+    """Parse and strictly validate every PNG chunk (bounds + IEEE CRC-32 + IHDR first + IEND last)."""
+    if len(png_bytes) > MAX_COVER_BYTES:
+        raise DropError(f"Cover PNG exceeds {MAX_COVER_BYTES // (1024 * 1024)} MiB limit")
+    if len(png_bytes) < 8 + 12 or png_bytes[:8] != PNG_SIGNATURE:
+        raise DropError("Invalid PNG signature")
+    chunks: list[tuple[bytes, bytes]] = []
+    pos = 8
+    total = len(png_bytes)
+    while pos < total:
+        if pos + 12 > total:
+            raise DropError("Truncated PNG chunk header")
+        length = struct.unpack(">I", png_bytes[pos : pos + 4])[0]
+        ctype = png_bytes[pos + 4 : pos + 8]
+        data_start = pos + 8
+        data_end = data_start + length
+        crc_end = data_end + 4
+        if crc_end > total:
+            raise DropError("Truncated PNG chunk body")
+        cdata = png_bytes[data_start:data_end]
+        expected_crc = struct.unpack(">I", png_bytes[data_end:crc_end])[0]
+        actual_crc = _crc32_u32(ctype + cdata)
+        if actual_crc != expected_crc:
+            raise DropError(f"PNG chunk CRC-32 mismatch in {ctype.decode('ascii', errors='replace')}")
+        if not chunks and ctype != b"IHDR":
+            raise DropError("PNG must start with IHDR chunk")
+        chunks.append((ctype, cdata))
+        pos = crc_end
+        if ctype == b"IEND":
+            if length != 0:
+                raise DropError("PNG IEND chunk must be empty")
+            if pos != total:
+                raise DropError("Trailing garbage after PNG IEND chunk rejected")
+            break
+    if not chunks or chunks[-1][0] != b"IEND":
+        raise DropError("PNG missing terminating IEND chunk")
+    return chunks
+
+
+def _pack_png_chunk(ctype: bytes, cdata: bytes) -> bytes:
+    if len(ctype) != 4:
+        raise DropError("PNG chunk type must be 4 bytes")
+    crc = _crc32_u32(ctype + cdata)
+    return struct.pack(">I", len(cdata)) + ctype + cdata + struct.pack(">I", crc)
+
+
+def _derive_cover_key(passphrase: str, salt: bytes, iterations: int) -> bytearray:
+    if not passphrase:
+        raise DropError("Passphrase is required for KCV1 PNG cover carrier")
+    return bytearray(
+        hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, iterations, dklen=32)
+    )
+
+
+def pack_cover_png(
+    cover_png: bytes,
+    payload: bytes,
+    passphrase: str,
+    *,
+    filename: str = "payload.bin",
+    salt: bytes | None = None,
+    nonce: bytes | None = None,
+    iterations: int = COVER_DEFAULT_KDF_ITERATIONS,
+) -> bytes:
+    """Encrypt `payload` as `KCV1` and embed in a valid `kaEr` PNG chunk right before `IEND`.
+
+    Header (36B, used as AAD): `KCV1` (4B) + `iter` u32be + `salt` 16B + `nonce` 12B.
+    Inner plaintext: `u16be(name_len) | name_utf8 | u32be(len) | sha256(payload) | payload`.
+    """
+    if not isinstance(cover_png, (bytes, bytearray)) or not isinstance(payload, (bytes, bytearray)):
+        raise DropError("Cover PNG and payload must be bytes")
+    raw_cover = bytes(cover_png)
+    raw_payload = bytes(payload)
+    if len(raw_payload) > MAX_COVER_PAYLOAD_BYTES:
+        raise DropError(f"Payload exceeds {MAX_COVER_PAYLOAD_BYTES // 1024} KiB KCV1 limit")
+    if not (COVER_MIN_KDF_ITERATIONS <= iterations <= COVER_MAX_KDF_ITERATIONS):
+        raise DropError("KCV1 KDF iterations out of allowed bounds")
+    safe_name = _validate_cover_filename(filename)
+    name_bytes = safe_name.encode("utf-8")
+
+    chunks = _iter_png_chunks(raw_cover)
+    if any(ctype == COVER_CHUNK_TYPE for ctype, _ in chunks):
+        raise DropError("Cover PNG already contains a kaEr carrier chunk")
+
+    use_salt = os.urandom(COVER_SALT_BYTES) if salt is None else bytes(salt)
+    use_nonce = os.urandom(COVER_NONCE_BYTES) if nonce is None else bytes(nonce)
+    if len(use_salt) != COVER_SALT_BYTES:
+        raise DropError(f"Salt must be {COVER_SALT_BYTES} bytes")
+    if len(use_nonce) != COVER_NONCE_BYTES:
+        raise DropError(f"Nonce must be {COVER_NONCE_BYTES} bytes")
+
+    header = COVER_MAGIC + struct.pack(">I", iterations) + use_salt + use_nonce
+    digest = hashlib.sha256(raw_payload).digest()
+    inner = bytearray(
+        struct.pack(">H", len(name_bytes))
+        + name_bytes
+        + struct.pack(">I", len(raw_payload))
+        + digest
+        + raw_payload
+    )
+    key = _derive_cover_key(passphrase, use_salt, iterations)
+    try:
+        ct = AESGCM(bytes(key)).encrypt(use_nonce, bytes(inner), header)
+    finally:
+        _zeroize_buf(key)
+        _zeroize_buf(inner)
+
+    carrier_chunk = _pack_png_chunk(COVER_CHUNK_TYPE, header + ct)
+    out = bytearray(PNG_SIGNATURE)
+    for ctype, cdata in chunks[:-1]:
+        out.extend(_pack_png_chunk(ctype, cdata))
+    out.extend(carrier_chunk)
+    out.extend(_pack_png_chunk(chunks[-1][0], chunks[-1][1]))  # IEND
+    if len(out) > MAX_COVER_BYTES:
+        raise DropError(f"Resulting cover PNG exceeds {MAX_COVER_BYTES // (1024 * 1024)} MiB limit")
+    return bytes(out)
+
+
+def unpack_cover_png(carrier_png: bytes, passphrase: str) -> CoverCarrierPayload:
+    """Extract, authenticate, and verify a `KCV1` payload from a PNG `kaEr` ancillary chunk."""
+    if not isinstance(carrier_png, (bytes, bytearray)):
+        raise DropError("Carrier PNG must be bytes")
+    if not passphrase:
+        raise DropError("Passphrase is required to unlock KCV1 cover PNG")
+    raw_png = bytes(carrier_png)
+    chunks = _iter_png_chunks(raw_png)
+    kaer_chunks = [cdata for ctype, cdata in chunks if ctype == COVER_CHUNK_TYPE]
+    if not kaer_chunks:
+        raise DropError("No KCV1 kaEr chunk found in PNG")
+    if len(kaer_chunks) > 1:
+        raise DropError("Duplicate kaEr chunks rejected (fail-closed)")
+
+    blob = kaer_chunks[0]
+    min_blob = COVER_HEADER_BYTES + COVER_TAG_BYTES + 2 + 4 + 32
+    if len(blob) < min_blob or blob[:4] != COVER_MAGIC:
+        raise DropError("Invalid or truncated KCV1 header")
+    header = blob[:COVER_HEADER_BYTES]
+    iterations = struct.unpack(">I", header[4:8])[0]
+    if not (COVER_MIN_KDF_ITERATIONS <= iterations <= COVER_MAX_KDF_ITERATIONS):
+        raise DropError("KCV1 KDF iterations out of allowed bounds")
+    salt = header[8 : 8 + COVER_SALT_BYTES]
+    nonce = header[8 + COVER_SALT_BYTES : COVER_HEADER_BYTES]
+    ct = blob[COVER_HEADER_BYTES:]
+
+    key = _derive_cover_key(passphrase, salt, iterations)
+    plain_buf = bytearray()
+    try:
+        try:
+            plain_buf = bytearray(AESGCM(bytes(key)).decrypt(nonce, ct, header))
+        except Exception as exc:
+            raise DropError("KCV1 authentication failed (wrong passphrase or tampered carrier)") from exc
+
+        if len(plain_buf) < 2 + 4 + 32:
+            raise DropError("Truncated KCV1 inner payload")
+        name_len = struct.unpack(">H", plain_buf[0:2])[0]
+        off = 2
+        if name_len == 0 or name_len > COVER_MAX_NAME_BYTES or off + name_len + 4 + 32 > len(plain_buf):
+            raise DropError("Invalid KCV1 filename length")
+        try:
+            filename = bytes(plain_buf[off : off + name_len]).decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise DropError("Invalid UTF-8 filename in KCV1 payload") from exc
+        filename = _validate_cover_filename(filename)
+        off += name_len
+
+        payload_len = struct.unpack(">I", plain_buf[off : off + 4])[0]
+        off += 4
+        if payload_len > MAX_COVER_PAYLOAD_BYTES:
+            raise DropError("KCV1 payload length exceeds limit")
+        expected_sha = bytes(plain_buf[off : off + 32])
+        off += 32
+        if off + payload_len != len(plain_buf):
+            raise DropError("KCV1 inner payload length mismatch")
+        data = bytes(plain_buf[off : off + payload_len])
+        actual_sha = hashlib.sha256(data).digest()
+        if not hmac.compare_digest(actual_sha, expected_sha):
+            raise DropError("KCV1 payload SHA-256 verification failed")
+        return CoverCarrierPayload(
+            filename=filename,
+            data=data,
+            payload_sha256=actual_sha.hex(),
+            cover_sha256=hashlib.sha256(raw_png).hexdigest(),
+            iterations=iterations,
+        )
+    finally:
+        _zeroize_buf(key)
+        _zeroize_buf(plain_buf)
+
+
+def _atomic_write_private(target: Path, data: bytes) -> Path:
+    """Atomically write bytes with 0600 permissions, refusing symlink targets or parent escapes."""
+    parent = target.parent
+    if parent.is_symlink():
+        raise DropError("Refusing to write into symlink directory")
+    if target.is_symlink():
+        raise DropError("Refusing to overwrite symlink target")
+    parent.mkdir(parents=True, exist_ok=True)
+    tmp = parent / f".kcv1-{secrets.token_hex(8)}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)
+    except OSError as exc:
+        raise DropError(f"Atomic write failed: {exc}") from exc
+    finally:
+        if tmp.is_symlink() or tmp.exists():
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return target
+
+
+def pack_cover_png_files(
+    cover_path: str | Path,
+    payload_path: str | Path,
+    out_path: str | Path,
+    passphrase: str,
+    *,
+    iterations: int = COVER_DEFAULT_KDF_ITERATIONS,
+) -> Path:
+    """Read cover PNG and payload with `O_NOFOLLOW` + `fstat S_ISREG`, write carrier atomically (0600)."""
+    cover_src = Path(cover_path)
+    payload_src = Path(payload_path)
+    cover_bytes = _read_regular_file_bounded(cover_src, MAX_COVER_BYTES)
+    payload_bytes = bytearray(_read_regular_file_bounded(payload_src, MAX_COVER_PAYLOAD_BYTES))
+    try:
+        carrier = pack_cover_png(
+            cover_bytes,
+            bytes(payload_bytes),
+            passphrase,
+            filename=sanitize_filename(payload_src.name),
+            iterations=iterations,
+        )
+    finally:
+        _zeroize_buf(payload_bytes)
+    return _atomic_write_private(Path(out_path), carrier)
+
+
+def unpack_cover_png_file(
+    carrier_path: str | Path,
+    dest_dir: str | Path,
+    passphrase: str,
+) -> tuple[CoverCarrierPayload, Path]:
+    """Read carrier PNG (`O_NOFOLLOW` + `S_ISREG`), verify KCV1, and save safely (0600, no overwrite)."""
+    src = Path(carrier_path)
+    raw = _read_regular_file_bounded(src, MAX_COVER_BYTES)
+    verified = unpack_cover_png(raw, passphrase)
+    out_dir = Path(dest_dir)
+    if out_dir.is_symlink():
+        raise DropError("Refusing to extract into symlink directory")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = _free_name(out_dir, _validate_cover_filename(verified.filename))
+    _atomic_write_private(target, verified.data)
+    return verified, target

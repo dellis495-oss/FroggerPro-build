@@ -759,6 +759,24 @@ def _compute_receipt_hmac(unsigned_receipt: dict, hmac_key: bytes | bytearray | 
         _zeroize(key_buf)
 
 
+def _normalize_redacted_regions(regions: list[dict] | None) -> list[dict]:
+    if not regions:
+        return []
+    out: list[dict] = []
+    for reg in regions:
+        if not isinstance(reg, dict):
+            raise ValueError("Each redacted region must be an object")
+        x = int(reg["x"])
+        y = int(reg["y"])
+        w = int(reg["w"])
+        h = int(reg["h"])
+        if x < 0 or y < 0 or w <= 0 or h <= 0:
+            raise ValueError(f"Invalid redacted region bounds: {reg}")
+        out.append({"h": h, "w": w, "x": x, "y": y})
+    out.sort(key=lambda r: (r["y"], r["x"], r["h"], r["w"]))
+    return out
+
+
 def build_custody_receipt(
     photo_bytes: bytes,
     *,
@@ -768,6 +786,8 @@ def build_custody_receipt(
     note: str | None = None,
     exif_scrubbed: bool | None = None,
     hmac_key: bytes | bytearray | str | None = None,
+    source_sha256: str | None = None,
+    redacted_regions: list[dict] | None = None,
 ) -> dict:
     """Build a canonical chain-of-custody receipt JSON dict (no GPS, IMEI, or device IDs)."""
     if not photo_bytes:
@@ -795,6 +815,14 @@ def build_custody_receipt(
         receipt["lens"] = str(lens).strip()[:32]
     if note and str(note).strip():
         receipt["note"] = str(note).strip()[:240]
+    if source_sha256 is not None and str(source_sha256).strip():
+        src_hex = str(source_sha256).strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", src_hex):
+            raise ValueError("source_sha256 must be a 64-character lowercase hex SHA-256")
+        receipt["source_sha256"] = src_hex
+    norm_regions = _normalize_redacted_regions(redacted_regions)
+    if norm_regions:
+        receipt["redacted_regions"] = norm_regions
     if hmac_key is not None:
         receipt["hmac_sha256"] = _compute_receipt_hmac(receipt, hmac_key)
     return receipt
@@ -806,6 +834,7 @@ def verify_custody_receipt(
     *,
     hmac_key: bytes | bytearray | str | None = None,
     require_hmac: bool = False,
+    expected_source_sha256: str | None = None,
 ) -> tuple[bool, list[str]]:
     """Fail-closed verification of a custody receipt against capture bytes and optional HMAC key."""
     errors: list[str] = []
@@ -826,6 +855,22 @@ def verify_custody_receipt(
     actual_sha = hashlib.sha256(photo_bytes).hexdigest()
     if not hmac.compare_digest(actual_sha, expected_sha):
         errors.append("capture_sha256 mismatch")
+
+    if "source_sha256" in receipt and receipt["source_sha256"] is not None:
+        src_hex = str(receipt["source_sha256"]).lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", src_hex):
+            errors.append("Invalid source_sha256 format")
+        elif expected_source_sha256 is not None:
+            if not hmac.compare_digest(src_hex, expected_source_sha256.strip().lower()):
+                errors.append("source_sha256 mismatch")
+    elif expected_source_sha256 is not None:
+        errors.append("Missing required source_sha256 provenance link")
+
+    if "redacted_regions" in receipt and receipt["redacted_regions"] is not None:
+        try:
+            _normalize_redacted_regions(receipt["redacted_regions"])
+        except (ValueError, KeyError, TypeError) as exc:
+            errors.append(f"Invalid redacted_regions: {exc}")
 
     if receipt["media_type"] == "image/jpeg" and receipt["exif_scrubbed"] is True:
         meta = inspect_jpeg_metadata(photo_bytes)

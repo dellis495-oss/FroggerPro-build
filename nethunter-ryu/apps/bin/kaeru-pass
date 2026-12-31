@@ -771,6 +771,172 @@ class Window(Pages):
         dlg.connect("closed", wipe_sheet)
         dlg.present(self)
 
+    def _health_sheet(self):
+        if self.vault is None or self.is_duress:
+            return
+        snapshot = copy.deepcopy(self.vault)
+        content = ui.column(spacing=10)
+        refill(content, ui.label("Auditing vault offline…", "kaeru-soft"))
+        summary_state = {"text": ""}
+
+        def render_audit(res):
+            badge_kind = "good" if res["rating"] in ("Strong", "Good") else "warn"
+            lines = [
+                f"Vault Health: {res['score']}/100 ({res['rating']})",
+                f"Total entries: {res['total_entries']}",
+                f"Reused: {res['reused_count']} ({len(res['reused_groups'])} group(s))",
+                f"Weak (<{int(res['weak_threshold_bits'])}b): {len(res['weak_entries'])}",
+                f"Stale (>{res['stale_threshold_days']}d): {len(res['stale_entries'])}",
+                f"Missing TOTP: {len(res['missing_totp_entries'])}",
+            ]
+            summary_state["text"] = "\n".join(lines)
+            groups = [
+                card(
+                    ui.line(
+                        ui.label("Security scorecard", "kaeru-section", hexpand=True),
+                        ui.badge(f"{res['score']}/100 · {res['rating']}", badge_kind),
+                    ),
+                    ui.row("Entries audited", str(res["total_entries"])),
+                    ui.row("Reused passwords", f"{res['reused_count']} across {len(res['reused_groups'])} group(s)",
+                           "triangle-alert" if res["reused_count"] else "shield-check",
+                           red=bool(res["reused_count"])),
+                    ui.row("Weak entropy", str(len(res["weak_entries"])),
+                           "triangle-alert" if res["weak_entries"] else "shield-check",
+                           red=bool(res["weak_entries"])),
+                    ui.row("Stale passwords", str(len(res["stale_entries"])),
+                           "history" if res["stale_entries"] else "check"),
+                    ui.row("Missing TOTP", str(len(res["missing_totp_entries"]))),
+                    ui.label("Zero plaintext passwords or hashes leave the audit.", "kaeru-soft", wrap=True),
+                )
+            ]
+            if res["reused_groups"]:
+                rows = [
+                    ui.row(f"Group {idx} ({g['count']} entries)", ", ".join(e["title"] for e in g["entries"]), "triangle-alert", red=True)
+                    for idx, g in enumerate(res["reused_groups"][:10], start=1)
+                ]
+                groups.append(ui.group("Reused groups", rows))
+            if res["weak_entries"]:
+                groups.append(ui.group("Weak passwords", [
+                    ui.row(e["title"], f"{e['bits']:.1f} bits", "triangle-alert", red=True)
+                    for e in res["weak_entries"][:15]
+                ]))
+            if res["stale_entries"]:
+                groups.append(ui.group("Stale passwords", [
+                    ui.row(e["title"], f"{e['age_days']} days old", "history")
+                    for e in res["stale_entries"][:15]
+                ]))
+            refill(content, *groups)
+
+        dlg = ui.sheet(
+            "Vault health audit",
+            content,
+            footer=ui.main_button("Copy summary (45s)", lambda: summary_state["text"] and self.copy(summary_state["text"], secret=True)),
+        )
+        dlg.present(self)
+        ui.background(lambda: core.audit_vault_health(snapshot), render_audit, self.fail)
+
+    def _totp_export_sheet(self):
+        if self.vault is None or self.is_duress:
+            return
+        totp_count = sum(1 for e in self.vault.entries if e.totp_uri)
+        if not totp_count:
+            return self.say("No TOTP entries to export")
+        state = {"pw": "", "repeat": ""}
+        pw_e = entry("Export passphrase", lambda t: state.__setitem__("pw", t), secret=True)
+        rp_e = entry("Repeat passphrase", lambda t: state.__setitem__("repeat", t), secret=True)
+
+        def go():
+            if problem := new_passphrase_problem(state["pw"], state["repeat"]):
+                return self.say(problem)
+            pw = state["pw"]
+            state["pw"] = ""
+            state["repeat"] = ""
+            pw_e.set_text("")
+            rp_e.set_text("")
+            snapshot = copy.deepcopy(self.vault)
+
+            def picked(dialog, result):
+                try:
+                    dest = dialog.save_finish(result).get_path()
+                except GLib.Error:
+                    return
+                dlg.close()
+                ui.background(
+                    lambda: core.save_totp_ring_file(dest, snapshot, pw),
+                    lambda p: self.say(f"Exported {totp_count} TOTP code(s) to {Path(p).name}"),
+                    self.fail,
+                )
+
+            Gtk.FileDialog(title="Export KOTP1 TOTP ring", initial_name="kaeru-totp.kotp").save(self, None, picked)
+
+        dlg = ui.sheet(
+            "Export TOTP ring (KOTP1)",
+            card(
+                ui.label(f"Encrypts {totp_count} TOTP secret(s) with AES-256-GCM (PBKDF2 210k).", "kaeru-soft", wrap=True),
+                pw_e,
+                rp_e,
+            ),
+            footer=ui.main_button("Choose file & export", go),
+        )
+        dlg.connect("closed", lambda *_: (state.update(pw="", repeat=""), pw_e.set_text(""), rp_e.set_text("")))
+        dlg.present(self)
+
+    def _totp_import_sheet(self):
+        if self.vault is None or self.is_duress:
+            return
+        state = {"pw": ""}
+        pw_e = entry("Ring passphrase", lambda t: state.__setitem__("pw", t), secret=True)
+
+        def go():
+            pw = state["pw"]
+            state["pw"] = ""
+            pw_e.set_text("")
+            if not pw:
+                return self.say("Enter the ring passphrase")
+
+            def picked(dialog, result):
+                try:
+                    src = dialog.open_finish(result).get_path()
+                except GLib.Error:
+                    return
+                dlg.close()
+
+                def done(specs):
+                    if self.vault is None or self.is_duress:
+                        return
+                    added = 0
+                    for spec in specs:
+                        uri = spec.to_uri()
+                        if any(e.totp_uri == uri for e in self.vault.entries):
+                            continue
+                        title = f"{spec.issuer}: {spec.account}".strip(": ") if (spec.issuer or spec.account) else "Imported TOTP"
+                        self.vault.add_or_update(core.PassEntry(
+                            title=title,
+                            username=spec.account,
+                            totp_uri=uri,
+                            group="TOTP",
+                        ))
+                        added += 1
+                    if added:
+                        self._persist(f"Imported {added} TOTP code(s)")
+                    else:
+                        self.say("All TOTP entries in this ring are already present")
+
+                ui.background(lambda: core.load_totp_ring_file(src, pw), done, self.fail)
+
+            Gtk.FileDialog(title="Import KOTP1 TOTP ring").open(self, None, picked)
+
+        dlg = ui.sheet(
+            "Import TOTP ring (KOTP1)",
+            card(
+                ui.label("Decrypts a KOTP1 file offline and adds missing TOTP entries to this vault.", "kaeru-soft", wrap=True),
+                pw_e,
+            ),
+            footer=ui.main_button("Choose KOTP1 file", go),
+        )
+        dlg.connect("closed", lambda *_: (state.update(pw=""), pw_e.set_text("")))
+        dlg.present(self)
+
     def _export_csv_sheet(self):
         if self.vault is None:
             return
@@ -846,7 +1012,16 @@ class Window(Pages):
                     ui.main_button("Decoy slot", self._duress_setup_sheet),
                     homogeneous=True,
                 ),
-                ui.main_button("Shamir split (KSS1)", self._shamir_sheet),
+                ui.line(
+                    ui.main_button("Shamir split (KSS1)", self._shamir_sheet),
+                    ui.main_button("Health audit", self._health_sheet),
+                    homogeneous=True,
+                ),
+                ui.line(
+                    ui.main_button("Export KOTP1", self._totp_export_sheet),
+                    ui.main_button("Import KOTP1", self._totp_import_sheet),
+                    homogeneous=True,
+                ),
             ))
         refill(
             self.bodies["tools"],

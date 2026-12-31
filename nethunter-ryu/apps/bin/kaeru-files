@@ -160,6 +160,7 @@ class Window(Adw.ApplicationWindow):
         tools = Gio.Menu()
         tools.append("What uses space here", "win.storage")
         tools.append("Find duplicates here", "win.duplicates")
+        tools.append("Bulk binary triage here", "win.triage-folder")
         tools.append("Clean photos here", "win.clean-folder")
         tools.append("Open Terminal here", "win.terminal")
         menu.append_section(None, tools)
@@ -209,7 +210,8 @@ class Window(Adw.ApplicationWindow):
 
         for name, call in (("new-folder", self.new_folder), ("new-file", self.new_file),
                            ("select", lambda: self.set_selecting(True)), ("storage", self.show_storage),
-                           ("duplicates", self.show_duplicates), ("clean-folder", self.clean_folder),
+                           ("duplicates", self.show_duplicates), ("triage-folder", self.show_folder_triage),
+                           ("clean-folder", self.clean_folder),
                            ("terminal", self.open_terminal)):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", lambda *_, call=call: call())
@@ -1039,6 +1041,76 @@ class Window(Adw.ApplicationWindow):
                 dump.append(expander)
             ui.sheet(core.display_name(entry.name), ui.group(rows=facts), *extra_groups, digests, dump).present(self)
         self.run_job("Inspecting", work, show)
+
+    def show_folder_triage(self):
+        folder = self.folder
+
+        def show(report):
+            s = report["summary"]
+            overview = ui.group(
+                "Summary",
+                [
+                    ui.row("Files scanned", f"{report['scanned']} (skipped {report['skipped']})"),
+                    ui.row("Flagged files", str(report["flagged"]),
+                           "triangle-alert" if report["flagged"] else "shield-check",
+                           red=bool(report["flagged"])),
+                    ui.row("Extension mismatches", str(s["extension_mismatches"])),
+                    ui.row("Polyglot / trailing", str(s["polyglots"])),
+                    ui.row("High-entropy blobs", str(s["high_entropy"])),
+                    ui.row("Unhardened ELFs", str(s["unhardened_elfs"])),
+                    ui.row("Truncated containers", str(s["truncated"])),
+                ],
+            )
+            flag_rows = [
+                ui.row(
+                    f"{item['path']} ({item['magic']})",
+                    " · ".join(item["flags"][:3]),
+                    "triangle-alert",
+                    red=True,
+                )
+                for item in report["findings"][:50]
+            ]
+            findings_group = ui.group(
+                "Flagged items",
+                flag_rows or [ui.row("Clean", "No triage warnings found", "shield-check")],
+            )
+
+            def export_kcase():
+                pw_row = Adw.PasswordEntryRow(title="Bundle passphrase")
+                id_row = Adw.EntryRow(title="Case ID")
+                id_row.set_text("files-triage")
+
+                def do_save():
+                    pw = pw_row.get_text()
+                    pw_row.set_text("")
+                    cid = id_row.get_text().strip() or "files-triage"
+                    if not pw:
+                        return self.say("Passphrase is required")
+
+                    def picked(dialog, result):
+                        try:
+                            dest = dialog.save_finish(result).get_path()
+                        except GLib.Error:
+                            return
+                        ui.background(
+                            lambda: core.export_triage_kcase(dest, cid, report, pw),
+                            lambda p: self.say(f"Exported {Path(p).name}"),
+                            lambda exc: self.say(f"Export failed: {exc}"),
+                        )
+
+                    Gtk.FileDialog(title="Export triage .kcase", initial_name=f"{cid}.kcase").save(self, None, picked)
+
+                ui.ask(self, "Export triage .kcase", "Encrypts the report with AES-256-GCM (PBKDF2 210k).", "Export",
+                       do_save, extra=ui.group(rows=[id_row, pw_row]))
+
+            ui.sheet(
+                f"Triage · {core.display_name(folder.name)}",
+                overview,
+                findings_group,
+                footer=ui.main_button("Export .kcase", export_kcase),
+            ).present(self)
+
+        self.run_job("Scanning folder", lambda tick: core.triage_directory(folder, progress=tick), show)
 
     def open_terminal(self):
         for argv in (["kgx", f"--working-directory={self.folder}"], ["x-terminal-emulator"],

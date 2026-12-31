@@ -1165,3 +1165,99 @@ def export_timeline_kcase(
     item: dict = {"kind": "recon_baseline", "path": "recon/timeline.json", "data": payload}
     iters = cb.DEFAULT_ITERATIONS if iterations is None else int(iterations)
     return cb.pack_casebook(dest_path, cid, [item], passphrase, origin=origin, iterations=iters)
+
+
+# ------------------------------------------------------------ Curated OUI Vendor & Channel Congestion Risk
+
+CURATED_OUI_TABLE: dict[str, tuple[str, bool]] = {
+    # (Vendor label, rogue_risk)
+    "24:0A:C4": ("Espressif", True),
+    "30:AE:A4": ("Espressif", True),
+    "84:CC:A8": ("Espressif", True),
+    "A4:CF:12": ("Espressif", True),
+    "EC:FA:BC": ("Espressif", True),
+    "00:C0:CA": ("Alfa Network", True),
+    "00:13:37": ("Hak5 / Pineapple", True),
+    "80:E1:26": ("Flipper Devices", True),
+    "80:E1:27": ("Flipper Devices", True),
+    "B8:27:EB": ("Raspberry Pi", True),
+    "DC:A6:32": ("Raspberry Pi", True),
+    "E4:5F:01": ("Raspberry Pi", True),
+    "D8:3A:DD": ("Raspberry Pi", True),
+    "04:18:D6": ("Ubiquiti", False),
+    "18:E8:29": ("Ubiquiti", False),
+    "78:8A:20": ("Ubiquiti", False),
+    "F0:9F:C2": ("Ubiquiti", False),
+    "00:1B:D5": ("Cisco", False),
+    "00:26:99": ("Cisco", False),
+    "58:BF:EA": ("Cisco", False),
+    "F4:CF:E2": ("Cisco", False),
+    "00:1C:B3": ("Apple", False),
+    "3C:15:C2": ("Apple", False),
+    "F0:18:98": ("Apple", False),
+    "3C:5A:B4": ("Google", False),
+    "54:60:09": ("Google", False),
+    "F4:F5:D8": ("Google", False),
+    "2C:BE:EB": ("Nothing", False),
+    "A0:A2:3C": ("Nothing", False),
+}
+
+
+def classify_mac_oui(mac: str) -> dict:
+    """Classify a MAC/BSSID for locally-administered randomization bit (0x02), vendor, and rogue hardware risk."""
+    raw = str(mac or "").strip().upper().replace("-", ":")
+    parts = raw.split(":")
+    if len(parts) < 3 or any(not re.fullmatch(r"[0-9A-F]{2}", p) for p in parts[:3]):
+        return {"oui": "", "vendor": "Unknown", "locally_administered": False, "rogue_risk": False}
+    first_octet = int(parts[0], 16)
+    locally_admin = bool(first_octet & 0x02)
+    oui = ":".join(parts[:3])
+    hit = CURATED_OUI_TABLE.get(oui)
+    if hit is not None:
+        vendor, rogue = hit
+    elif locally_admin:
+        vendor, rogue = "Locally Administered (Randomized)", False
+    else:
+        vendor, rogue = "Unknown", False
+    return {
+        "oui": oui,
+        "vendor": vendor,
+        "locally_administered": locally_admin,
+        "rogue_risk": rogue,
+    }
+
+
+def analyze_channel_risk(aps: list[WifiAp]) -> dict:
+    """Analyze 2.4/5 GHz channel congestion & overlap risk and recommend cleanest channels."""
+    loads = score_channels(aps)
+    by_key = {(l.band, l.channel): l for l in loads}
+    channels_24: dict[int, int] = {}
+    for ch in (1, 6, 11):
+        # Include adjacent-channel overlap from nearby APs within 4 channels
+        weight = 0.0
+        for ap in aps:
+            if channel_band(ap.freq_mhz, ap.channel) != "2.4GHz" or ap.channel <= 0:
+                continue
+            diff = abs(ap.channel - ch)
+            if diff <= 4:
+                strength = max(0.1, min(1.0, (ap.rssi_dbm + 100) / 60.0))
+                overlap = 1.0 if diff == 0 else (1.0 - diff / 5.0) * 0.65
+                weight += strength * overlap * 24.0
+        channels_24[ch] = max(0, min(100, int(round(weight))))
+    best_24 = min(channels_24, key=lambda c: (channels_24[c], c))
+
+    cands_5 = [36, 40, 44, 48, 149, 153, 157, 161]
+    channels_5 = {ch: (by_key[("5GHz", ch)].score if ("5GHz", ch) in by_key else 0) for ch in cands_5}
+    best_5 = min(channels_5, key=lambda c: (channels_5[c], c))
+
+    max_score = max((l.score for l in loads), default=0)
+    level = "HIGH" if max_score >= 70 else "MODERATE" if max_score >= 35 else "LOW"
+    return {
+        "max_score": max_score,
+        "risk_level": level,
+        "best_24ghz_channel": best_24,
+        "best_5ghz_channel": best_5,
+        "scores_24ghz": channels_24,
+        "scores_5ghz": channels_5,
+        "channel_loads": [asdict(l) for l in loads],
+    }

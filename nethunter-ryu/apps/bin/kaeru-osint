@@ -156,14 +156,48 @@ class Window(Pages):
                 ),
             )
 
+        def run_correlate():
+            # Split multi-case input on lines matching "=== case-id ==="
+            cases = {}
+            cur_id = "case-1"
+            buf = []
+            for line in state["raw"].splitlines():
+                if line.strip().startswith("===") and line.strip().endswith("===") and len(line.strip()) > 6:
+                    if buf:
+                        cases[cur_id] = "\n".join(buf)
+                    cur_id = line.strip().strip("=").strip() or f"case-{len(cases) + 1}"
+                    buf = []
+                else:
+                    buf.append(line)
+            if buf:
+                cases[cur_id] = "\n".join(buf)
+            if len(cases) < 2:
+                return refill(self.ioc_out, card(ui.label("Provide at least 2 cases separated by '=== case-name ===' lines.", "warning", wrap=True)))
+            rep = core.correlate_case_iocs(cases)
+            md = core.correlation_to_markdown(rep)
+            canon = core.correlation_to_canonical_json(rep)
+            refill(
+                self.ioc_out,
+                card(
+                    ui.line(ui.label(f"{rep['overlap_count']} overlap(s)", "kaeru-section"), ui.badge(f"{rep['case_count']} cases", "good")),
+                    value_text(md),
+                    ui.line(
+                        ui.main_button("Copy defanged MD", lambda: self.copy(md, secret=True)),
+                        ui.main_button("Copy JSON", lambda: self.copy(canon, secret=True)),
+                        homogeneous=True,
+                    ),
+                ),
+            )
+
         refill(
             self.bodies["iocs"],
-            ui.hero("IOC Extractor", "Bulk offline extraction with defang/refang.", ui.Icon("scan-search", 34, tile=64, tint="green")),
+            ui.hero("IOC Extractor", "Bulk offline extraction, defang & cross-case correlation.", ui.Icon("scan-search", 34, tile=64, tint="green")),
             card(
                 box,
                 ui.line(
                     ui.main_button("Extract (raw)", lambda: run_extract(False)),
                     ui.main_button("Extract (defanged)", lambda: run_extract(True)),
+                    ui.main_button("Correlate cases", run_correlate),
                     homogeneous=True,
                 ),
             ),

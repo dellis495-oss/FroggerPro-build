@@ -133,9 +133,11 @@ class Window(Pages):
                ui.group("Notes", rows or [ui.row("No matching notes", "Pick a template or tap New note.", "search")]))
 
     def _burn_expired(self):
-        burned = self.vault.prune_expired() if self.vault else []
-        if burned:
-            self._persist(f"Burned {len(burned)} expired note(s)")
+        if not self.vault:
+            return True
+        res = core.sweep_expired_burn_notes(self.vault)
+        if res["swept_count"] > 0:
+            self._persist(f"Swept {res['swept_count']} expired note(s)")
         return True
 
     def _set_search(self, text):
@@ -625,9 +627,9 @@ class Window(Pages):
         def purge_now():
             if not self.vault:
                 return
-            burned = self.vault.prune_expired()
-            if burned:
-                self._persist(f"Burned {len(burned)} expired note(s)")
+            res = core.sweep_expired_burn_notes(self.vault)
+            if res["swept_count"] > 0:
+                self._persist(f"Swept {res['swept_count']} expired note(s) · {res['remaining_count']} remaining")
             else:
                 self.say("No expired notes to burn")
 

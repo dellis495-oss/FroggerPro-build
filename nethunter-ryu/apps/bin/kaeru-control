@@ -35,6 +35,8 @@ class Window(Pages):
         self.backup_app = "All"
         self.backup_items = []
         self.backup_verify_state = None
+        self.usb_kits = []
+        self.kit_verify_state = {}
         self._render_status()
         self._render_usb()
         self._render_handoff()
@@ -46,6 +48,7 @@ class Window(Pages):
         ui.background(core.get_posture_summary, lambda p: (setattr(self, "posture_summary", p), self._render_status()), self.fail)
         ui.background(core.get_usb_gadget_status, lambda s: (setattr(self, "usb_status", s), self._render_usb()), self.fail)
         ui.background(core.probe_yubikeys, lambda s: (setattr(self, "yk_status", s), self._render_usb()), self.fail)
+        ui.background(core.discover_usb_field_kits, lambda ks: (setattr(self, "usb_kits", ks), self._render_boot()), self.fail)
         self._render_handoff()
 
     # ------------------------------------------------------------ Status & Services tab
@@ -374,12 +377,62 @@ class Window(Pages):
 
     def _render_boot(self):
         exe = core.find_switch_android_bin()
+
+        def scan_kits():
+            ui.background(
+                core.discover_usb_field_kits,
+                lambda ks: (
+                    setattr(self, "usb_kits", ks),
+                    self.say(f"Found {len(ks)} USB kit(s)" if ks else "No USB kit mounted"),
+                    self._render_boot(),
+                ),
+                self.fail,
+            )
+
+        def verify_kit(kit_path):
+            ui.background(
+                lambda: core.verify_usb_field_kit(kit_path),
+                lambda res: (
+                    self.kit_verify_state.__setitem__(kit_path, res),
+                    self.say(f"Kit {res['kit_id']}: {res['status'].upper()} ({res['ok']}/{res['checked']})"),
+                    self._render_boot(),
+                ),
+                self.fail,
+            )
+
+        kit_rows = []
+        for k in self.usb_kits:
+            kpath = k["path"]
+            v = self.kit_verify_state.get(kpath)
+            if v is None:
+                badge = ui.badge("Unverified", "")
+            elif v["status"] == "ok":
+                badge = ui.badge(f"OK ({v['ok']}/{v['checked']})", "good")
+            else:
+                badge = ui.badge(f"FAIL ({v['failed']})", "warn")
+            sub = f"{k.get('distro') or 'android'} · {kpath}"
+            row = ui.row(k["kit_id"], sub, "usb", lambda p=kpath: verify_kit(p), badge)
+            kit_rows.append(row)
+
         refill(
             self.bodies["boot"],
             ui.hero(
                 "Switch to Android",
                 "Reboot from Slot B Linux back into LineageOS Slot A.",
                 ui.Icon("smartphone", 34, tile=64, tint="red"),
+            ),
+            card(
+                ui.line(
+                    ui.label("USB Field Kit verifier", "kaeru-section", hexpand=True),
+                    ui.badge(f"{len(self.usb_kits)} found" if self.usb_kits else "None", "good" if self.usb_kits else ""),
+                ),
+                ui.label(
+                    "Scans /run/media, /media, and /mnt for KaeruOS/field-kit* and verifies every SHA-256.",
+                    "kaeru-soft",
+                    wrap=True,
+                ),
+                ui.main_button("Scan USB kits", scan_kits),
+                *(kit_rows if kit_rows else [ui.label("No USB kit mounted", "kaeru-soft")]),
             ),
             card(
                 ui.label("Dual-boot helper", "kaeru-section"),

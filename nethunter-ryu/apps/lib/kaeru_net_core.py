@@ -1287,6 +1287,229 @@ def audit_opsec_profile(
     return ProfileAuditReport(profile=key, status=status, score=final_score, findings=tuple(findings))
 
 
+# ------------------------------------------------------------------ Offline DoH/DoT Resolver Privacy Auditor
+
+
+@dataclass(frozen=True)
+class ResolverCatalogEntry:
+    provider: str
+    log_policy: str          # "none" | "limited" | "logs" | "configurable"
+    dnssec_default: bool
+    jurisdiction: str
+    notes: str
+
+
+@dataclass(frozen=True)
+class ResolverAuditReport:
+    target: str
+    host: str
+    transport: str           # "doh" | "dot" | "dnscrypt" | "plain" | "unknown"
+    score: int               # 0..100 (higher = more private)
+    level: str               # "LOW" | "MEDIUM" | "HIGH" risk
+    provider: str
+    log_policy: str
+    dnssec: bool
+    plaintext_fallback: bool
+    verify_tls: bool
+    findings: tuple[str, ...]
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+_RESOLVER_CATALOG: dict[str, ResolverCatalogEntry] = {
+    "9.9.9.9": ResolverCatalogEntry("Quad9", "none", True, "CH", "No-log, DNSSEC, malware-blocking."),
+    "149.112.112.112": ResolverCatalogEntry("Quad9", "none", True, "CH", "No-log, DNSSEC, malware-blocking."),
+    "2620:fe::fe": ResolverCatalogEntry("Quad9", "none", True, "CH", "No-log, DNSSEC, malware-blocking."),
+    "2620:fe::9": ResolverCatalogEntry("Quad9", "none", True, "CH", "No-log, DNSSEC, malware-blocking."),
+    "dns.quad9.net": ResolverCatalogEntry("Quad9", "none", True, "CH", "No-log, DNSSEC, malware-blocking."),
+    "194.242.2.2": ResolverCatalogEntry("Mullvad DNS", "none", True, "SE", "No-log, DNSSEC, Swedish jurisdiction."),
+    "194.242.2.3": ResolverCatalogEntry("Mullvad DNS", "none", True, "SE", "No-log, DNSSEC, ad-blocking."),
+    "194.242.2.4": ResolverCatalogEntry("Mullvad DNS", "none", True, "SE", "No-log, DNSSEC, base."),
+    "dns.mullvad.net": ResolverCatalogEntry("Mullvad DNS", "none", True, "SE", "No-log, DNSSEC, Swedish jurisdiction."),
+    "adblock.dns.mullvad.net": ResolverCatalogEntry("Mullvad DNS", "none", True, "SE", "No-log, DNSSEC, ad-blocking."),
+    "base.dns.mullvad.net": ResolverCatalogEntry("Mullvad DNS", "none", True, "SE", "No-log, DNSSEC, base."),
+    "94.140.14.14": ResolverCatalogEntry("AdGuard DNS", "none", True, "CY", "No-log, DNSSEC."),
+    "94.140.15.15": ResolverCatalogEntry("AdGuard DNS", "none", True, "CY", "No-log, DNSSEC."),
+    "dns.adguard-dns.com": ResolverCatalogEntry("AdGuard DNS", "none", True, "CY", "No-log, DNSSEC."),
+    "76.76.2.0": ResolverCatalogEntry("Control D", "none", True, "CA", "No-log, DNSSEC."),
+    "76.76.10.0": ResolverCatalogEntry("Control D", "none", True, "CA", "No-log, DNSSEC."),
+    "freedns.controld.com": ResolverCatalogEntry("Control D", "none", True, "CA", "No-log, DNSSEC."),
+    "1.1.1.1": ResolverCatalogEntry("Cloudflare", "limited", True, "US", "Limited/aggregated logs (24h), DNSSEC."),
+    "1.0.0.1": ResolverCatalogEntry("Cloudflare", "limited", True, "US", "Limited/aggregated logs (24h), DNSSEC."),
+    "2606:4700:4700::1111": ResolverCatalogEntry("Cloudflare", "limited", True, "US", "Limited/aggregated logs (24h), DNSSEC."),
+    "2606:4700:4700::1001": ResolverCatalogEntry("Cloudflare", "limited", True, "US", "Limited/aggregated logs (24h), DNSSEC."),
+    "cloudflare-dns.com": ResolverCatalogEntry("Cloudflare", "limited", True, "US", "Limited/aggregated logs (24h), DNSSEC."),
+    "one.one.one.one": ResolverCatalogEntry("Cloudflare", "limited", True, "US", "Limited/aggregated logs (24h), DNSSEC."),
+    "dns.nextdns.io": ResolverCatalogEntry("NextDNS", "configurable", True, "US", "Logging depends on profile settings."),
+    "8.8.8.8": ResolverCatalogEntry("Google Public DNS", "logs", True, "US", "Retains temporary/telemetry logs."),
+    "8.8.4.4": ResolverCatalogEntry("Google Public DNS", "logs", True, "US", "Retains temporary/telemetry logs."),
+    "2001:4860:4860::8888": ResolverCatalogEntry("Google Public DNS", "logs", True, "US", "Retains temporary/telemetry logs."),
+    "dns.google": ResolverCatalogEntry("Google Public DNS", "logs", True, "US", "Retains temporary/telemetry logs."),
+    "208.67.222.222": ResolverCatalogEntry("OpenDNS", "logs", False, "US", "Cisco Umbrella / retains query logs."),
+    "208.67.220.220": ResolverCatalogEntry("OpenDNS", "logs", False, "US", "Cisco Umbrella / retains query logs."),
+    "doh.opendns.com": ResolverCatalogEntry("OpenDNS", "logs", True, "US", "Cisco Umbrella / retains query logs."),
+    "127.0.0.1": ResolverCatalogEntry("Local Stub", "none", True, "LOCAL", "Loopback resolver; audit its upstream."),
+    "::1": ResolverCatalogEntry("Local Stub", "none", True, "LOCAL", "Loopback resolver; audit its upstream."),
+    "localhost": ResolverCatalogEntry("Local Stub", "none", True, "LOCAL", "Loopback resolver; audit its upstream."),
+}
+
+
+def _parse_resolver_target(target: str, explicit_protocol: str) -> tuple[str, str]:
+    """Extract normalized `(host, transport)` from a resolver URL/URI/host:port without network I/O."""
+    raw = target.strip()
+    low = raw.lower()
+    proto = explicit_protocol.strip().lower()
+    inferred = ""
+    host_part = raw
+    port: int | None = None
+
+    if low.startswith("https://"):
+        inferred = "doh"
+        host_part = raw[8:].split("/", 1)[0].split("?", 1)[0]
+    elif low.startswith("http://"):
+        inferred = "plain"
+        host_part = raw[7:].split("/", 1)[0].split("?", 1)[0]
+    elif low.startswith("tls://"):
+        inferred = "dot"
+        host_part = raw[6:].split("/", 1)[0]
+    elif low.startswith("sdns://"):
+        inferred = "dnscrypt"
+        host_part = raw[7:].split("/", 1)[0]
+    elif low.startswith("udp://") or low.startswith("tcp://"):
+        inferred = "plain"
+        host_part = raw[6:].split("/", 1)[0]
+
+    if host_part.startswith("[") and "]" in host_part:
+        close = host_part.index("]")
+        host = host_part[1:close].strip().lower()
+        rest = host_part[close + 1 :]
+        if rest.startswith(":"):
+            try:
+                port = int(rest[1:])
+            except ValueError:
+                port = None
+    elif host_part.count(":") == 1:
+        h, p = host_part.rsplit(":", 1)
+        host = h.strip().lower()
+        try:
+            port = int(p)
+        except ValueError:
+            port = None
+    else:
+        host = host_part.strip().lower().rstrip(".")
+
+    if not inferred:
+        if port == 853:
+            inferred = "dot"
+        elif port == 443:
+            inferred = "doh"
+        elif port == 53:
+            inferred = "plain"
+
+    if proto in ("doh", "dot", "dnscrypt", "plain"):
+        transport = proto
+    else:
+        transport = inferred or "unknown"
+    return host, transport
+
+
+def audit_dns_resolver(
+    target: str,
+    *,
+    protocol: str = "auto",
+    dnssec: bool = True,
+    plaintext_fallback: bool = False,
+    no_log: bool | None = None,
+    qname_minimization: bool = True,
+    ecs_enabled: bool = False,
+    verify_tls: bool = True,
+) -> ResolverAuditReport:
+    """Audit a DoH/DoT/DNSCrypt/plain DNS resolver configuration strictly offline (0..100)."""
+    cleaned = target.strip()
+    if not cleaned:
+        raise ValueError("Resolver target cannot be empty")
+    host, transport = _parse_resolver_target(cleaned, protocol)
+    if not host:
+        raise ValueError("Resolver host cannot be empty")
+
+    entry = _RESOLVER_CATALOG.get(host)
+    provider = entry.provider if entry else "Unknown"
+    if no_log is True:
+        log_policy = "none"
+    elif no_log is False:
+        log_policy = "logs"
+    elif entry:
+        log_policy = entry.log_policy
+    else:
+        log_policy = "unknown"
+
+    score = 100
+    findings: list[str] = []
+
+    if transport == "plain":
+        score -= 45
+        findings.append("Plaintext DNS (port 53/HTTP) exposes all queries on-path.")
+    elif transport == "unknown":
+        score -= 20
+        findings.append("Encrypted transport (DoH/DoT/DNSCrypt) not explicitly configured.")
+
+    if plaintext_fallback:
+        score -= 25
+        findings.append("Plaintext DNS fallback enabled — vulnerable to downgrade/leak.")
+
+    if not dnssec:
+        score -= 15
+        findings.append("DNSSEC validation disabled.")
+    elif entry and not entry.dnssec_default:
+        score -= 10
+        findings.append(f"{entry.provider} endpoint lacks default DNSSEC validation.")
+
+    if log_policy == "logs":
+        score -= 20
+        findings.append("Resolver retains query logs or telemetry.")
+    elif log_policy == "limited":
+        score -= 10
+        findings.append("Resolver uses limited/aggregated query logging.")
+    elif log_policy == "configurable":
+        score -= 5
+        findings.append("Resolver logging is configurable — confirm logs are disabled.")
+    elif log_policy == "unknown":
+        score -= 10
+        findings.append("Unknown resolver: privacy/no-log policy cannot be verified offline.")
+
+    if transport in ("doh", "dot") and not verify_tls:
+        score -= 30
+        findings.append("TLS certificate/hostname verification disabled — MITM risk.")
+
+    if ecs_enabled:
+        score -= 10
+        findings.append("EDNS Client Subnet (ECS) leaks client subnet prefix to authoritative servers.")
+
+    if not qname_minimization:
+        score -= 5
+        findings.append("QNAME minimization disabled.")
+
+    if entry and entry.jurisdiction == "LOCAL":
+        findings.append("Local loopback stub: verify its upstream uses encrypted no-log transport.")
+
+    clamped = max(0, min(100, score))
+    level = "LOW" if clamped >= 80 else "MEDIUM" if clamped >= 50 else "HIGH"
+    return ResolverAuditReport(
+        target=cleaned,
+        host=host,
+        transport=transport,
+        score=clamped,
+        level=level,
+        provider=provider,
+        log_policy=log_policy,
+        dnssec=dnssec,
+        plaintext_fallback=plaintext_fallback,
+        verify_tls=verify_tls,
+        findings=tuple(findings),
+    )
+
+
 # ------------------------------------------------------------------ Offline PCAP / PCAPNG Leak Inspector
 
 MAX_PCAP_BYTES = 16 * 1024 * 1024

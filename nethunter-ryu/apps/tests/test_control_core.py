@@ -264,6 +264,59 @@ class ControlCoreTests(unittest.TestCase):
             err = ctrl.get_posture_summary(baseline_path=link, snapshot=base_snap)
             self.assertEqual(err["status"], "error")
 
+    def test_usb_field_kit_discover_and_verify(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Empty scan root -> honest empty list
+            self.assertEqual(ctrl.discover_usb_field_kits(roots=[root]), [])
+
+            kit = root / "usb1" / "KaeruOS" / "field-kit-test"
+            (kit / "linux").mkdir(parents=True)
+            boot = kit / "linux" / "boot.img"
+            payload = b"ANDROID!bootdata"
+            boot.write_bytes(payload)
+            manifest = {
+                "format": "ryu-field-kit-v1",
+                "kit_id": "20261231-nh",
+                "created_utc": "2026-12-31T10:00:00Z",
+                "linux": {
+                    "distro": "nethunter",
+                    "layout": "ryu_linux",
+                    "images": [{
+                        "partition": "boot",
+                        "file": "linux/boot.img",
+                        "bytes": len(payload),
+                        "sha256": hashlib.sha256(payload).hexdigest(),
+                    }],
+                },
+            }
+            (kit / "manifest.json").write_text(json.dumps(manifest))
+
+            # Symlinked kit directory must be ignored
+            sym_kit = root / "usb1" / "KaeruOS" / "field-kit-link"
+            sym_kit.symlink_to(kit)
+
+            found = ctrl.discover_usb_field_kits(roots=[root])
+            self.assertEqual(len(found), 1)
+            self.assertEqual(found[0]["kit_id"], "20261231-nh")
+
+            ok = ctrl.verify_usb_field_kit(kit)
+            self.assertEqual(ok["status"], "ok")
+            self.assertEqual(ok["ok"], 1)
+
+            # Tamper 1 byte -> fail-closed
+            boot.write_bytes(b"ANDROID!bootdatX")
+            bad = ctrl.verify_usb_field_kit(kit)
+            self.assertEqual(bad["status"], "fail")
+            self.assertEqual(bad["failed"], 1)
+
+            # Traversal path in manifest -> fail-closed
+            manifest["linux"]["images"][0]["file"] = "../escape.img"
+            (kit / "manifest.json").write_text(json.dumps(manifest))
+            trav = ctrl.verify_usb_field_kit(kit)
+            self.assertEqual(trav["status"], "fail")
+
     def test_switch_to_android_requires_confirm(self):
         with self.assertRaises(ctrl.ControlError):
             ctrl.trigger_switch_to_android(confirmed=False)

@@ -798,6 +798,116 @@ def import_osint_kcase(
     if src.is_symlink() or not src.is_file():
         raise OsintError(f"Casebook bundle must be a regular non-symlink file: {src}")
     manifest, files = casebook.unpack_casebook_bytes(src.read_bytes(), passphrase, iterations=iterations)
+    parts = [f"# Imported Case: {manifest.get('case_id', 'unknown')}\n"]
+    for rel, data in sorted(files.items()):
+        try:
+            text = data.decode("utf-8")
+            parts.append(f"## {rel}\n\n{text}")
+        except UnicodeDecodeError:
+            parts.append(f"## {rel}\n\n_(binary payload, {len(data)} bytes)_")
+    return manifest, "\n\n".join(parts)
+
+
+# ---------------------------------------------------------------- Cross-Case IOC Extractor, Defanger & Correlator
+
+def defang_ioc(kind: str, value: str) -> str:
+    """Defang an extracted IOC deterministically (hxxps://, hxxp://, [.])."""
+    k = str(kind or "").lower()
+    v = str(value or "")
+    if k == "url":
+        low = v.lower()
+        if low.startswith("https://"):
+            scheme, rest = "hxxps://", v[8:]
+        elif low.startswith("http://"):
+            scheme, rest = "hxxp://", v[7:]
+        else:
+            scheme, rest = "", v
+        # Replace dots only in the authority/host portion before /, ?, or #
+        cut = len(rest)
+        for ch in ("/", "?", "#"):
+            idx = rest.find(ch)
+            if idx != -1 and idx < cut:
+                cut = idx
+        return scheme + rest[:cut].replace(".", "[.]") + rest[cut:]
+    if k in ("domain", "ipv4"):
+        return v.replace(".", "[.]")
+    return v
+
+
+def extract_typed_iocs(raw_text: str) -> dict[str, list[str]]:
+    """Extract normalized, deduplicated IOCs keyed by canonical type."""
+    ex = extract_iocs(raw_text or "")
+    md5s = sorted({h for algo, h in ex.hashes if len(h) == 32})
+    sha1s = sorted({h for algo, h in ex.hashes if len(h) == 40})
+    sha256s = sorted({h for algo, h in ex.hashes if len(h) == 64})
+    btcs = sorted({addr for chain, addr in ex.crypto if chain.startswith("BTC")})
+    xmrs = sorted({addr for chain, addr in ex.crypto if chain == "XMR"})
+    return {
+        "btc": btcs,
+        "cve": sorted(ex.cves),
+        "domain": sorted(ex.domains),
+        "ipv4": sorted(ex.ipv4s),
+        "ipv6": sorted(ex.ipv6s),
+        "mac": sorted(ex.macs),
+        "md5": md5s,
+        "sha1": sha1s,
+        "sha256": sha256s,
+        "url": sorted(ex.urls),
+        "xmr": xmrs,
+    }
+
+
+def correlate_case_iocs(cases: dict[str, str]) -> dict[str, Any]:
+    """Correlate overlapping IOCs across multiple named casebook notes / .kcase texts."""
+    if not isinstance(cases, dict):
+        raise OsintError("cases must be a mapping of case_id -> text")
+    index: dict[tuple[str, str], set[str]] = {}
+    valid_cases: list[str] = []
+    for raw_id, text in sorted(cases.items()):
+        cid = str(raw_id or "").strip()
+        if not cid:
+            continue
+        valid_cases.append(cid)
+        typed = extract_typed_iocs(str(text or ""))
+        for kind, values in typed.items():
+            for val in values:
+                index.setdefault((kind, val), set()).add(cid)
+
+    overlaps: list[dict[str, Any]] = []
+    for (kind, val), cids in index.items():
+        if len(cids) >= 2:
+            overlaps.append({
+                "cases": sorted(cids),
+                "defanged": defang_ioc(kind, val),
+                "kind": kind,
+                "value": val,
+            })
+    overlaps.sort(key=lambda item: (-len(item["cases"]), item["kind"], item["value"]))
+    return {
+        "case_count": len(valid_cases),
+        "overlap_count": len(overlaps),
+        "overlaps": overlaps,
+    }
+
+
+def correlation_to_canonical_json(report: dict[str, Any]) -> str:
+    return json.dumps(report, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def correlation_to_markdown(report: dict[str, Any]) -> str:
+    overlaps = report.get("overlaps") or []
+    lines = [
+        f"## Cross-Case IOC Overlap ({len(overlaps)})",
+        f"Cases analyzed: {int(report.get('case_count') or 0)}",
+        "",
+    ]
+    if not overlaps:
+        lines.append("No overlapping indicators found across cases.")
+    else:
+        for item in overlaps:
+            cids = ", ".join(item["cases"])
+            lines.append(f"- **{item['kind']}**: `{item['defanged']}` ({len(item['cases'])} cases: {cids})")
+    return "\n".join(lines)
     sections: list[str] = [f"# Imported Case: {manifest.get('case_id', 'unknown')} ({manifest.get('origin', 'unknown')})"]
     for rel, data in sorted(files.items()):
         if rel.endswith((".md", ".txt", ".json")):

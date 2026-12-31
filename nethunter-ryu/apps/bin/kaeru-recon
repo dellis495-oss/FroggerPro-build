@@ -273,15 +273,29 @@ class Window(Pages):
             ui.Ring(min(1.0, len(self.aps) / 24.0) if self.aps else 0.0, 60),
         ))
         loads = core.score_channels(self.aps)
+        risk = core.analyze_channel_risk(self.aps)
         top_load = sorted(loads, key=lambda l: l.score, reverse=True)[:4]
         widgets = []
         if top_load:
             summary = "  ·  ".join(f"{l.band} ch{l.channel}: {l.score}%" for l in top_load)
-            widgets.append(ui.group("Busiest channels", [ui.row("Congestion", summary, "sliders-horizontal")]))
+            rec = f"Risk {risk['risk_level']} · Best 2.4G ch{risk['best_24ghz_channel']} · Best 5G ch{risk['best_5ghz_channel']}"
+            widgets.append(ui.group("Busiest channels", [
+                ui.row("Congestion", summary, "sliders-horizontal"),
+                ui.row("Recommendation", rec, "shield-check"),
+            ]))
         rows = []
         for ap in self.aps[:60]:
             title = ap.ssid if not ap.hidden else "(Hidden SSID)"
-            sub = f"ch {ap.channel} · {ap.freq_mhz} MHz · {ap.bssid} · {ap.rssi_dbm} dBm"
+            oui = core.classify_mac_oui(ap.bssid)
+            tags = []
+            if oui["vendor"] != "Unknown":
+                tags.append(oui["vendor"])
+            if oui["locally_administered"]:
+                tags.append("LAA")
+            if oui["rogue_risk"]:
+                tags.append("ROGUE-OUI")
+            tag_txt = f" · {'/'.join(tags)}" if tags else ""
+            sub = f"ch {ap.channel} · {ap.freq_mhz} MHz · {ap.bssid}{tag_txt} · {ap.rssi_dbm} dBm"
             kind = "danger" if ap.security in ("OPEN", "WEP") else "good" if "WPA3" in ap.security or ap.security == "WPA2" else "warn"
             icon = "lock-open" if ap.security == "OPEN" else "eye" if ap.hidden else "lock"
             suffix = ui.line(ui.badge(ap.security, kind), _signal_bars(ap.rssi_dbm), spacing=8)

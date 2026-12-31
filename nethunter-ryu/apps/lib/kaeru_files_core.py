@@ -1658,3 +1658,115 @@ def shred_with_receipt(path: Path | str, passes=(None, b"\0"), progress=_nothing
     verified = not os.path.lexists(p)
     receipt = build_wipe_receipt(p.name, original_size, digest, len(passes), verified)
     return receipt, wipe_receipt_json(receipt)
+
+
+def triage_directory(path: Path | str, max_files: int = 200, progress=_nothing) -> dict:
+    """Bulk offline binary triage scan across a directory (symlink-safe, bounded).
+
+    Flags extension mismatches, polyglot/trailing payloads, truncated containers,
+    high-entropy blobs (whole >= 7.6 or peak 4 KiB window >= 7.8), and unhardened ELFs.
+    """
+    if not isinstance(max_files, int) or isinstance(max_files, bool) or max_files < 1:
+        raise FilesError("max_files must be a positive integer")
+    root = Path(path)
+    if root.is_symlink() or not root.is_dir():
+        raise FilesError("Target must be a non-symlink directory")
+
+    candidates = []
+    skipped = 0
+    for cur, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if not (Path(cur) / d).is_symlink())
+        for fname in sorted(files):
+            fp = Path(cur) / fname
+            if fp.is_symlink():
+                skipped += 1
+                continue
+            candidates.append(fp)
+            if len(candidates) >= max_files:
+                break
+        if len(candidates) >= max_files:
+            break
+
+    findings = []
+    scanned = 0
+    mismatches = 0
+    polyglots = 0
+    high_entropy = 0
+    unhardened_elfs = 0
+    truncated = 0
+
+    total = max(1, len(candidates))
+    for idx, fp in enumerate(candidates, start=1):
+        try:
+            rep = triage_file(fp)
+        except (FilesError, OSError):
+            skipped += 1
+            continue
+        scanned += 1
+        rel = _printable(str(fp.relative_to(root)))
+        flags = list(rep["warnings"])
+        ent = rep["entropy"]
+        is_hi = ent["whole"] >= 7.6 or ent["peak_window"] >= 7.8
+        if rep["magic"]["extension_mismatch"]:
+            mismatches += 1
+        if rep["trailing"]["polyglot_warning"]:
+            polyglots += 1
+        if rep["trailing"]["truncated"]:
+            truncated += 1
+        if is_hi:
+            high_entropy += 1
+            flags.append(f"High entropy (whole {ent['whole']:.2f}, peak {ent['peak_window']:.2f})")
+        elf = rep["elf"]
+        if elf and elf.get("valid") and (not elf["is_pie"] or not elf["nx_enabled"] or not elf["has_relro"]):
+            unhardened_elfs += 1
+        if flags:
+            findings.append({
+                "path": rel,
+                "size": rep["size"],
+                "sha256": rep["sha256"],
+                "magic": rep["magic"]["id"],
+                "entropy_whole": ent["whole"],
+                "entropy_peak": ent["peak_window"],
+                "trailing_bytes": rep["trailing"]["trailing_bytes"],
+                "flags": flags,
+            })
+        progress(idx, total)
+
+    return {
+        "root": _printable(str(root)),
+        "scanned": scanned,
+        "skipped": skipped,
+        "flagged": len(findings),
+        "summary": {
+            "extension_mismatches": mismatches,
+            "polyglots": polyglots,
+            "high_entropy": high_entropy,
+            "unhardened_elfs": unhardened_elfs,
+            "truncated": truncated,
+        },
+        "findings": findings,
+    }
+
+
+def export_triage_kcase(
+    dest_path: Path | str,
+    case_id: str,
+    report: dict,
+    passphrase: str,
+    *,
+    iterations: int | None = None,
+) -> Path:
+    """Export a bulk binary triage report to an encrypted ``.kcase`` bundle."""
+    import kaeru_casebook as casebook
+
+    payload = json.dumps(report, indent=2, sort_keys=True).encode("utf-8")
+    kw = {"origin": "linux"}
+    if iterations is not None:
+        kw["iterations"] = iterations
+    return casebook.pack_casebook(
+        dest_path,
+        case_id,
+        [{"kind": "osint", "path": "files/triage_report.json", "data": payload}],
+        passphrase,
+        **kw,
+    )

@@ -442,3 +442,40 @@ def test_x509_cert_inspector_der_and_pem_shared_vector():
             net.inspect_x509_cert(bad)
     with pytest.raises(net.CertParseError, match="exceeds"):
         net.inspect_x509_cert(b"\x00" * (net.MAX_CERT_BYTES + 1))
+
+
+def test_offline_dns_resolver_privacy_auditor():
+    quad9 = net.audit_dns_resolver("https://dns.quad9.net/dns-query")
+    assert quad9.transport == "doh" and quad9.provider == "Quad9"
+    assert quad9.score == 100 and quad9.level == "LOW" and quad9.findings == ()
+
+    mullvad = net.audit_dns_resolver("tls://dns.mullvad.net:853")
+    assert mullvad.transport == "dot" and mullvad.provider == "Mullvad DNS"
+    assert mullvad.score == 100 and mullvad.level == "LOW"
+
+    cf = net.audit_dns_resolver("1.1.1.1:853")
+    assert cf.transport == "dot" and cf.provider == "Cloudflare"
+    assert cf.score == 90 and cf.level == "LOW"
+
+    bad = net.audit_dns_resolver("8.8.8.8:53", dnssec=False, plaintext_fallback=True)
+    assert bad.transport == "plain" and bad.score == 0 and bad.level == "HIGH"
+    assert any("Plaintext DNS" in f for f in bad.findings)
+    assert any("fallback" in f for f in bad.findings)
+    assert any("DNSSEC" in f for f in bad.findings)
+
+    no_verify = net.audit_dns_resolver(
+        "https://dns.quad9.net/dns-query",
+        verify_tls=False,
+        ecs_enabled=True,
+        qname_minimization=False,
+    )
+    assert no_verify.score == 55 and no_verify.level == "MEDIUM"
+
+    unknown = net.audit_dns_resolver("resolver.custom.example")
+    assert unknown.transport == "unknown" and unknown.provider == "Unknown" and unknown.score == 70
+
+    local = net.audit_dns_resolver("127.0.0.1:53", protocol="plain")
+    assert local.provider == "Local Stub" and any("loopback" in f for f in local.findings)
+
+    with pytest.raises(ValueError):
+        net.audit_dns_resolver("   ")

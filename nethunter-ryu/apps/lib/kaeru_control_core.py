@@ -14,17 +14,23 @@ and zero plaintext secret logging for:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 from typing import Any
 
 import kaeru_yubikey as yk
 
 DEFAULT_HANDOFF_DIR = Path("/mnt/ryu-shared/handoff")
+DEFAULT_USB_SCAN_ROOTS: tuple[Path, ...] = (Path("/run/media"), Path("/media"), Path("/mnt"))
+FIELD_KIT_FORMAT = "ryu-field-kit-v1"
+MAX_MANIFEST_BYTES = 1024 * 1024
 DOCTOR_BIN = "ryu-doctor"
 GADGET_BIN = "ryu-usb-gadget"
 # Only Android's version has the clip commands so far; Linux's ryu-shared does not.
@@ -624,6 +630,184 @@ def get_posture_summary(
         "drift_count": len(alerts),
         "alerts": alerts,
         "summary": summary,
+    }
+
+
+# ---------------------------------------------------------------- USB Field Kit verifier
+
+def _read_regular_nofollow(path: Path, max_bytes: int) -> bytes:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ControlError(f"Not a regular file: {path}")
+        if st.st_size > max_bytes:
+            raise ControlError(f"File exceeds {max_bytes} byte limit: {path}")
+        data = fh.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ControlError(f"File exceeds {max_bytes} byte limit: {path}")
+    return data
+
+
+def _safe_kit_relpath(kit_root: Path, rel: str) -> Path:
+    if not isinstance(rel, str) or not rel or "\x00" in rel or "\\" in rel or rel.startswith("/"):
+        raise ControlError(f"Unsafe kit relative path: {rel!r}")
+    parts = rel.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        raise ControlError(f"Traversal rejected in kit path: {rel!r}")
+    cur = kit_root
+    for part in parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ControlError(f"Refusing symlink inside kit: {rel}")
+    resolved = cur.resolve()
+    if not resolved.is_relative_to(kit_root.resolve()):
+        raise ControlError(f"Kit path escaped root: {rel}")
+    return cur
+
+
+def _load_kit_manifest(kit_dir: Path) -> dict[str, Any]:
+    if kit_dir.is_symlink() or not kit_dir.is_dir():
+        raise ControlError(f"Invalid kit directory: {kit_dir}")
+    manifest_path = kit_dir / "manifest.json"
+    raw = _read_regular_nofollow(manifest_path, MAX_MANIFEST_BYTES)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ControlError("Malformed kit manifest.json") from exc
+    if not isinstance(data, dict) or data.get("format") != FIELD_KIT_FORMAT:
+        raise ControlError(f"Unsupported kit manifest format (expected {FIELD_KIT_FORMAT})")
+    return data
+
+
+def discover_usb_field_kits(roots: tuple[Path | str, ...] | list[Path | str] | None = None) -> list[dict[str, Any]]:
+    """Scan removable mount roots for ``KaeruOS/field-kit*`` directories (symlink-safe)."""
+    scan_roots = [Path(r) for r in (roots if roots is not None else DEFAULT_USB_SCAN_ROOTS)]
+    found: list[dict[str, Any]] = []
+    seen: set[Path] = set()
+
+    def _check_base(base: Path) -> None:
+        ko = base / "KaeruOS"
+        if ko.is_symlink() or not ko.is_dir():
+            return
+        try:
+            children = sorted(ko.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return
+        for cand in children:
+            if not cand.name.startswith("field-kit"):
+                continue
+            if cand.is_symlink() or not cand.is_dir():
+                continue
+            real = cand.resolve()
+            if real in seen:
+                continue
+            try:
+                manifest = _load_kit_manifest(cand)
+            except (ControlError, OSError):
+                continue
+            seen.add(real)
+            linux = manifest.get("linux") if isinstance(manifest.get("linux"), dict) else {}
+            android = manifest.get("android") if isinstance(manifest.get("android"), dict) else {}
+            found.append({
+                "kit_id": str(manifest.get("kit_id") or cand.name),
+                "path": str(cand),
+                "distro": str(linux.get("distro") or ""),
+                "layout": str(linux.get("layout") or ""),
+                "has_linux": bool(linux),
+                "has_android": bool(android),
+                "created_utc": str(manifest.get("created_utc") or ""),
+            })
+
+    for root in scan_roots:
+        if root.is_symlink() or not root.is_dir():
+            continue
+        _check_base(root)
+        try:
+            lvl1 = sorted(root.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for p1 in lvl1:
+            if p1.is_symlink() or not p1.is_dir():
+                continue
+            _check_base(p1)
+            if p1.name == "KaeruOS":
+                continue
+            try:
+                lvl2 = sorted(p1.iterdir(), key=lambda p: p.name)
+            except OSError:
+                continue
+            for p2 in lvl2:
+                if p2.is_symlink() or not p2.is_dir():
+                    continue
+                _check_base(p2)
+    return found
+
+
+def verify_usb_field_kit(kit_dir: Path | str) -> dict[str, Any]:
+    """Verify every file listed in a ``ryu-field-kit-v1`` manifest (O_NOFOLLOW + SHA-256)."""
+    root = Path(kit_dir)
+    manifest = _load_kit_manifest(root)
+    entries: list[dict[str, Any]] = []
+    linux = manifest.get("linux")
+    if isinstance(linux, dict):
+        for group in ("images", "rootfs_parts"):
+            arr = linux.get(group)
+            if isinstance(arr, list):
+                entries.extend(x for x in arr if isinstance(x, dict))
+    android = manifest.get("android")
+    if isinstance(android, dict):
+        arr = android.get("images")
+        if isinstance(arr, list):
+            entries.extend(x for x in arr if isinstance(x, dict))
+        ota = android.get("ota_zip")
+        if isinstance(ota, dict):
+            entries.append(ota)
+
+    results: list[dict[str, str]] = []
+    ok_count = 0
+    failed = 0
+    for ent in entries:
+        rel = str(ent.get("file") or "")
+        expected_sha = str(ent.get("sha256") or "").strip().lower()
+        expected_bytes = ent.get("bytes")
+        try:
+            if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+                raise ControlError("invalid_manifest_sha256")
+            if not isinstance(expected_bytes, int) or isinstance(expected_bytes, bool) or expected_bytes < 0:
+                raise ControlError("invalid_manifest_bytes")
+            fpath = _safe_kit_relpath(root, rel)
+            fd = os.open(fpath, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            hasher = hashlib.sha256()
+            actual_bytes = 0
+            with os.fdopen(fd, "rb") as fh:
+                st = os.fstat(fh.fileno())
+                if not stat.S_ISREG(st.st_mode):
+                    raise ControlError("not_regular_file")
+                while chunk := fh.read(65536):
+                    hasher.update(chunk)
+                    actual_bytes += len(chunk)
+            if actual_bytes != expected_bytes:
+                raise ControlError("size_mismatch")
+            actual_sha = hasher.hexdigest()
+            if not hmac.compare_digest(actual_sha, expected_sha):
+                raise ControlError("sha256_mismatch")
+            ok_count += 1
+            results.append({"file": rel, "status": "ok", "detail": f"{actual_bytes} B"})
+        except (ControlError, OSError) as exc:
+            failed += 1
+            results.append({"file": rel or "(missing)", "status": "fail", "detail": str(exc)})
+
+    checked = len(results)
+    status = "ok" if (checked > 0 and failed == 0) else "fail"
+    return {
+        "status": status,
+        "kit_id": str(manifest.get("kit_id") or root.name),
+        "path": str(root),
+        "checked": checked,
+        "ok": ok_count,
+        "failed": failed,
+        "items": results,
     }
 
 

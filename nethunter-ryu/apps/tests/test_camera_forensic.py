@@ -175,3 +175,31 @@ def test_privacy_audit_and_scrub_diff():
     dirty_diff = cam.privacy_scrub_diff(before, before)
     assert dirty_diff["verdict"] == "SENSITIVE_REMAINING"
     assert cam.privacy_scrub_diff(b"bad", after)["verdict"] == "INVALID_INPUT"
+
+
+def test_redaction_chain_of_custody_linking():
+    orig = _make_jpeg()
+    redacted = _make_jpeg()  # clean payload representing redacted photo
+    orig_sha = hashlib.sha256(orig).hexdigest()
+    regions = [{"x": 120, "y": 40, "w": 80, "h": 60}, {"x": 10, "y": 10, "w": 30, "h": 20}]
+    receipt = cam.build_custody_receipt(
+        redacted,
+        media_type="image/jpeg",
+        timestamp_utc="2026-12-31T15:00:00Z",
+        hmac_key="link-key",
+        source_sha256=orig_sha,
+        redacted_regions=regions,
+    )
+    assert receipt["source_sha256"] == orig_sha
+    assert receipt["redacted_regions"] == [{"h": 20, "w": 30, "x": 10, "y": 10}, {"h": 60, "w": 80, "x": 120, "y": 40}]
+    ok, errs = cam.verify_custody_receipt(receipt, redacted, hmac_key="link-key", require_hmac=True, expected_source_sha256=orig_sha)
+    assert ok is True and errs == []
+    ok_bad_src, _ = cam.verify_custody_receipt(receipt, redacted, hmac_key="link-key", expected_source_sha256="0" * 64)
+    assert ok_bad_src is False
+    # Backwards-compat: receipt without optional fields still omits them
+    plain = cam.build_custody_receipt(orig, media_type="image/jpeg", timestamp_utc="2026-12-31T15:00:00Z")
+    assert "source_sha256" not in plain and "redacted_regions" not in plain
+    with pytest.raises(ValueError):
+        cam.build_custody_receipt(redacted, source_sha256="not-a-sha")
+    with pytest.raises(ValueError):
+        cam.build_custody_receipt(redacted, redacted_regions=[{"x": -1, "y": 0, "w": 10, "h": 10}])

@@ -263,6 +263,31 @@ class ReconCoreTests(unittest.TestCase):
         self.assertEqual(manifest["items"][0]["kind"], "recon_baseline")
         self.assertIn("recon/timeline.json", files)
 
+    def test_oui_vendor_laa_and_channel_risk(self):
+        pine = core.classify_mac_oui("00:13:37:AA:BB:CC")
+        self.assertEqual(pine["vendor"], "Hak5 / Pineapple")
+        self.assertTrue(pine["rogue_risk"])
+        self.assertFalse(pine["locally_administered"])
+
+        laa = core.classify_mac_oui("02:11:22:33:44:55")
+        self.assertTrue(laa["locally_administered"])
+        self.assertEqual(laa["vendor"], "Locally Administered (Randomized)")
+
+        nothing = core.classify_mac_oui("2C:BE:EB:01:02:03")
+        self.assertEqual(nothing["vendor"], "Nothing")
+        self.assertFalse(nothing["rogue_risk"])
+
+        aps = [
+            core.WifiAp("00:13:37:00:00:01", "Crowded1", 6, 2437, -45, "WPA2"),
+            core.WifiAp("00:13:37:00:00:02", "Crowded2", 6, 2437, -48, "WPA2"),
+            core.WifiAp("00:13:37:00:00:03", "Crowded3", 7, 2442, -50, "WPA2"),
+            core.WifiAp("04:18:D6:00:00:01", "Clean5G", 36, 5180, -60, "WPA3"),
+        ]
+        risk = core.analyze_channel_risk(aps)
+        self.assertEqual(risk["best_24ghz_channel"], 1)
+        self.assertEqual(risk["best_5ghz_channel"], 40)
+        self.assertIn(risk["risk_level"], ("MODERATE", "HIGH"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Kaeru Net for Linux: visual firewall, live connection map, and offline tracker inspector."""
 from pathlib import Path
+import os
+import stat
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/ryukaeru"))
@@ -254,6 +256,38 @@ class Window(Pages):
         self._update_ks = update_ks
         update_ks()
 
+        self.dns_target_entry = entry("e.g. https://dns.quad9.net/dns-query or tls://dns.mullvad.net:853")
+        self.dns_proto = "auto"
+        self.dns_dnssec = Gtk.CheckButton(label="DNSSEC validation", active=True)
+        self.dns_fallback = Gtk.CheckButton(label="Plaintext DNS fallback", active=False)
+        self.dns_verify_tls = Gtk.CheckButton(label="Verify TLS cert/hostname", active=True)
+        self.dns_audit_out = ui.label("Enter a resolver URL/host/IP to audit privacy strictly offline.", "kaeru-soft", wrap=True)
+
+        def pick_dns_proto(p):
+            self.dns_proto = p
+
+        def run_dns_audit():
+            target = self.dns_target_entry.get_text().strip()
+            if not target:
+                return self.say("Enter a DNS resolver target")
+            try:
+                rep = core.audit_dns_resolver(
+                    target,
+                    protocol=self.dns_proto,
+                    dnssec=self.dns_dnssec.get_active(),
+                    plaintext_fallback=self.dns_fallback.get_active(),
+                    verify_tls=self.dns_verify_tls.get_active(),
+                )
+            except ValueError as exc:
+                return self.fail(exc)
+            lines = [
+                f"Risk: {rep.level} · Privacy Score: {rep.score}/100 · Transport: {rep.transport.upper()}",
+                f"Provider: {rep.provider} · Logs: {rep.log_policy} · Host: {rep.host}",
+            ]
+            if rep.findings:
+                lines.extend(f"• {item}" for item in rep.findings)
+            self.dns_audit_out.set_label("\n".join(lines))
+
         refill(
             self.bodies["rules"],
             card(
@@ -266,6 +300,16 @@ class Window(Pages):
                 ui.main_button("Regenerate killswitch", update_ks),
                 self.ks_rules_out,
                 ui.main_button("Copy ruleset", lambda: self.copy(self.ks_rules_out.get_label())),
+            ),
+            card(
+                ui.label("Offline DoH/DoT Resolver Auditor", "kaeru-section"),
+                self.dns_target_entry,
+                ui.chips(("auto", "doh", "dot", "dnscrypt", "plain"), "auto", pick_dns_proto),
+                self.dns_dnssec,
+                self.dns_fallback,
+                self.dns_verify_tls,
+                ui.main_button("Audit resolver offline", run_dns_audit),
+                self.dns_audit_out,
             ),
             card(
                 ui.label("WireGuard Config Validator", "kaeru-section"),
@@ -333,11 +377,20 @@ class Window(Pages):
                     path = Path(dialog.open_finish(result).get_path())
                 except GLib.Error:
                     return
-                if path.is_symlink() or not path.is_file():
+                try:
+                    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+                except OSError:
                     return self.say("Refusing non-regular certificate file")
-                if path.stat().st_size > core.MAX_CERT_BYTES:
+                with os.fdopen(fd, "rb") as fh:
+                    st = os.fstat(fh.fileno())
+                    if not stat.S_ISREG(st.st_mode):
+                        return self.say("Refusing non-regular certificate file")
+                    if st.st_size > core.MAX_CERT_BYTES:
+                        return self.say("Certificate exceeds 256 KiB")
+                    raw = fh.read(core.MAX_CERT_BYTES + 1)
+                if len(raw) > core.MAX_CERT_BYTES:
                     return self.say("Certificate exceeds 256 KiB")
-                show_cert(path.read_bytes(), path.name)
+                show_cert(raw, path.name)
 
             Gtk.FileDialog(title="Select DER / PEM Certificate").open(self, None, picked)
 

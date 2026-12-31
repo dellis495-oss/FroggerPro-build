@@ -532,6 +532,46 @@ class BinaryTriageTests(unittest.TestCase):
             self.assertEqual(rcpt["original_bytes"], 18)
             self.assertNotIn("classified-payload", js)
 
+    def test_triage_directory_and_kcase_export(self):
+        import struct
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Extension mismatch PE disguised as .pdf
+            (root / "fake.pdf").write_bytes(b"MZ" + b"\x00" * 32)
+            # 2. Polyglot PNG
+            png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 0) + b"IEND" + b"\xae\x42\x60\x82"
+            (root / "poly.png").write_bytes(png + b"extra!")
+            # 3. High-entropy blob
+            (root / "rand.bin").write_bytes(bytes(range(256)) * 16)
+            # 4. Weak ELF64
+            (root / "weak.elf").write_bytes(_build_minimal_elf64(e_type=2, stack_flags=7, with_relro=False, with_symtab=True))
+            # 5. Clean text file
+            (root / "notes.txt").write_text("hello world\n")
+            # 6. Symlink (must be skipped)
+            (root / "link.txt").symlink_to(root / "notes.txt")
+
+            rep = core.triage_directory(root, max_files=50)
+            self.assertEqual(rep["scanned"], 5)
+            self.assertEqual(rep["skipped"], 1)
+            self.assertEqual(rep["summary"]["extension_mismatches"], 1)
+            self.assertEqual(rep["summary"]["polyglots"], 1)
+            self.assertEqual(rep["summary"]["high_entropy"], 1)
+            self.assertEqual(rep["summary"]["unhardened_elfs"], 1)
+
+            # Export report to encrypted .kcase bundle
+            bundle = root / "triage.kcase"
+            core.export_triage_kcase(bundle, "triage-1", rep, "strong-pass", iterations=1000)
+            import kaeru_casebook as casebook
+            manifest, files = casebook.unpack_casebook_bytes(bundle.read_bytes(), "strong-pass", iterations=1000)
+            self.assertEqual(manifest["case_id"], "triage-1")
+            self.assertIn("files/triage_report.json", files)
+
+            # Symlink root refused
+            sym_root = Path(tmp) / "symdir"
+            sym_root.symlink_to(root)
+            with self.assertRaises(core.FilesError):
+                core.triage_directory(sym_root)
+
 
 if __name__ == "__main__":
     unittest.main()

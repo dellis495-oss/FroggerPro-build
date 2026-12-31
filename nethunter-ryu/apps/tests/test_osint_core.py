@@ -117,6 +117,30 @@ class OsintCoreTests(unittest.TestCase):
             self.assertIn("osint/casebook.md", md)
             self.assertIn("CVE-2026-0001", md)
 
+    def test_cross_case_ioc_correlator_shared_vector(self):
+        cases = {
+            "case-a": (
+                "Host 198.51.100.42 url https://c2.bad.example/api "
+                "CVE-2025-12345 hash d41d8cd98f00b204e9800998ecf8427e "
+                "mac aa-bb-cc-dd-ee-01"
+            ),
+            "case-b": (
+                "Defanged hxxps[://]c2[.]bad[.]example/api and 198[.]51[.]100[.]42 "
+                "seen with 203.0.113.9 and CVE-2025-12345"
+            ),
+            "case-c": "Unique only 192.0.2.5",
+        }
+        rep = osint.correlate_case_iocs(cases)
+        self.assertEqual(rep["case_count"], 3)
+        self.assertEqual(rep["overlap_count"], 4)
+        self.assertEqual(osint.defang_ioc("url", "https://c2.bad.example/api"), "hxxps://c2[.]bad[.]example/api")
+        self.assertEqual(osint.defang_ioc("ipv4", "198.51.100.42"), "198[.]51[.]100[.]42")
+        md = osint.correlation_to_markdown(rep)
+        self.assertIn("hxxps://c2[.]bad[.]example/api", md)
+        self.assertIn("198[.]51[.]100[.]42", md)
+        canon = osint.correlation_to_canonical_json(rep)
+        self.assertTrue(canon.startswith('{"case_count":3,"overlap_count":4,"overlaps":['))
+
 
 if __name__ == "__main__":
     unittest.main()

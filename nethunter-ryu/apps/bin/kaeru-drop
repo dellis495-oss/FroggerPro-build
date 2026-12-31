@@ -40,6 +40,9 @@ class Window(Pages):
         self.ag_assembler = qr_stream.StreamReassembler()
         self.ag_verified = None
         self.ag_archive_entries = None
+        self.cv_cover_path = None
+        self.cv_payload_path = None
+        self.cv_carrier_path = None
         self._build_send()
         self._build_receive()
         self._build_airgap()
@@ -350,7 +353,135 @@ class Window(Pages):
                 self.ag_manifest_box,
                 ui.main_button("Save verified file(s)", self._ag_save_verified),
             ),
+            card(
+                ui.label("PNG Cover Carrier (KCV1)", "kaeru-section"),
+                ui.label(
+                    "Embed an AES-256-GCM encrypted file (<=256 KiB) inside a PNG kaEr chunk before IEND (cover <=16 MiB). Zero trailing garbage.",
+                    "kaeru-soft",
+                    wrap=True,
+                ),
+                self._build_cover_pack_ui(),
+                self._build_cover_unpack_ui(),
+            ),
         )
+
+    def _build_cover_pack_ui(self):
+        self.cv_cover_label = ui.label("Cover PNG: none selected", "kaeru-soft", wrap=True)
+        self.cv_payload_label = ui.label("Payload file: none selected", "kaeru-soft", wrap=True)
+        self.cv_pack_pass = entry("KCV1 passphrase (masked)", secret=True)
+        self.cv_pack_status = ui.label("Select cover PNG + payload file + passphrase.", "kaeru-soft", wrap=True)
+        return ui.column(
+            ui.line(
+                ui.main_button("Pick cover PNG", self._cv_pick_cover),
+                ui.main_button("Pick payload", self._cv_pick_payload),
+            ),
+            self.cv_cover_label,
+            self.cv_payload_label,
+            self.cv_pack_pass,
+            ui.main_button("Pack into Cover PNG", self._cv_pack),
+            self.cv_pack_status,
+            spacing=6,
+        )
+
+    def _build_cover_unpack_ui(self):
+        self.cv_carrier_label = ui.label("Carrier PNG: none selected", "kaeru-soft", wrap=True)
+        self.cv_unpack_pass = entry("KCV1 passphrase (masked)", secret=True)
+        self.cv_unpack_status = ui.label("Select a KCV1 carrier PNG to extract safely (0600).", "kaeru-soft", wrap=True)
+        return ui.column(
+            ui.main_button("Pick carrier PNG", self._cv_pick_carrier),
+            self.cv_carrier_label,
+            self.cv_unpack_pass,
+            ui.main_button("Unpack & Verify Cover PNG", self._cv_unpack),
+            self.cv_unpack_status,
+            spacing=6,
+        )
+
+    def _cv_pick_cover(self):
+        def picked(dialog, result):
+            try:
+                path = Path(dialog.open_finish(result).get_path())
+            except GLib.Error:
+                return
+            self.cv_cover_path = path
+            self.cv_cover_label.set_label(f"Cover PNG: {path.name}")
+
+        Gtk.FileDialog(title="Select cover PNG (<= 16 MiB)").open(self, None, picked)
+
+    def _cv_pick_payload(self):
+        def picked(dialog, result):
+            try:
+                path = Path(dialog.open_finish(result).get_path())
+            except GLib.Error:
+                return
+            self.cv_payload_path = path
+            self.cv_payload_label.set_label(f"Payload: {path.name}")
+
+        Gtk.FileDialog(title="Select payload file (<= 256 KiB)").open(self, None, picked)
+
+    def _cv_pick_carrier(self):
+        def picked(dialog, result):
+            try:
+                path = Path(dialog.open_finish(result).get_path())
+            except GLib.Error:
+                return
+            self.cv_carrier_path = path
+            self.cv_carrier_label.set_label(f"Carrier PNG: {path.name}")
+
+        Gtk.FileDialog(title="Select KCV1 carrier PNG").open(self, None, picked)
+
+    def _cv_pack(self):
+        if not self.cv_cover_path or not self.cv_payload_path:
+            return self.say("Pick both a cover PNG and a payload file")
+        pw = self.cv_pack_pass.get_text()
+        if not pw:
+            return self.say("Enter a passphrase for KCV1")
+        cover_path = self.cv_cover_path
+        payload_path = self.cv_payload_path
+        self.recv_dir.mkdir(parents=True, exist_ok=True)
+        out_path = core._free_name(self.recv_dir, f"{cover_path.stem}-kcv1.png")
+        self.cv_pack_status.set_label("Encrypting with PBKDF2-210k + AES-256-GCM…")
+
+        def work():
+            return core.pack_cover_png_files(cover_path, payload_path, out_path, pw)
+
+        def done(saved):
+            self.cv_pack_pass.set_text("")
+            self.cv_pack_status.set_label(f"Packed safely (0600): {saved}")
+            self.say("Cover PNG created")
+
+        def failed(exc):
+            self.cv_pack_pass.set_text("")
+            self.cv_pack_status.set_label(f"Pack failed: {exc}")
+            self.fail(exc)
+
+        ui.background(work, done, failed)
+
+    def _cv_unpack(self):
+        if not self.cv_carrier_path:
+            return self.say("Pick a carrier PNG first")
+        pw = self.cv_unpack_pass.get_text()
+        if not pw:
+            return self.say("Enter the KCV1 passphrase")
+        carrier_path = self.cv_carrier_path
+        self.cv_unpack_status.set_label("Verifying PNG CRCs & decrypting KCV1…")
+
+        def work():
+            return core.unpack_cover_png_file(carrier_path, self.recv_dir, pw)
+
+        def done(res):
+            verified, saved = res
+            self.cv_unpack_pass.set_text("")
+            self.cv_unpack_status.set_label(
+                f"Verified & saved (0600): {saved.name} ({len(verified.data):,} B) · SHA-256 {verified.payload_sha256[:12]}…"
+            )
+            self.say(f"Extracted {saved.name}")
+
+        def failed(exc):
+            self.cv_unpack_pass.set_text("")
+            self.cv_unpack_status.set_label(f"Unpack failed: {exc}")
+            self.fail(exc)
+
+        ui.background(work, done, failed)
 
     def _ag_pick_files(self):
         def picked(dialog, result):

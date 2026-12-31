@@ -736,3 +736,103 @@ def format_remaining(seconds: int) -> str:
     if seconds < 86400:
         return f"{seconds // 3600}h"
     return f"{seconds // 86400}d"
+
+
+# ---------------------------------------------------------------- Deterministic Burn Sweep
+
+def sweep_expired_burn_notes(vault: NotesVault, now_epoch: int | None = None) -> dict:
+    """Purge all expired burn notes from ``vault`` in place without leaking titles or bodies.
+
+    Returns a sanitized summary dict with ``swept_count``, ``burned_ids``,
+    ``remaining_count``, and ``checked_epoch``.
+    """
+    now = int(time.time() if now_epoch is None else now_epoch)
+    burned_ids = vault.prune_expired(now_epoch=now)
+    return {
+        "swept_count": len(burned_ids),
+        "burned_ids": burned_ids,
+        "remaining_count": len(vault.notes),
+        "checked_epoch": now,
+    }
+
+
+def sweep_burn_notes_file(
+    path: Path | str,
+    passphrase: str,
+    *,
+    now_epoch: int | None = None,
+    hmac_response: bytes | bytearray | None = None,
+    iterations: int | None = None,
+) -> dict:
+    """Open a regular non-symlink notes vault, sweep expired burn notes, and persist if changed.
+
+    Preserves dual-slot KNV2 sibling slots untouched. Never returns purged titles or bodies.
+    """
+    import stat
+
+    p = Path(path)
+    if p.is_symlink() or p.parent.is_symlink():
+        raise ValueError(f"Refusing symlink notes vault path: {p}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(p, flags)
+    except OSError as exc:
+        raise ValueError(f"Refusing unsafe or unreadable notes vault path: {p}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Notes vault path is not a regular file: {p}")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            raw = f.read()
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+    opened = decrypt_notes_open(raw, passphrase, hmac_response=hmac_response)
+    summary = sweep_expired_burn_notes(opened.vault, now_epoch=now_epoch)
+    summary["saved"] = False
+    if summary["swept_count"] > 0:
+        if opened.has_dual_slots:
+            updated_blob = update_dual_slot_notes(
+                raw,
+                opened,
+                opened.vault,
+                passphrase,
+                hmac_response=hmac_response,
+            )
+        elif opened.format == "KNV2":
+            yk_hdr = peek_notes_yubikey_header(raw)
+            if yk_hdr is None or hmac_response is None:
+                raise ValueError("Cannot rewrite single-slot KNV2 vault without YubiKey header/response")
+            (hdr_len,) = struct.unpack(">I", raw[4:8])
+            meta = json.loads(raw[8 : 8 + hdr_len].decode("utf-8"))
+            iters = int(iterations if iterations is not None else meta.get("iterations", DEFAULT_ITERATIONS))
+            updated_blob = encrypt_notes_yubikey(
+                opened.vault,
+                passphrase,
+                yk_hdr,
+                hmac_response,
+                iterations=iters,
+            )
+        else:
+            version, orig_iters = struct.unpack(">BI", raw[4:9])
+            _ = version
+            iters = int(iterations if iterations is not None else orig_iters)
+            updated_blob = encrypt_notes(opened.vault, passphrase, iterations=iters)
+
+        tfd, tmp_name = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".tmp")
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(tfd, "wb") as f:
+                f.write(updated_blob)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, 0o600)
+        except BaseException:
+            if tmp.exists():
+                shred_file(tmp)
+            raise
+        os.replace(tmp, p)
+        summary["saved"] = True
+    return summary

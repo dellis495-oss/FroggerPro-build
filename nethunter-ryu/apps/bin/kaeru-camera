@@ -453,6 +453,8 @@ class Window(Adw.ApplicationWindow):
             status = f"{len(diff['removed_segments'])} meta seg(s) stripped"
         else:
             status = "privacy clean"
+        if receipt.get("source_sha256"):
+            status += f" · linked {receipt['source_sha256'][:8]}"
         self.say(f"Forensic receipt saved ({short_hash}…, {status})")
         return False
 
