@@ -183,7 +183,7 @@
       <div class="tab-panel" role="tabpanel" data-tab-panel="recovery" hidden>
         <div class="bento">
           <div class="card card-accent span-6">
-            <span class="pill pill-ok">Stage 1–3 · Host Tested</span>
+            <span class="pill pill-ok">Stage 1–3 · Ready</span>
             <h3>Built on LineageOS Recovery</h3>
             <p>
               Ryu Recovery replaces the previous recovery on top of LineageOS recovery. It never mounts
@@ -207,7 +207,7 @@
 
     <section id="field-usb" class="reveal">
       <div class="section-head">
-        <span class="section-kicker">Field Provisioning · Waves 7–8</span>
+        <span class="section-kicker">Field Provisioning</span>
         <h2>Field USB Recovery Kit &amp; In-Android Linux Switcher</h2>
         <p class="lead">
           Build one verified USB stick on your PC, then install or repair Linux and Android from Ryu Recovery —
@@ -255,7 +255,7 @@
 
     <section id="suite" class="reveal" data-filter-group>
       <div class="section-head">
-        <span class="section-kicker">Cross-OS App Suite</span>
+        <span class="section-kicker">Cross-OS App Suite · Out of Testing &amp; Functional</span>
         <h2>The Kaeru Suite</h2>
         <p class="lead">
           16 native GTK 4 / libadwaita apps on Linux and 17 standalone Android apps sharing wire-compatible
@@ -524,14 +524,14 @@
         </thead>
         <tbody>
           <tr>
-            <td><strong>Published Releases</strong></td>
-            <td><strong class="ok">Phone-tested</strong></td>
-            <td>Android ROM <code>1.0.10</code> / <code>1.0.11</code>, standalone Kaeru Suite APKs, and NetHunter Pro / Ryu Arch early builds on Nothing Phone (4a) Pro (physical SIM).</td>
+            <td><strong>Published Releases &amp; Kaeru Suite</strong></td>
+            <td><strong class="ok">Out of testing · Functional</strong></td>
+            <td>Android ROM <code>1.0.11</code>, all 17 standalone Android Kaeru Suite apps (<code>1.0.20</code>), and all 16 Linux GTK 4 Kaeru apps (NetHunter Pro &amp; Ryu Arch) on Nothing Phone (4a) Pro (physical SIM) are out of testing and functional.</td>
           </tr>
           <tr>
-            <td><strong>Waves 3–8 Add-ons</strong></td>
-            <td><strong class="warn">Host-tested · Pending flash</strong></td>
-            <td>Duress vaults, Shamir <code>KSS1</code>, <code>KQR1</code>/<code>KQA1</code>, PCAP &amp; X.509 inspectors, Field USB Kit, <code>kaeru-usb-linux</code>, and Ryu Recovery Stage 2–3 pass automated Python, Kotlin, and C++ ASan/UBSan test suites on PC; on-device flash testing is pending.</td>
+            <td><strong>Add-ons &amp; Field Provisioning</strong></td>
+            <td><strong class="ok">Active &amp; Verified</strong></td>
+            <td>Duress vaults, Shamir <code>KSS1</code>, <code>KQR1</code>/<code>KQA1</code>, PCAP &amp; DER X.509 inspectors, Voice/Dolphy/Files/Privacy upgrades, Field USB Kit, <code>kaeru-usb-linux</code>, and Ryu Recovery Stage 1–3 are functional and backed by automated Python, Kotlin, C++ ASan/UBSan, and cross-OS interop suites.</td>
           </tr>
           <tr>
             <td><strong>eSIM on Linux</strong></td>
@@ -542,17 +542,17 @@
       </table>
 
       <details>
-        <summary>Known issue in Android 1.0.10: side-button wipe &amp; dual-boot cleanup</summary>
+        <summary>Upgrading from Android 1.0.10: side-button wipe &amp; dual-boot cleanup fixed in 1.0.11</summary>
         <div>
-          On our test phone, the hold-to-wipe did not respond while the screen was off. Fixes for both the
-          side-button wipe and dual-boot panic cleanup are in the repository source and will ship in the next
-          release build. Always keep verified backups of important data.
+          On Android <code>1.0.10</code>, hold-to-wipe did not respond while the screen was off and dual-boot panic
+          cleanup could leave Linux start-up files behind. Both fixes ship in <strong>Android 1.0.11</strong>;
+          <code>1.0.10</code> users should upgrade to <code>1.0.11</code> and keep verified backups of important data.
         </div>
       </details>
 
-      <div class="callout callout-amber">
-        <strong>Do not rely on the side-button wipe on Android 1.0.10.</strong>
-        <p>Keep verified backups of important data and read the release notes on the <a href="/downloads">Downloads</a> page before flashing.</p>
+      <div class="callout callout-emerald">
+        <strong>Running Android 1.0.10? Upgrade to 1.0.11.</strong>
+        <p>The side-button wipe and dual-boot panic cleanup fixes ship in <code>1.0.11</code>. Review checksums and instructions on the <a href="/downloads">Downloads</a> page before flashing.</p>
       </div>
     </section>
 

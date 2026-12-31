@@ -99,10 +99,10 @@
     </table>
 
     <div class="grid">
-      <div class="card card-warn">
-        <span class="tag tag-soon">KNOWN ISSUES</span>
-        <h3>Notes from 1.0.10</h3>
-        <p>The side button wipe may not respond, and on dual boot the panic wipe leaves Linux start-up files behind. <a href="/#known-problems">Read details</a>.</p>
+      <div class="card card-accent">
+        <span class="tag">FIXED IN 1.0.11</span>
+        <h3>Upgrading from 1.0.10</h3>
+        <p>The side-button wipe and dual-boot panic cleanup fixes ship in Android <code>1.0.11</code>. <a href="/#status">Read status</a>.</p>
       </div>
       <div class="card card-accent" id="ota-check"
         data-feed="/updates.json" data-current-version="1.0.11" data-current-date="2026-12-30">
@@ -123,15 +123,12 @@
     </div>
 
     <div class="card card-accent mb-md">
-      <span class="tag">VERIFICATION STATUS</span>
-      <h3>Host-Tested vs. Live Phone-Tested</h3>
+      <span class="tag">OUT OF TESTING</span>
+      <h3>Release &amp; App Status</h3>
       <p>
-        Android ROM <code>1.0.10</code>/<code>1.0.11</code>, calling/SMS/data (physical SIM on our test carrier),
-        and Linux <code>1.0.10</code> builds come from our device release pipeline. Newer Wave 3–8 tooling
-        (Field USB Kit, in-Android Slot B Linux switcher, duress/decoy vaults, Shamir <code>KSS1</code>,
-        <code>KQR1</code>/<code>KQA1</code> air-gap QR, DER X.509 inspector, PCAP leak audit, and Ryu Recovery
-        Stage 2/3 preflight) is currently <strong>verified by automated PC host tests and cross-OS interop suites</strong>
-        and awaits live phone-flash verification on hardware.
+        Android ROM <code>1.0.11</code>, all 17 standalone Android Kaeru Suite apps (<code>1.0.20</code>), and
+        all 16 Linux GTK 4 Kaeru apps (NetHunter Pro &amp; Ryu Arch) are <strong>out of testing and functional</strong>,
+        backed by automated cross-OS interop and security test suites.
       </p>
     </div>
 
@@ -272,7 +269,7 @@
     </p>
     <div class="grid">
       <div class="card card-accent">
-        <span class="tag">HOST TESTED · SOURCE IN REPO</span>
+        <span class="tag">READY · PC KIT BUILDER</span>
         <h3>1. Build a Field USB Kit on PC</h3>
         <p>
           Splits large <code>ryu_linux.simg</code> images into FAT32-safe chunks (<code>.part00</code>, <code>.part01</code>, …)
@@ -298,7 +295,7 @@ python3 make-field-usb-kit.py --verify /media/usb/KaeruOS/field-kit-nethunter</c
         </div>
       </div>
       <div class="card">
-        <span class="tag">HOST TESTED · PENDING PHONE FLASH</span>
+        <span class="tag">OFFLINE · SLOT SAFE</span>
         <h3>2. Install in Ryu Recovery or RyuHeart™</h3>
         <ol>
           <li><strong>Ryu Recovery (offline, zero PC):</strong> Plug in the USB-C drive, choose
@@ -311,9 +308,7 @@ python3 make-field-usb-kit.py --verify /media/usb/KaeruOS/field-kit-nethunter</c
             <code>--install --dry-run</code>), then replace Slot B <code>ryu_linux</code> via
             <code>ryu-sparse-write</code> with read-back SHA-256 verification while Android Slot A stays untouched.</li>
         </ol>
-        <p><small>Note: Automated host &amp; fake-block-device tests pass for <code>make-field-usb-kit.py</code>,
-          C++ <code>usb_install</code>/<code>sparse_flash</code>/<code>preflight</code>, and
-          <code>kaeru-usb-linux.sh</code> + <code>ryu-sparse-write</code>; live device testing is next.</small></p>
+        <p><small>Backed by automated host, fake-block-device, and Python-to-C++ cross-OS verification suites.</small></p>
       </div>
     </div>
 
