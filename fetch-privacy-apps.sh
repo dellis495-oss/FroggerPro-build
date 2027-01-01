@@ -130,11 +130,11 @@ WANTED=()
 if [ "${#RAW_ARGS[@]}" -eq 1 ] && [ "${RAW_ARGS[0]}" = "--regenerate" ]; then
     REGENERATE_ONLY=1
 elif [ "${#RAW_ARGS[@]}" -eq 0 ]; then
-    WANTED=(torbrowser protonvpn molly simplex mms)
+    WANTED=(torbrowser protonvpn molly simplex)
 else
     for arg in "${RAW_ARGS[@]}"; do
         case "$arg" in
-            all)    WANTED+=(torbrowser protonvpn molly simplex mms) ;;
+            all)    WANTED+=(torbrowser protonvpn molly simplex) ;;
             extras) WANTED+=(pcapdroid wifianalyzer airguard appmanager urlcheck obtainium) ;;
             termux|termuxapi) WANTED+=(termux) ;;
             *)      WANTED+=("$arg") ;;
@@ -566,7 +566,8 @@ open(os.path.join(dest, "privacy.mk"), "w").write(
     "# KaeruWiFiAnalyzer & KaeruAirGuard -> KaeruRecon, KaeruURLCheck -> KaeruOSINT/KaeruQR,\n"
     "# NetHunter suite -> RyuHeart, AppManager -> KaeruPrivacyAudit,\n"
     "# KeePassDX & Aegis -> KaeruPass, Termux & Termux:API -> RyuHeart,\n"
-    "# Firefox Focus -> KaeruBrowser, Fossify Gallery -> KaeruGallery, Orbot -> KaeruVeil.\n"
+    "# Firefox Focus -> KaeruBrowser, Fossify Gallery -> KaeruGallery, Orbot -> KaeruVeil,\n"
+    "# Fossify Messages -> KaeruMessages.\n"
     "PRODUCT_PACKAGES += \\\n" + "".join(f"    {p} \\\n" for p in mk_pkgs) + "\n"
 )
 open(os.path.join(dest, "SOURCE.md"), "w").write("\n".join(md_rows) + "\n")
