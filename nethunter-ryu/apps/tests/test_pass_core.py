@@ -344,3 +344,23 @@ def test_kotp1_roundtrip_tamper_and_symlink(tmp_path):
         core.load_totp_ring_file(sym, "file-pass")
     with pytest.raises(ValueError, match="symlink"):
         core.save_totp_ring_file(sym, vault, "file-pass", iterations=10_000)
+
+
+def test_import_aegis_plain_and_encrypted():
+    here = Path(__file__).parent
+    plain, secret = (here / "aegis_plain.json").read_bytes(), (here / "aegis_encrypted.json").read_bytes()
+    assert not core.import_needs_password(plain) and core.import_needs_password(secret)
+    found, notes = core.import_file(plain)
+    assert [e.title for e in found] == ["Deno", "SPDX", "Airbnb"]
+    assert "Issuu" in notes[0] and "Boeing" in notes[0]
+    again, _ = core.import_file(secret, "test")
+    assert [e.totp_uri for e in again] == [e.totp_uri for e in found]
+    with pytest.raises(core.WrongImportPassword):
+        core.import_file(secret, "nope")
+    vault = core.PassVault(entries=found)
+    assert core.missing_entries(vault, again) == []
+
+
+def test_import_kdbx_says_what_to_do():
+    with pytest.raises(ValueError, match="Android"):
+        core.import_file(bytes.fromhex("03d9a29a67fb4bb5") + b"\0" * 20)

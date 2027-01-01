@@ -155,25 +155,42 @@ class Window(Pages):
         def read(path):
             if path.stat().st_size > 8 * 1024 * 1024:
                 raise ValueError("The file is too large")
-            text = path.read_text(encoding="utf-8-sig")
-            found = core.import_keepass_xml(text) if text.lstrip().startswith("<") else core.import_csv(text)
-            if not found:
-                raise ValueError("No entries found in this file")
-            return found
+            raw = path.read_bytes()
+            return raw, None if core.import_needs_password(raw) else core.import_file(raw)
 
-        def add(found):
+        def opened(result):
+            raw, found = result
+            if found is not None:
+                return add(found)
+            entry = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Password")
+
+            def unlock():
+                password = entry.get_text()
+                entry.set_text("")
+                ui.background(lambda: core.import_file(raw, password), add, self.fail)
+            ui.ask(self, "Password of this file", "The password you used in Aegis.", "Import", unlock, extra=entry)
+
+        def add(result):
+            found, notes = result
             if self.vault is None:
                 return self.say("The vault is locked. Nothing was imported.")
-            for item in found:
+            fresh = core.missing_entries(self.vault, found)
+            told = f"Imported {len(fresh)} entries"
+            if len(fresh) < len(found):
+                told += f", {len(found) - len(fresh)} were already here"
+            told = ". ".join([told, *notes])
+            if not fresh:
+                return self.say(told)
+            for item in fresh:
                 self.vault.add_or_update(item)
-            self._persist(f"Imported {len(found)} entries")
+            self._persist(told)
 
         def picked(dialog, result):
             try:
                 path = Path(dialog.open_finish(result).get_path())
             except GLib.Error:
                 return
-            ui.background(lambda: read(path), add, self.fail)
+            ui.background(lambda: read(path), opened, self.fail)
         Gtk.FileDialog(title="Import passwords").open(self, None, picked)
 
     def _set_search(self, text):

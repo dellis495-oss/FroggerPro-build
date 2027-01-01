@@ -731,6 +731,100 @@ def import_keepass_xml(xml_text: str) -> list[PassEntry]:
     return entries
 
 
+class WrongImportPassword(ValueError):
+    pass
+
+
+_KDBX = bytes.fromhex("03d9a29a67fb4bb5")
+
+
+def _aegis(raw: bytes) -> dict | None:
+    if not raw.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"{"):
+        return None
+    try:
+        root = json.loads(raw.decode("utf-8-sig"))
+    except ValueError:
+        return None
+    return root if isinstance(root.get("header"), dict) and root.get("db") is not None else None
+
+
+def import_needs_password(raw: bytes) -> bool:
+    root = _aegis(raw)
+    return root is not None and isinstance(root["db"], str)
+
+
+def _aegis_gcm(key: bytes, params: dict, data: bytes) -> bytes:
+    return AESGCM(key).decrypt(bytes.fromhex(params["nonce"]), data + bytes.fromhex(params["tag"]), None)
+
+
+def _open_aegis(root: dict, password: str) -> dict:
+    header = root["header"]
+    slots = [s for s in header.get("slots") or [] if s.get("type") == 1]
+    if not slots:
+        raise ValueError("This Aegis file has no password. Export it again with one.")
+    for slot in slots:
+        n, r, p = int(slot["n"]), int(slot["r"]), int(slot["p"])
+        if 128 * n * r > 256 * 1024 * 1024 or p > 16:
+            raise ValueError("Unusual key settings in this file")
+        key = hashlib.scrypt(password.encode(), salt=bytes.fromhex(slot["salt"]), n=n, r=r, p=p,
+                             maxmem=300 * 1024 * 1024, dklen=32)
+        try:
+            master = _aegis_gcm(key, slot["key_params"], bytes.fromhex(slot["key"]))
+            return json.loads(_aegis_gcm(master, header["params"], base64.b64decode(root["db"])))
+        except InvalidTag:
+            continue
+    raise WrongImportPassword("Wrong password for this file, or the file is damaged")
+
+
+def _import_aegis(root: dict, password: str) -> tuple[list[PassEntry], list[str]]:
+    db = _open_aegis(root, password) if isinstance(root["db"], str) else root["db"]
+    groups = {g.get("uuid"): g.get("name") or "" for g in db.get("groups") or []}
+    entries: list[PassEntry] = []
+    skipped: list[str] = []
+    for e in db.get("entries") or []:
+        name, issuer, info = e.get("name") or "", e.get("issuer") or "", e.get("info") or {}
+        try:
+            if e.get("type") != "totp":
+                raise ValueError("not time based")
+            uri = TotpSpec(info["secret"], issuer, name, info.get("algo") or "SHA1", int(info["digits"]), int(info["period"])).to_uri()
+            parse_otpauth(uri)
+        except (KeyError, TypeError, ValueError):
+            skipped.append(issuer or name or "unnamed")
+            continue
+        group = next((groups[g] for g in e.get("groups") or [] if groups.get(g)), None) or e.get("group") or "2FA"
+        entries.append(PassEntry(title=issuer or name or "Imported 2FA", username=name, totp_uri=uri, notes=e.get("note") or "", group=group))
+    notes = [f"Not taken over, because Pass only makes time-based codes: {', '.join(skipped)}"] if skipped else []
+    return entries, notes
+
+
+def import_file(raw: bytes, password: str = "") -> tuple[list[PassEntry], list[str]]:
+    """Entries of another password manager's file, and what could not be taken over."""
+    if raw.startswith(_KDBX):
+        raise ValueError("Import .kdbx files in Kaeru Pass on Android and sync, or export XML in KeePassXC")
+    aegis = _aegis(raw)
+    if aegis is not None:
+        entries, notes = _import_aegis(aegis, password)
+    else:
+        text = raw.decode("utf-8-sig")
+        entries, notes = (import_keepass_xml(text) if text.lstrip().startswith("<") else import_csv(text)), []
+    if not entries:
+        raise ValueError(". ".join(["No entries found in this file", *notes]))
+    return entries, notes
+
+
+def missing_entries(vault: PassVault, found: list[PassEntry]) -> list[PassEntry]:
+    """Leaves out what the vault already has, so the same file can be imported twice."""
+    def same(e: PassEntry):
+        return e.title, e.username, e.password, e.url, e.totp_uri, e.ssh_key, e.notes
+    have = {same(e) for e in vault.entries}
+    fresh = []
+    for e in found:
+        if same(e) not in have:
+            have.add(same(e))
+            fresh.append(e)
+    return fresh
+
+
 # ---------------------------------------------------------------- RFC 6238 TOTP
 
 @dataclass
