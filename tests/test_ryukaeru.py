@@ -965,7 +965,7 @@ esac
         bp.write_text('"--version-code", "50", "--version-name", "1.2.3"\n')
         dry = self.run_it("build", "apps", "--recovery", "ryu")
         self.assertEqual(dry.returncode, 0, dry.stdout)
-        self.assertIn("22 standalone Kaeru Suite APKs", dry.stdout)
+        self.assertIn("25 standalone Kaeru Suite APKs", dry.stdout)
         self.assertIn("Recovery:    ryu", dry.stdout)
         self.assertEqual(self.calls(), [])
         go = self.run_it("build", "apps", "--recovery", "ryu", "--go", answer="y")
@@ -1058,7 +1058,7 @@ esac
         st = self.run_it("status")
         self.assertEqual(st.returncode, 0, st.stdout)
         self.assertNotIn("\x1b[", st.stdout)
-        for label in ("frogger-build", "FroggerPro", "SetupWizard", "Recovery", "Standalone", "22 apps", "Phone"):
+        for label in ("frogger-build", "FroggerPro", "SetupWizard", "Recovery", "Standalone", "25 apps", "Phone"):
             self.assertIn(label, st.stdout)
         hp = self.run_it("--help")
         self.assertEqual(hp.returncode, 0, hp.stdout)

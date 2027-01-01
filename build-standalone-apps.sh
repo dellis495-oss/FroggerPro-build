@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Build, align, sign, and verify ALL 22 standalone Kaeru Suite APKs for any ARM64 Android phone
+# Build, align, sign, and verify ALL 25 standalone Kaeru Suite APKs for any ARM64 Android phone
 # (each with its own `.standalone` package ID and dedicated standalone signing key — never the
 # ROM releasekey and never the public AOSP testkey):
 #
@@ -28,6 +28,9 @@
 #   - KaeruGallery      (org.froggerpro.gallery.standalone)
 #   - KaeruVeil         (org.froggerpro.veil.standalone)
 #   - KaeruMessages     (org.froggerpro.messages.standalone)
+#   - KaeruContacts     (org.froggerpro.contacts.standalone)
+#   - KaeruPhone        (org.froggerpro.phone.standalone)
+#   - KaeruClock        (org.froggerpro.clock.standalone)
 #
 # Usage:
 #   frogger-build/build-standalone-apps.sh [version] [--repack] [--variant user|userdebug] [--out-dir DIR]
@@ -83,7 +86,7 @@ if [ "$REPACK" -eq 0 ]; then
         [ -r "$f" ] || { echo "Broken asset link: $f" >&2; exit 1; }
     done
 
-    echo "== Building ${ONLY:-all 22} standalone Kaeru Suite APKs (variant: $VARIANT, out: $APK_OUT_DIR)"
+    echo "== Building ${ONLY:-all 25} standalone Kaeru Suite APKs (variant: $VARIANT, out: $APK_OUT_DIR)"
     (
         cd "$ROOT"
         unset -f grep || true
@@ -121,6 +124,9 @@ if [ "$REPACK" -eq 0 ]; then
             KaeruCalculatorStandalone
             KaeruGalleryStandalone
             KaeruMessagesStandalone
+            KaeruContactsStandalone
+            KaeruPhoneStandalone
+            KaeruClockStandalone
             KaeruVeilStandalone
         )
         if [ -n "$ONLY" ]; then
@@ -135,7 +141,7 @@ if [ "$REPACK" -eq 0 ]; then
     )
 fi
 
-TOTAL_APPS=22
+TOTAL_APPS=25
 
 # 1. Pack & sign RyuHeart (includes JNI libtermux + PRoot/XZ .so injection)
 echo
@@ -267,6 +273,9 @@ pack_pure_app 21 KaeruVeilStandalone         KaeruVeil         org.froggerpro.ve
 ! wanted KaeruVeil || unzip -Z1 "$APK_OUT_DIR/KaeruVeil-v${VER}-arm64.apk" "lib/arm64-v8a/libtor.so" >/dev/null 2>&1 || { echo "ERROR: KaeruVeil standalone APK missing lib/arm64-v8a/libtor.so" >&2; exit 1; }
 
 pack_pure_app 22 KaeruMessagesStandalone     KaeruMessages     org.froggerpro.messages
+pack_pure_app 23 KaeruContactsStandalone     KaeruContacts     org.froggerpro.contacts
+pack_pure_app 24 KaeruPhoneStandalone        KaeruPhone        org.froggerpro.phone
+pack_pure_app 25 KaeruClockStandalone        KaeruClock        org.froggerpro.clock
 
 if [ -n "$ONLY" ]; then
     echo "== Test build of $ONLY in $APK_OUT_DIR (no release index written)"
@@ -301,6 +310,9 @@ apps_spec = [
     ("KaeruGallery",      "org.froggerpro.gallery.standalone",      "Zero-INTERNET photo & video gallery that strips location, camera details & thumbnails when sharing"),
     ("KaeruVeil",         "org.froggerpro.veil.standalone",         "Fail-closed VPN to your own WireGuard server, Tor, or VPN + Tor with stream isolation"),
     ("KaeruMessages",     "org.froggerpro.messages.standalone",     "Zero-INTERNET text & picture messages in Android's own store; photos sent without location, links show their real address, one-time code button"),
+    ("KaeruContacts",     "org.froggerpro.contacts.standalone",     "Zero-INTERNET address book in Android's own contact store; reads and writes vCards, SIM import, photos saved without location"),
+    ("KaeruPhone",     "org.froggerpro.phone.standalone",     "Zero-INTERNET phone app: keypad search by name, call list, full call screen; the system's own phone app stays in charge of emergency calls"),
+    ("KaeruClock",     "org.froggerpro.clock.standalone",     "Alarms, timers, stopwatch and world clock"),
 ]
 
 sha_lines = []

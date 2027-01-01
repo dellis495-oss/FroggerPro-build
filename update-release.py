@@ -36,6 +36,7 @@ APPS = {
     "KaeruPrivacyAudit", "KaeruRecon", "KaeruCamera", "KaeruQR", "KaeruLauncher",
     "KaeruPass", "KaeruNotes", "KaeruNet", "KaeruDrop", "KaeruVoice", "KaeruSDR",
     "KaeruAssistant", "KaeruBrowser", "KaeruCalculator", "KaeruGallery", "KaeruVeil", "KaeruMessages",
+    "KaeruContacts", "KaeruPhone", "KaeruClock",
 }
 ROM_APPS = (APPS - {"KaeruRecon"}) | {"KaeruGlyph"}
 sys.path.insert(0, str(ROOT / "system/update_engine/scripts"))
