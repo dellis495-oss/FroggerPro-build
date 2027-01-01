@@ -40,11 +40,14 @@ ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 VER="1.0"
 REPACK=0
 VARIANT=""
+ONLY="" # test builds: comma separated app folders; writes no release index
 APK_OUT_DIR="${STANDALONE_OUT_DIR:-$ROOT/out-standalone}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --repack) REPACK=1 ;;
+        --only) ONLY="${2:?--only requires app names}"; shift ;;
+        --only=*) ONLY="${1#*=}" ;;
         --variant) VARIANT="${2:?--variant requires user or userdebug}"; shift ;;
         --variant=*) VARIANT="${1#*=}" ;;
         --out-dir) APK_OUT_DIR="${2:?--out-dir requires a path}"; shift ;;
@@ -53,6 +56,14 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+wanted() { [ -z "$ONLY" ] || [[ ",$ONLY," == *",$1,"* ]]; }
+if [ -n "$ONLY" ]; then
+    IFS=, read -ra only_list <<<"$ONLY"
+    for app in "${only_list[@]}"; do
+        [ -n "$app" ] && [ -f "$ROOT/device/nothing/FroggerPro/apps/$app/Android.bp" ] || { echo "ERROR: --only: no app '$app'" >&2; exit 1; }
+    done
+fi
 
 mkdir -p "$APK_OUT_DIR"
 
@@ -71,7 +82,7 @@ if [ "$REPACK" -eq 0 ]; then
         [ -r "$f" ] || { echo "Broken asset link: $f" >&2; exit 1; }
     done
 
-    echo "== Building all 21 standalone Kaeru Suite APKs (variant: $VARIANT, out: $APK_OUT_DIR)"
+    echo "== Building ${ONLY:-all 21} standalone Kaeru Suite APKs (variant: $VARIANT, out: $APK_OUT_DIR)"
     (
         cd "$ROOT"
         unset -f grep || true
@@ -110,6 +121,10 @@ if [ "$REPACK" -eq 0 ]; then
             KaeruGalleryStandalone
             KaeruVeilStandalone
         )
+        if [ -n "$ONLY" ]; then
+            build_cmd=(m)
+            for app in "${only_list[@]}"; do build_cmd+=("${app}Standalone"); done
+        fi
         if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && systemd-run --user --scope --quiet --collect true 2>/dev/null; then
             ./frogger-build/mem-limit.sh "${build_cmd[@]}"
         else
@@ -123,7 +138,7 @@ TOTAL_APPS=21
 # 1. Pack & sign RyuHeart (includes JNI libtermux + PRoot/XZ .so injection)
 echo
 echo "== [1/${TOTAL_APPS}] Packing & signing RyuHeart v${VER}"
-"$ROOT/frogger-build/build-standalone-ryuheart.sh" "$VER" --repack --variant "$VARIANT" --out-dir "$APK_OUT_DIR"
+! wanted RyuHeart || "$ROOT/frogger-build/build-standalone-ryuheart.sh" "$VER" --repack --variant "$VARIANT" --out-dir "$APK_OUT_DIR"
 
 ZIPALIGN="$(command -v zipalign || echo "$ROOT/out/host/linux-x86/bin/zipalign")"
 APKSIGNER="$(command -v apksigner || echo "$ROOT/out/host/linux-x86/bin/apksigner")"
@@ -143,6 +158,7 @@ pack_pure_app() {
     local idx="$1"
     local mod="$2"
     local label="$3"
+    wanted "$label" || return 0
     local base_pkg="$4"
     local req_so="${5:-}"
     local add_libs="${6:-}" # a folder of .so files to put into the APK
@@ -246,7 +262,12 @@ trap 'rm -rf "$AI_LIBS" "$VEIL_LIBS"' EXIT
 cp -f "$VEIL_PREBUILT/veil" "$VEIL_LIBS/libveil.so"
 cp -f "$VEIL_PREBUILT/tor"  "$VEIL_LIBS/libtor.so"
 pack_pure_app 21 KaeruVeilStandalone         KaeruVeil         org.froggerpro.veil libveil.so "$VEIL_LIBS"
-unzip -Z1 "$APK_OUT_DIR/KaeruVeil-v${VER}-arm64.apk" "lib/arm64-v8a/libtor.so" >/dev/null 2>&1 || { echo "ERROR: KaeruVeil standalone APK missing lib/arm64-v8a/libtor.so" >&2; exit 1; }
+! wanted KaeruVeil || unzip -Z1 "$APK_OUT_DIR/KaeruVeil-v${VER}-arm64.apk" "lib/arm64-v8a/libtor.so" >/dev/null 2>&1 || { echo "ERROR: KaeruVeil standalone APK missing lib/arm64-v8a/libtor.so" >&2; exit 1; }
+
+if [ -n "$ONLY" ]; then
+    echo "== Test build of $ONLY in $APK_OUT_DIR (no release index written)"
+    exit 0
+fi
 
 # Generate unified SHA256SUMS + Obtainium / F-Droid-R2 latest.json
 python3 - "$APK_OUT_DIR" "$VER" <<'PY'
