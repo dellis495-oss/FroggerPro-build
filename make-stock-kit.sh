@@ -203,7 +203,7 @@ Order
      It builds a ~9 GB super image from stock's logical images in $STOCK_ABS
      (keep that directory) plus our dlkm images, then deletes it.
   3. Set the phone up, enable USB debugging, then ./install-apps.sh  (add --extras for
-     Molly, NetHunter, Orbot, Tor Browser, ProtonVPN, SimpleX, PCAPdroid, KeePassDX,
+     Molly, NetHunter, Tor Browser, ProtonVPN, SimpleX, PCAPdroid,
      App Manager, Flipper).
   4. Root: install the KernelSU-Next manager app; the kernel side is already there.
 
