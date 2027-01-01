@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 ReapinOnline <reaper@reapingonline.org>
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Build, align, sign, and verify ALL 21 standalone Kaeru Suite APKs for any ARM64 Android phone
+# Build, align, sign, and verify ALL 22 standalone Kaeru Suite APKs for any ARM64 Android phone
 # (each with its own `.standalone` package ID and dedicated standalone signing key — never the
 # ROM releasekey and never the public AOSP testkey):
 #
@@ -27,6 +27,7 @@
 #   - KaeruCalculator   (org.froggerpro.calculator.standalone)
 #   - KaeruGallery      (org.froggerpro.gallery.standalone)
 #   - KaeruVeil         (org.froggerpro.veil.standalone)
+#   - KaeruMessages     (org.froggerpro.messages.standalone)
 #
 # Usage:
 #   frogger-build/build-standalone-apps.sh [version] [--repack] [--variant user|userdebug] [--out-dir DIR]
@@ -82,7 +83,7 @@ if [ "$REPACK" -eq 0 ]; then
         [ -r "$f" ] || { echo "Broken asset link: $f" >&2; exit 1; }
     done
 
-    echo "== Building ${ONLY:-all 21} standalone Kaeru Suite APKs (variant: $VARIANT, out: $APK_OUT_DIR)"
+    echo "== Building ${ONLY:-all 22} standalone Kaeru Suite APKs (variant: $VARIANT, out: $APK_OUT_DIR)"
     (
         cd "$ROOT"
         unset -f grep || true
@@ -119,6 +120,7 @@ if [ "$REPACK" -eq 0 ]; then
             KaeruBrowserStandalone
             KaeruCalculatorStandalone
             KaeruGalleryStandalone
+            KaeruMessagesStandalone
             KaeruVeilStandalone
         )
         if [ -n "$ONLY" ]; then
@@ -133,7 +135,7 @@ if [ "$REPACK" -eq 0 ]; then
     )
 fi
 
-TOTAL_APPS=21
+TOTAL_APPS=22
 
 # 1. Pack & sign RyuHeart (includes JNI libtermux + PRoot/XZ .so injection)
 echo
@@ -264,6 +266,8 @@ cp -f "$VEIL_PREBUILT/tor"  "$VEIL_LIBS/libtor.so"
 pack_pure_app 21 KaeruVeilStandalone         KaeruVeil         org.froggerpro.veil libveil.so "$VEIL_LIBS"
 ! wanted KaeruVeil || unzip -Z1 "$APK_OUT_DIR/KaeruVeil-v${VER}-arm64.apk" "lib/arm64-v8a/libtor.so" >/dev/null 2>&1 || { echo "ERROR: KaeruVeil standalone APK missing lib/arm64-v8a/libtor.so" >&2; exit 1; }
 
+pack_pure_app 22 KaeruMessagesStandalone     KaeruMessages     org.froggerpro.messages
+
 if [ -n "$ONLY" ]; then
     echo "== Test build of $ONLY in $APK_OUT_DIR (no release index written)"
     exit 0
@@ -296,6 +300,7 @@ apps_spec = [
     ("KaeruCalculator",   "org.froggerpro.calculator.standalone",   "Zero-INTERNET decimal calculator with optional hardware-backed hidden encrypted vault & decoy code"),
     ("KaeruGallery",      "org.froggerpro.gallery.standalone",      "Zero-INTERNET photo & video gallery that strips location, camera details & thumbnails when sharing"),
     ("KaeruVeil",         "org.froggerpro.veil.standalone",         "Fail-closed VPN to your own WireGuard server, Tor, or VPN + Tor with stream isolation"),
+    ("KaeruMessages",     "org.froggerpro.messages.standalone",     "Zero-INTERNET text & picture messages in Android's own store; photos sent without location, links show their real address, one-time code button"),
 ]
 
 sha_lines = []

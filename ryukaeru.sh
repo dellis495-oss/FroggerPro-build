@@ -7,7 +7,7 @@
 #
 #   ryukaeru.sh / ryukaeru.bat              interactive menu (also: menu --check for previews only)
 #   ryukaeru.sh status                      what is built, staged and running right now
-#   ryukaeru.sh build android|all|release|apps   Android OTA | OTA + apps + 55 GiB image | versioned release | 21 standalone APKs
+#   ryukaeru.sh build android|all|release|apps   Android OTA | OTA + apps + 55 GiB image | versioned release | 22 standalone APKs
 #   ryukaeru.sh image                       55 GiB Linux image for slot B, reusing built Android
 #   ryukaeru.sh repartition                 first dual boot setup: make the 55 GiB Linux partition.
 #                                           ERASES THE PHONE; run "flash both --wipe" straight after
@@ -93,7 +93,7 @@ OWNER=$(stat -c %U "$SELF")
 ARGS=("$@")
 # Every slot B image that the bootloader checks. The root filesystem is flashed after these.
 SLOT_B=(boot init_boot dtbo vendor_boot pvmfw vbmeta recovery vbmeta_system vbmeta_vendor)
-STANDALONE_APPS_COUNT=21
+STANDALONE_APPS_COUNT=22
 # Which Linux goes on slot B. LINUX_SET stays empty until someone chooses with --linux.
 LINUX_OS=nethunter LINUX_SET=""
 RECOVERY_SET=""
