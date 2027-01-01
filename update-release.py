@@ -31,9 +31,13 @@ TARGET = ROOT / "out/target/product/FroggerPro/obj/PACKAGING/target_files_interm
 PUBLIC = "https://ota.reapingonline.org/ryukaeruos"
 WEB = "https://reapingonline.org"
 ACCOUNT = "2fc505ec562f5ee29f24a9b720476391"
-APPS = {"RyuHeart", "KaeruFiles", "KaeruKeyboard", "KaeruDolphy", "KaeruOSINT",
-        "KaeruPrivacyAudit", "KaeruRecon"}
-ROM_APPS = (APPS - {"KaeruRecon"}) | {"KaeruAssistant", "KaeruLauncher", "KaeruGlyph"}
+APPS = {
+    "RyuHeart", "KaeruFiles", "KaeruKeyboard", "KaeruDolphy", "KaeruOSINT",
+    "KaeruPrivacyAudit", "KaeruRecon", "KaeruCamera", "KaeruQR", "KaeruLauncher",
+    "KaeruPass", "KaeruNotes", "KaeruNet", "KaeruDrop", "KaeruVoice", "KaeruSDR",
+    "KaeruAssistant", "KaeruBrowser", "KaeruCalculator", "KaeruGallery", "KaeruVeil",
+}
+ROM_APPS = (APPS - {"KaeruRecon"}) | {"KaeruGlyph"}
 sys.path.insert(0, str(ROOT / "system/update_engine/scripts"))
 import update_payload
 
