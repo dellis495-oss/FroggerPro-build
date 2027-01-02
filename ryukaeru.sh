@@ -472,10 +472,18 @@ busy_phone_jobs() {
 busy_jobs() {
     pgrep -af 'soong_ui --build-mode|mmdebstrap|fastboot(\.exe)? .*flash |/(combined-build|combined-build-only|build-and-publish|build-standalone-apps|release|package-dualboot-release|flash-dualboot-clean|flash-lineage|sideload-ota|verify-ryu-linux|upload-r2-release|publish-fdroid-r2)\.sh' || true
 }
+busy_flash_blockers() {
+    pgrep -af 'soong_ui --build-mode|mmdebstrap|fastboot(\.exe)? .*flash |/(combined-build|combined-build-only|build-and-publish|build-standalone-apps|release|package-dualboot-release|flash-dualboot-clean|flash-lineage|sideload-ota|verify-ryu-linux)\.sh' || true
+}
 require_phone_idle() {
     local busy
     busy=$(busy_phone_jobs)
     [[ -z $busy ]] || { printf '%s\n' "$busy" >&2; fail "Another flash or verify is already using the phone (above)"; }
+}
+require_flash_idle() {
+    local busy
+    busy=$(busy_flash_blockers)
+    [[ -z $busy ]] || { printf '%s\n' "$busy" >&2; fail "Another build or flash is running (above)"; }
 }
 require_idle() {
     local busy
@@ -801,7 +809,7 @@ prepare_linux_flash() {
         if [[ $mode == slotb ]]; then
             require_phone_idle
         else
-            require_idle
+            require_flash_idle
             hold_lock
         fi
     fi
@@ -839,7 +847,7 @@ flash_android() {
     fi
     if (( ! GO )); then "$FB/flash-lineage.sh" --check; dry_run_end; fi
     hold_phone_lock
-    require_idle
+    require_flash_idle
     "$FB/flash-lineage.sh" --check
     echo
     echo "This restarts the phone into the bootloader, then flash-lineage.sh asks once more."

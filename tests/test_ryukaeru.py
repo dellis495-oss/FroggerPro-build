@@ -502,6 +502,13 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         self.assertNotEqual(blocked.returncode, 0)
         self.assertIn("using the phone", blocked.stdout)
 
+    def test_flash_allowed_during_r2_upload(self):
+        self.bundle("A")
+        self.state(busy="44 bash /x/upload-r2-release.sh /rel\n45 bash /x/publish-fdroid-r2.sh /apps\n")
+        for args in (("flash", "A", "--go"), ("flash", "B", "--go"), ("flash", "both", "--go")):
+            res = self.run_it(*args, answer="y")
+            self.assertEqual(res.returncode, 0, f"{args}: {res.stdout}")
+
     def flashed(self, bundle):
         """Give the bundle a real 55 GiB (sparse) image and put it on the stand-in phone."""
         start, _ = layout.gpt_tables(layout.DISK_GUID)
