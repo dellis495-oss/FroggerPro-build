@@ -370,7 +370,7 @@ only_for --keep "$KEEP" "clean images"
 # ---------------------------------------------------------------- this PC
 # Settings a host file may give. Without one, everything happens in this checkout.
 ROM_LOWER="" ROM_WORK="" ROM_MOUNT=/mnt/data ROM_TREE=android/lineage-24.0
-MIN_MEMORY_GIB=40 MIN_DISK_GIB=200   # an Android build froze a PC that had less
+MIN_MEMORY_GIB=40 MIN_DISK_GIB=""    # empty = auto per build type; host.sh may override
 [[ $OWNER != root ]] || fail "$SELF belongs to root; it must belong to your normal build user"
 HOME=$(getent passwd "$OWNER" | cut -d: -f6)   # also when root started this
 HOST_FILE=${RYUKAERU_HOST:-$HOME/.config/ryukaeru/host.sh}
@@ -538,12 +538,23 @@ version_line() {
     git -C "$tree" log -1 --format='device tree    %h %s (%cs)' 2>/dev/null || true
 }
 check_room() {
-    local memory disk
+    local memory disk need_disk
     memory=$(awk '/^(MemTotal|SwapTotal)/ {s += $2} END {print int(s / 1048576)}' /proc/meminfo)
     disk=$(df -PB1G "$ROOT" | awk 'NR == 2 {print $4}')
-    echo "This PC: $memory GiB memory with swap, $disk GiB free disk"
+    if [[ -n $MIN_DISK_GIB ]]; then
+        need_disk=$MIN_DISK_GIB
+    elif [[ $WHAT == apps ]]; then
+        need_disk=30
+    elif (( CLEAN )) || [[ ! -d $ROOT/out/soong ]]; then
+        if [[ $WHAT == all ]]; then need_disk=200; else need_disk=150; fi
+    elif [[ $WHAT == all ]]; then
+        need_disk=100
+    else
+        need_disk=60
+    fi
+    echo "This PC: $memory GiB memory with swap, $disk GiB free disk (need >= $need_disk GiB for build $WHAT)"
     (( memory >= MIN_MEMORY_GIB )) || fail "An Android build needs $MIN_MEMORY_GIB GiB of memory and swap"
-    (( disk >= MIN_DISK_GIB )) || fail "An Android build needs $MIN_DISK_GIB GiB of free disk"
+    (( disk >= need_disk )) || fail "build $WHAT needs $need_disk GiB of free disk (have $disk GiB; run './ryukaeru.sh clean images --keep 2 --go')"
 }
 rollback_of()   { "$AVB" info_image --image "$1" | sed -n 's/^ *Rollback Index: *//p' | head -n1; }
 
