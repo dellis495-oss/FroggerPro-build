@@ -215,8 +215,8 @@ for pkg in \
     org.froggerpro.ryuheart org.froggerpro.files org.froggerpro.osint \
     org.froggerpro.privacyaudit org.froggerpro.glyph org.froggerpro.keyboard com.rifsxd.ksunext \
     org.fdroid.fdroid "${store_extras[@]}" \
-    org.froggerpro.browser org.froggerpro.veil org.froggerpro.calculator im.molly.app chat.simplex.app \
-    org.torproject.torbrowser ch.protonvpn.android \
+    org.froggerpro.browser org.froggerpro.veil org.froggerpro.calculator \
+    org.froggerpro.onion org.froggerpro.echo \
     org.froggerpro.pass org.froggerpro.qr \
     org.froggerpro.camera org.froggerpro.messages org.froggerpro.gallery \
     dev.imranr.obtainium org.froggerpro.dolphy com.emanuelef.remote_capture; do

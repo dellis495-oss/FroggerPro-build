@@ -65,6 +65,8 @@ EXPECTED_STANDALONE_APPS=(
   KaeruContacts
   KaeruPhone
   KaeruClock
+  KaeruOnion
+  KaeruEcho
 )
 
 while [[ $# -gt 0 ]]; do

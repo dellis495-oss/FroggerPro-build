@@ -28,6 +28,8 @@
 #   - KaeruGallery      (org.froggerpro.gallery.standalone)
 #   - KaeruVeil         (org.froggerpro.veil.standalone)
 #   - KaeruMessages     (org.froggerpro.messages.standalone)
+#   - KaeruOnion        (org.froggerpro.onion.standalone)
+#   - KaeruEcho         (org.froggerpro.echo.standalone)
 #   - KaeruContacts     (org.froggerpro.contacts.standalone)
 #   - KaeruPhone        (org.froggerpro.phone.standalone)
 #   - KaeruClock        (org.froggerpro.clock.standalone)
@@ -128,6 +130,8 @@ if [ "$REPACK" -eq 0 ]; then
             KaeruPhoneStandalone
             KaeruClockStandalone
             KaeruVeilStandalone
+            KaeruOnionStandalone
+            KaeruEchoStandalone
         )
         if [ -n "$ONLY" ]; then
             build_cmd=(m)
@@ -141,7 +145,7 @@ if [ "$REPACK" -eq 0 ]; then
     )
 fi
 
-TOTAL_APPS=25
+TOTAL_APPS=27
 
 # 1. Pack & sign RyuHeart (includes JNI libtermux + PRoot/XZ .so injection)
 echo
@@ -277,6 +281,29 @@ pack_pure_app 23 KaeruContactsStandalone     KaeruContacts     org.froggerpro.co
 pack_pure_app 24 KaeruPhoneStandalone        KaeruPhone        org.froggerpro.phone
 pack_pure_app 25 KaeruClockStandalone        KaeruClock        org.froggerpro.clock
 
+# Kaeru Onion and Kaeru Echo run their own Tor, which Android only starts from the app's unpacked libraries.
+lib_of() { # library, module: where the build left an app's own library
+    local f
+    for f in "$ROOT/out/target/product/FroggerPro/system_ext/app/$2/lib/arm64/$1" "$ROOT/out/target/product/FroggerPro/system_ext/lib64/$1"; do
+        [ -f "$f" ] && { echo "$f"; return; }
+    done
+    echo "ERROR: $1 for $2 not found" >&2; return 1
+}
+ONION_LIBS="$(mktemp -d)"; ECHO_LIBS="$(mktemp -d)"
+trap 'rm -rf "$AI_LIBS" "$VEIL_LIBS" "$ONION_LIBS" "$ECHO_LIBS"' EXIT
+if wanted KaeruOnion; then
+    cp -f "$VEIL_PREBUILT/tor" "$ONION_LIBS/libtor.so"
+    cp -f "$VEIL_PREBUILT/obfs4" "$ONION_LIBS/libobfs4.so"
+    cp -fL "$(lib_of libkaeru_onlytcp.so KaeruOnionStandalone)" "$ONION_LIBS/"
+fi
+pack_pure_app 26 KaeruOnionStandalone        KaeruOnion        org.froggerpro.onion libtor.so "$ONION_LIBS"
+if wanted KaeruEcho; then
+    cp -f "$VEIL_PREBUILT/tor" "$ECHO_LIBS/libtor.so"
+    # The QR reader comes as a library too. Exactly one version of it is in the source.
+    unzip -q -j "$ROOT"/packages/apps/Aperture/app/libs/io/github/zxing-cpp/android/*/android-*.aar jni/arm64-v8a/libzxingcpp_android.so -d "$ECHO_LIBS"
+fi
+pack_pure_app 27 KaeruEchoStandalone         KaeruEcho         org.froggerpro.echo libtor.so "$ECHO_LIBS"
+
 if [ -n "$ONLY" ]; then
     echo "== Test build of $ONLY in $APK_OUT_DIR (no release index written)"
     exit 0
@@ -313,6 +340,8 @@ apps_spec = [
     ("KaeruContacts",     "org.froggerpro.contacts.standalone",     "Zero-INTERNET address book in Android's own contact store; reads and writes vCards, SIM import, photos saved without location"),
     ("KaeruPhone",     "org.froggerpro.phone.standalone",     "Zero-INTERNET phone app: keypad search by name, call list, full call screen; the system's own phone app stays in charge of emergency calls"),
     ("KaeruClock",     "org.froggerpro.clock.standalone",     "Alarms, timers, stopwatch and world clock"),
+    ("KaeruOnion",     "org.froggerpro.onion.standalone",     "Web browser that only ever connects through its own Tor: new identity button, three safety levels, bridges"),
+    ("KaeruEcho",      "org.froggerpro.echo.standalone",      "Messages, photos and voice notes straight from phone to phone through Tor; no account, no phone number, no server"),
 ]
 
 sha_lines = []

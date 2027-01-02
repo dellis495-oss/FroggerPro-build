@@ -567,7 +567,8 @@ open(os.path.join(dest, "privacy.mk"), "w").write(
     "# NetHunter suite -> RyuHeart, AppManager -> KaeruPrivacyAudit,\n"
     "# KeePassDX & Aegis -> KaeruPass, Termux & Termux:API -> RyuHeart,\n"
     "# Firefox Focus -> KaeruBrowser, Fossify Gallery -> KaeruGallery, Orbot -> KaeruVeil,\n"
-    "# Fossify Messages -> KaeruMessages.\n"
+    "# Fossify Messages -> KaeruMessages, Tor Browser -> KaeruOnion,\n"
+    "# Molly and SimpleX -> KaeruEcho, Proton VPN -> KaeruVeil (takes WireGuard files).\n"
     "PRODUCT_PACKAGES += \\\n" + "".join(f"    {p} \\\n" for p in mk_pkgs) + "\n"
 )
 open(os.path.join(dest, "SOURCE.md"), "w").write("\n".join(md_rows) + "\n")
