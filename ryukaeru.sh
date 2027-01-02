@@ -933,8 +933,10 @@ flash_both() {
     echo "ERASES every file in Linux, home folder included"
     echo "Data:   $( ((WIPE)) && echo 'ERASES all Android userdata and metadata' || echo 'Android userdata kept')"
     echo "Afterwards slot A is active."
-    "$FB/flash-dualboot-clean.sh" "${args[@]}" --check
-    dry_run_end
+    if (( ! GO )); then
+        "$FB/flash-dualboot-clean.sh" "${args[@]}" --check
+        dry_run_end
+    fi
     (( ! WIPE )) || args+=(--wipe)
     echo
     echo "flash-dualboot-clean.sh checks everything, restarts the phone into the bootloader,"

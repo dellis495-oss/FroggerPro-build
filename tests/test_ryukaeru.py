@@ -420,7 +420,7 @@ bash -uc 'echo "$USE_CCACHE $CCACHE_EXEC $RELEASE $RELEASE_TYPE $KAERU_RELEASE_H
         result = self.run_it("flash", "both", "--wipe", "--go", answer="y")
         self.assertEqual(result.returncode, 0, result.stdout)
         base = f"flash-dualboot-clean.sh --nethunter --ryu-dir {path}"
-        self.assertEqual(self.calls(), [base + " --check", base + " --wipe --flash"])
+        self.assertEqual(self.calls(), [base + " --wipe --flash"])
 
     def test_arch_needs_an_explicit_choice(self):
         nethunter, arch = self.bundle("KALI", age=100), self.bundle("ARCH", distro="arch")
