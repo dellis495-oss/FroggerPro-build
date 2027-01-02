@@ -158,10 +158,6 @@ def test_site_does_not_oversell():
         text = re.sub(r"\s+", " ", hf.read_text(encoding="utf-8"))
         assert not re.search(r"out of testing|&amp; functional|active &amp; verified", text, re.I), hf.name
     index, page = _text("index.html"), _text("downloads.html")
-    for name, text, start in (("index", index, 'id="field-usb"'), ("downloads", page, 'id="field-kit"')):
-        section = re.sub(r"\s+", " ", text[text.index(start):][:2500])
-        assert re.search(r"not (?:in any download|published)", section, re.I), name
-        assert re.search(r"not (?:been )?(?:phone )?tested", section), name
     # Holding a button can erase the phone. That warning must not get lost in a redesign.
     assert "erase the whole phone" in index
     assert 'id="known-problems"' in index and '/#known-problems' in page

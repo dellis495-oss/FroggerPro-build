@@ -31,8 +31,9 @@ def make_app_row(a, app_ver):
     fname = html.escape(a["filename"])
     pkg = html.escape(a["packageName"])
     sha = html.escape(a["sha256"])
+    sha_id = f"sha-app-{re.sub(r'[^a-z0-9]+', '-', label.lower()).strip('-')}"
     return (
-        "        <tr>\n"
+        '        <tr data-filter-item="app">\n'
         f"          <td><strong>{html.escape(display)} v{html.escape(app_ver)}</strong><br><code>{pkg}</code></td>\n"
         f"          <td><code>arm64-v8a</code><br>{min_sdk}<br>{mb(a['size'])}</td>\n"
         f"          <td>{desc}</td>\n"
@@ -41,7 +42,7 @@ def make_app_row(a, app_ver):
         f'              <a class="btn btn-primary" href="https://ota.reapingonline.org/ryukaeruos/apps/{fname}">Download (.apk)</a>\n'
         f'              <a class="btn" href="https://ota.reapingonline.org/ryukaeruos/apps/{fname}.sha256">SHA-256</a>\n'
         "            </div>\n"
-        f"            <div><small><code>{sha}</code></small></div>\n"
+        f'            <div class="actions"><span id="{sha_id}"><small><code>{sha}</code></small></span><button type="button" class="copy-btn" data-copy-target="#{sha_id} code">Copy</button></div>\n'
         "          </td>\n"
         "        </tr>\n"
     )

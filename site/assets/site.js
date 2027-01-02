@@ -15,13 +15,14 @@
     });
   }
 
-  // 2. Category filter chips + live search ([data-filter-group])
+  // 2. Category filter chips + live search ([data-filter-group]) for cards and table rows
   document.querySelectorAll("[data-filter-group]").forEach(function (group) {
     var btns = Array.prototype.slice.call(group.querySelectorAll("[data-filter-btn]"));
     var items = Array.prototype.slice.call(group.querySelectorAll("[data-filter-item]"));
     var search = group.querySelector("[data-filter-search]");
     var emptyMsg = group.querySelector("[data-filter-empty]");
-    if (!btns.length || !items.length) return;
+    var countEl = group.querySelector("[data-filter-count]");
+    if (!items.length || (!btns.length && !search)) return;
 
     var activeCat = "all";
 
@@ -43,6 +44,11 @@
         if (show) visible++;
       });
       if (emptyMsg) emptyMsg.hidden = visible > 0;
+      if (countEl) {
+        countEl.textContent = (activeCat === "all" && !q)
+          ? "Showing " + items.length
+          : "Showing " + visible + " of " + items.length;
+      }
     }
 
     btns.forEach(function (btn) {
@@ -54,6 +60,7 @@
     if (search) {
       search.addEventListener("input", applyFilter);
     }
+    applyFilter();
   });
 
   // 3. OS / Architecture tabs ([data-tab-group])
