@@ -94,7 +94,7 @@ def main():
     s = sub(r"(Standalone Kaeru Suite )[0-9.]+( for ARM64)", rf"\g<1>{app_ver}\g<2>", s)
     for a in apps["apps"]:
         label = a["filename"].split("-v")[0]
-        row = re.search(r"<tr>(?:(?!</tr>).)*?/apps/" + re.escape(label) + r"-v[0-9.]+-arm64\.apk.*?</tr>", s, re.S)
+        row = re.search(r"<tr(?:\s[^>]*)?>(?:(?!</tr>).)*?/apps/" + re.escape(label) + r"-v[0-9.]+-arm64\.apk.*?</tr>", s, re.S)
         if not row:
             anchor = re.search(r"(<h2 id=\"ryuheart\">.*?<tbody>.*?)(      </tbody>)", s, re.S)
             if not anchor:
