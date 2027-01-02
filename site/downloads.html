@@ -49,6 +49,7 @@
         <a class="btn" href="#nethunter">Linux (Kali &amp; Arch)</a>
         <a class="btn" href="#field-kit">Field USB Kit</a>
         <a class="btn" href="#ryuheart">27 Standalone APKs</a>
+        <a class="btn" href="#fdroid">Add to F-Droid</a>
         <a class="btn" href="#verify">Verify Keys</a>
         <a class="btn" href="#install">Install Guide</a>
       </div>
@@ -342,6 +343,20 @@ python3 make-field-usb-kit.py --verify /media/usb/KaeruOS/field-kit-nethunter</c
       <a href="/keys/ryuheart-standalone.x509.pem">App Signing Cert</a>
       (<small>FP: <code id="fp-standalone">ED:46:4F:89:A4:AB:6B:83:66:57:D4:16:97:69:2E:7B:CA:B6:ED:16:48:EC:B7:D0:B5:9E:09:52:9D:C6:51:CA</code></small>).
     </p>
+    <div class="callout callout-emerald mb-md" id="fdroid">
+      <strong>Get the whole suite through F-Droid, with updates</strong>
+      <p>
+        Tap the button on your phone, or scan the code with it. F-Droid then shows all the Kaeru apps and tells you
+        when there is a new version. The apps are the same files as in the table below, with the same signature.
+      </p>
+      <div class="actions mt-sm"><a class="btn btn-primary" href="https://fdroid.link/#https://fdroid.reapingonline.org/repo?fingerprint=E3DA0EF87DAE75CB6B08862328CE2BFD4C0E77B35E74710444C6F98C4D1E1A69">Add to F-Droid</a></div>
+      <p><img src="/assets/fdroid-repo-qr.png" width="200" height="200" alt="QR code that adds the Kaeru repository to F-Droid"></p>
+      <p>
+        By hand: <code>https://fdroid.reapingonline.org/repo</code><br>
+        Repository fingerprint (SHA-256): <small><code id="fp-fdroid">E3DA0EF87DAE75CB6B08862328CE2BFD4C0E77B35E74710444C6F98C4D1E1A69</code></small>
+        <button type="button" class="copy-btn" data-copy-target="#fp-fdroid">Copy</button>
+      </p>
+    </div>
     <div class="table-toolbar">
       <input class="search-input" type="search" placeholder="Search standalone APKs (e.g. camera, pass, keyboard)…" aria-label="Search standalone APKs" data-filter-search>
       <span class="suite-count" data-filter-count></span>
